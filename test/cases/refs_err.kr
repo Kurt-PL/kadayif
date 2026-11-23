@@ -5,32 +5,6 @@ struct slot { h: &si4 }
 fn id(r: &si4) -> &si4 { return r; }
 fn both(a: $mut si4, b: &si4) { }
 
-// §8.1.1 예: id의 결과는 인자에 연결된다
-fn chained() -> si4 {
-    let mut x: si4 = 1~si4;
-    let e: $mut si4 = $mut x;
-    let r = id(&*e);
-    *e = 2~si4;                         // r이 pending
-    return *r;
-}
-
-// 공유 참조가 pending인데 바인딩에 직접 저장
-fn direct_store() -> si4 {
-    let mut x: si4 = 1~si4;
-    let r = &x;
-    x = 2~si4;
-    return *r;
-}
-
-// 배타 참조가 pending인데 바인딩을 직접 읽기
-fn direct_load() -> si4 {
-    let mut x: si4 = 1~si4;
-    let e = $mut x;
-    let v = x;
-    *e = v;
-    return x;
-}
-
 // 겹치는 필드에 배타 참조 둘
 fn overlap() -> si4 {
     let mut p = pair.{ .a = 1~si4, .b = 2~si4 };
@@ -51,7 +25,8 @@ fn re_reference() -> si4 {
     return x;
 }
 
-// 한 호출에 같은 객체를 배타로 빌려주면서 함께 빌려주기
+// 호출은 자리의 참조를 거친 저장이다: &x를 거친 저장이 pending인
+// $mut x와 충돌한다 (§8.1.2)
 fn lend_twice() {
     let mut x: si4 = 1~si4;
     both($mut x, &x);
@@ -112,7 +87,7 @@ fn up_cast(r: &si4) -> $mut si4 {
     return r as $mut si4;
 }
 
-// 이전 반복이 만든 배타 참조를 다시 쓰는데 또 만든다
+// 이전 방문이 만든 배타 참조를 다시 쓰는데 또 만든다 (§8.1.1)
 fn kept_used() {
     let mut x: si4 = 0~si4;
     let mut y: si4 = 0~si4;
@@ -144,4 +119,36 @@ struct outer { mut m: inner }
 fn landside_mut_field() {
     let o = outer.{ .m = inner.{ .g = 1~si4 } };
     o.m.g = 2~si4;
+}
+
+// 공유 자리의 referent는 exclusive 자리의 referent일 수 있다 (§8.1.1):
+// 그러면 b는 a에서 파생되었지만 e에서는 아니다
+fn aliased(a: $mut si4, b: &mut si4) {
+    let e = $mut *a;
+    airside { *b = 1~si4; }
+    *e = 2~si4;
+}
+
+// 반복 뒤 이름으로 저장: cur는 x에서 파생된 사슬의 끝이고 아직 pending
+fn walk_bad() {
+    let mut x: si4 = 0~si4;
+    let mut cur = $mut x;
+    let mut i: si4 = 0~si4;
+    while i < 5~si4 {
+        let n = $mut *cur;
+        cur = n;
+        i += 1~si4;
+    }
+    x = 3~si4;
+    *cur = 1~si4;
+}
+
+// 호출 결과는 인자에서 파생된 exclusive 참조다
+fn ret_param(a: $mut si4) -> $mut si4 { return a; }
+fn use_ret() -> si4 {
+    let mut x: si4 = 1~si4;
+    let e = ret_param($mut x);
+    x = 2~si4;
+    *e = 3~si4;
+    return x;
 }

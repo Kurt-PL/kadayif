@@ -20,6 +20,24 @@ fn left(a: &si4, b: &si4) -> &si4 routes(a -> return) {
 
 fn read(s: &slot) -> si4 { return *s.h; }
 
+// 층마다의 routes (§8.1.2)
+fn get(s: &slot) -> &si4 { return s.h; }
+fn get2(s: &slot) -> &si4 routes(*s -> return) { return s.h; }
+fn put(s: &mut slot, x: &si4) routes(x -> *s) { airside { s.h = x; } }
+fn deep(s: $mut slot, x: &si4) routes(x -> *...s) { s.h = x; }
+
+// untethered object를 따라가는 반복: 모든 층이 return으로 가야 한다
+struct node { val: si4, next: &node }
+fn last(n: &node, k: si4) -> &node {
+    let mut cur = n;
+    let mut i: si4 = 0~si4;
+    while i < k {
+        cur = cur.next;
+        i += 1~si4;
+    }
+    return cur;
+}
+
 extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     let one: si4 = 1~si4;
     let two: si4 = 2~si4;

@@ -29,6 +29,44 @@ fn mut_field() -> si4 {
     return o.m.g;
 }
 
+// 2029884판 §8.1.1: shared 참조는 pending이어도 저장을 막지 않는다
+fn chained() -> si4 {
+    let mut x: si4 = 1~si4;
+    let e: $mut si4 = $mut x;
+    let r = id(&*e);
+    *e = 2~si4;                         // r은 shared: 허용
+    return *r;
+}
+
+fn direct_store() -> si4 {
+    let mut x: si4 = 1~si4;
+    let r = &x;
+    x = 2~si4;                          // 허용
+    return *r;
+}
+
+fn direct_load() -> si4 {
+    let mut x: si4 = 1~si4;
+    let e = $mut x;
+    let v = x;                          // load는 store-kind access가 아니다
+    *e = v;
+    return x;
+}
+
+// §8.1.1 예: holder
+fn get_val(h: &holder) -> &si4 { return h.val; }
+fn holder_example() -> si4 {
+    let mut y: si4 = 2~si4;
+    let g: $mut si4 = $mut y;
+    let h = holder.{ .val = &*g };
+    let s = get_val(&h);                // &h나 h.val이 담은 참조에서 파생
+    *g = 3~si4;                         // s는 shared: g를 거친 저장 허용
+    return *s;                          // 3
+}
+
+// exclusive 자리를 거친 저장
+fn through_param(a: $mut si4) { *a = 1~si4; }
+
 extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     let mut x: si4 = 1~si4;
     let r = &x;
@@ -60,6 +98,8 @@ extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     show(*pick(1 < 2, &x, &y) as saddr);  // 6
     show(*field_ref(&mut p) as saddr);  // 30
     show(mut_field() as saddr);         // 7
+    show(chained() as saddr);           // 2
+    show(holder_example() as saddr);    // 3
 
     let t = &(x + 7~si4);               // 임시 객체를 let이 붙잡는다
     show(*t as saddr);                  // 13
@@ -89,4 +129,17 @@ fn kept() {
         i += 1~si4;
     }
     *keep = 5~si4;
+}
+
+// 방문마다 직전 참조에서 다시 파생한다: 사슬이므로 허용
+fn walk() {
+    let mut x: si4 = 0~si4;
+    let mut cur = $mut x;
+    let mut i: si4 = 0~si4;
+    while i < 5~si4 {
+        let n = $mut *cur;
+        cur = n;
+        i += 1~si4;
+    }
+    *cur = 1~si4;
 }

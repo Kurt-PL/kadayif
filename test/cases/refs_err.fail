@@ -1,21 +1,22 @@
-error - the referent type of a shared reference shall not be or have an exclusive reference type at test/cases/refs_err.kr on 134:27
-error - the referent type of a shared reference shall not be or have an exclusive reference type at test/cases/refs_err.kr on 134:41
-error - an access through an exclusive reference while the reference derived from it at 12:15 is pending at test/cases/refs_err.kr on 13:8
-error - this access conflicts with the reference created at 20:13, which is still pending at test/cases/refs_err.kr on 21:7
-error - this access conflicts with the exclusive reference created at 28:13, which is still pending at test/cases/refs_err.kr on 29:13
-error - the exclusive reference created at 37:17 and the reference created at 38:16 are pending together at test/cases/refs_err.kr on 38:16
-error - an access through an exclusive reference while the reference derived from it at 48:13 is pending at test/cases/refs_err.kr on 49:8
-error - the exclusive reference created at 57:10 and the reference created at 57:18 are pending together at test/cases/refs_err.kr on 57:18
-error - an invocation lends an exclusive reference together with another reference to the same object at test/cases/refs_err.kr on 57:9
-error - the returned reference designates an object that ends when the subroutine returns at test/cases/refs_err.kr on 63:5
-error - a reference to 't' is stored into 'r', which outlives it at test/cases/refs_err.kr on 72:11
-error - a reference to a temporary object is stored into 'r', which outlives it at test/cases/refs_err.kr on 81:7
-error - no route takes layer 0 of 'x' to layer 1 of 's' at test/cases/refs_err.kr on 87:9
-error - a store through '&si4' is not permitted at test/cases/refs_err.kr on 94:5
-error - an access through a shared mut reference requires airside at test/cases/refs_err.kr on 101:12
-error - a store-permitting reference needs a storable object at test/cases/refs_err.kr on 107:13
-error - '&si4' cannot become '$mut si4' at test/cases/refs_err.kr on 112:14
-error - an exclusive reference created here on an earlier pass is still pending at test/cases/refs_err.kr on 122:17
-error - a store through '$si4' is not permitted at test/cases/refs_err.kr on 130:22
-error - an exclusive reference to an object reached through '&mut pair' at test/cases/refs_err.kr on 138:13
-error - a store through field mutability requires airside at test/cases/refs_err.kr on 146:8
+error - the referent type of a shared reference shall not be or have an exclusive reference type at test/cases/refs_err.kr on 109:27
+error - the referent type of a shared reference shall not be or have an exclusive reference type at test/cases/refs_err.kr on 109:41
+error - this access conflicts with the exclusive reference created at 11:17, which is still pending at test/cases/refs_err.kr on 12:16
+error - this access conflicts with the exclusive reference created at 11:17, which is still pending at test/cases/refs_err.kr on 13:11
+error - this access conflicts with the exclusive reference created at 22:13, which is still pending at test/cases/refs_err.kr on 23:8
+error - this invocation stores through a reference that conflicts with the exclusive reference created at 32:10, which is still pending at test/cases/refs_err.kr on 32:9
+error - the returned reference designates an object that ends when the subroutine returns at test/cases/refs_err.kr on 38:5
+error - a reference to 't' is stored into 'r', which outlives it at test/cases/refs_err.kr on 47:11
+error - a reference to a temporary object is stored into 'r', which outlives it at test/cases/refs_err.kr on 56:7
+error - no route takes layer 0 of 'x' to layer 1 of 's' at test/cases/refs_err.kr on 62:9
+error - a store through '&si4' is not permitted at test/cases/refs_err.kr on 69:5
+error - an access through a shared mut reference requires airside at test/cases/refs_err.kr on 76:12
+error - a store-permitting reference needs a storable object at test/cases/refs_err.kr on 82:13
+error - '&si4' cannot become '$mut si4' at test/cases/refs_err.kr on 87:14
+error - this access conflicts with the exclusive reference created here on an earlier visit, which is still pending at test/cases/refs_err.kr on 97:17
+error - this access conflicts with the exclusive reference created at 97:17, which is still pending at test/cases/refs_err.kr on 98:15
+error - a store through '$si4' is not permitted at test/cases/refs_err.kr on 105:22
+error - an exclusive reference to an object reached through '&mut pair' at test/cases/refs_err.kr on 113:13
+error - a store through field mutability requires airside at test/cases/refs_err.kr on 121:8
+error - this access conflicts with the exclusive reference created at 127:13, which is still pending at test/cases/refs_err.kr on 128:18
+error - this access conflicts with the exclusive reference created at 135:19, which is still pending at test/cases/refs_err.kr on 142:7
+error - this access conflicts with the exclusive reference created at 150:22, which is still pending at test/cases/refs_err.kr on 151:7

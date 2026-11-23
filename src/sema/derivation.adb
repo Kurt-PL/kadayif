@@ -1,6 +1,8 @@
+with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Vectors;
 with Ada.Strings.Fixed;
+with Ada.Strings.Unbounded;
 with Check;
 with Diagnostics;
 with Idents;
@@ -14,91 +16,19 @@ package body Derivation is
    use AST;
    use Tokens;
    use Types;
-
-   ---------------------------------------------------------------------
-   --  참조, 객체, 경로
-
-   package Token_Sets is new Ada.Containers.Ordered_Sets (Positive);
-   use type Token_Sets.Set;
-   subtype Token_Set is Token_Sets.Set;
-
-   package Path_Vectors is new Ada.Containers.Vectors (Positive, Positive);
-   use type Path_Vectors.Vector;
-   subtype Path is Path_Vectors.Vector;
+   use Ada.Strings.Unbounded;
+   use type Ada.Containers.Count_Type;
 
    package Natural_Sets is new Ada.Containers.Ordered_Sets (Natural);
-
-   --  참조가 무엇에 연결되었는가 (§8.1.1)
-   type Chain_Kind is (To_Object, To_Refs, To_Nothing);
-
-   type Token_Info is record
-      Exclusive : Boolean := False;
-      Mut       : Boolean := False;
-      Node      : Node_Id := No_Node;      --  만든 곳
-      Kind      : Chain_Kind := To_Nothing;
-      Object    : Natural := 0;            --  To_Object
-      Own       : Path;                    --  자기 필드 식
-      Parents   : Token_Set;               --  To_Refs
-      --  매개변수 층: Param * 64 + Layer (§8.1.2 come from)
-      Origins   : Natural_Sets.Set;
-   end record;
-   package Token_Vectors is new Ada.Containers.Vectors (Positive, Token_Info);
-
-   type Object_Info is record
-      Sym         : Natural := 0;      --  바인딩이면 그 심볼
-      Scope       : Natural := 0;
-      Order       : Natural := 0;
-      Temp        : Boolean := False;
-      Extended_To : Natural := 0;      --  let이 붙잡은 임시 객체 (§2.2.6)
-      Ty          : Type_Id := No_Type;
-   end record;
-   package Object_Vectors is new Ada.Containers.Vectors
-     (Positive, Object_Info);
+   use type Natural_Sets.Set;
    package Natural_Vectors is new Ada.Containers.Vectors (Positive, Natural);
+   use type Natural_Vectors.Vector;
+   subtype Path is Natural_Vectors.Vector;
+   package Path_Vectors is new Ada.Containers.Vectors (Positive, Path);
+   package Nat_Maps is new Ada.Containers.Ordered_Maps (Natural, Natural);
+   use type Nat_Maps.Map;
 
-   Toks       : Token_Vectors.Vector;
-   Objs       : Object_Vectors.Vector;
-   Scope_Up   : Natural_Vectors.Vector;  --  스코프의 바깥 스코프 (0이면 없음)
-
-   ---------------------------------------------------------------------
-   --  명령
-
-   type Op_Kind is
-     (Op_Nop,
-      Op_Load,          --  Dst := Obj가 담은 참조
-      Op_Store,         --  Obj := Src (Strong이면 덮어쓰기)
-      Op_Create,        --  Dst := {Tok}, Tok의 부모 ∪= Src
-      Op_Union,         --  Dst := ∪ Srcs
-      Op_Access,        --  Src(또는 Obj의 암묵 참조 Tok)를 거친 접근
-      Op_Deref,         --  Dst := Src를 거쳐 적재한 값이 담은 참조
-      Op_Store_Through, --  Src를 거쳐 Src2를 저장
-      Op_Lend,          --  호출: Srcs를 빌려주고 Dst := {Tok}
-      Op_Return,        --  Src를 반환
-      Op_Jump,          --  Target으로
-      Op_Branch);       --  다음 또는 Target으로
-
-   type Instr is record
-      Op        : Op_Kind := Op_Nop;
-      Node      : Node_Id := No_Node;
-      Dst       : Natural := 0;
-      Src       : Natural := 0;
-      Src2      : Natural := 0;
-      Srcs      : Natural_Vectors.Vector;
-      Obj       : Natural := 0;
-      Tok       : Natural := 0;
-      Strong    : Boolean := False;
-      Exclusive : Boolean := False;
-      Access_At : Path;
-      Target    : Natural := 0;    --  레이블 번호, 나중에 명령 번호로
-      Fn        : Natural := 0;    --  Op_Lend: 피호출 서브루틴의 타입
-   end record;
-   package Instr_Vectors is new Ada.Containers.Vectors (Positive, Instr);
-
-   Code     : Instr_Vectors.Vector;
-   Self_Fn  : Type_Id := No_Type;  --  검사하는 서브루틴의 타입
-   Self_Params : List_Id;          --  그 매개변수들
-   Labels   : Natural_Vectors.Vector;  --  레이블 → 명령 번호
-   Reg_Count : Natural := 0;
+   Empty_Path : Path renames Natural_Vectors.Empty_Vector;
 
    ---------------------------------------------------------------------
    --  도우미
@@ -116,60 +46,373 @@ package body Derivation is
       return Img (Line) & ":" & Img (Col);
    end Where;
 
-   --  관리 참조를 담는 타입인가
-   function Holds_Refs (T : Type_Id) return Boolean is
-      R : constant Type_Rec := Get (T);
+   --  구성 객체의 걸음: 구조체·익명 구조체 필드 I는 I, 변형 V의 필드 F는
+   --  1000·V + F, 배열 원소 I는 Elem_Base + I
+   Elem_Base : constant := 1_000_000;
+
+   function Managed_Ref (T : Type_Id) return Boolean is
+     (T /= No_Type and then Kind (T) in Ty_Ref | Ty_Slice
+      and then Get (T).Ref_Tribe /= Unmanaged);
+
+   function Excl_Type (T : Type_Id) return Boolean is
+     (Managed_Ref (T) and then Get (T).Ref_Tribe = Exclusive);
+
+   function Mut_Type (T : Type_Id) return Boolean is
+     (Managed_Ref (T) and then Get (T).Mods.Mut);
+
+   --  구성 객체 S의 타입, 없으면 No_Type
+   function Step_Type (T : Type_Id; S : Natural) return Type_Id is
    begin
-      case R.Kind is
-         when Ty_Ref | Ty_Slice =>
-            return R.Ref_Tribe /= Unmanaged;
-         when Ty_Array =>
-            return Holds_Refs (R.Target);
-         when Ty_Anon =>
-            return (for some P of R.Params => Holds_Refs (P));
-         when Ty_Verdict =>
-            return Holds_Refs (R.Pass) or else Holds_Refs (R.Fail);
+      if T = No_Type then
+         return No_Type;
+      end if;
+      case Kind (T) is
          when Ty_Composite =>
             declare
                C : constant Composite_Info := Info (T);
             begin
-               for F of C.Fields loop
-                  if Holds_Refs (F.Ty) then
-                     return True;
+               if S < 1000 then
+                  if S in 1 .. Natural (C.Fields.Length) then
+                     return Field (T, S).Ty;
                   end if;
-               end loop;
-               for V of C.Variants loop
-                  for F of V.Fields loop
-                     if Holds_Refs (F.Ty) then
-                        return True;
+               elsif S / 1000 in 1 .. Natural (C.Variants.Length) then
+                  declare
+                     V : constant Variant_Info := Variant (T, S / 1000);
+                  begin
+                     if S mod 1000 in 1 .. Natural (V.Fields.Length) then
+                        return V.Fields (S mod 1000).Ty;
                      end if;
-                  end loop;
-               end loop;
-               return False;
+                  end;
+               end if;
             end;
+         when Ty_Anon =>
+            if S in 1 .. Natural (Get (T).Params.Length) then
+               return Get (T).Params (S);
+            end if;
+         when Ty_Verdict =>
+            if S = 1001 then
+               return Get (T).Pass;
+            elsif S = 2001 then
+               return Get (T).Fail;
+            end if;
+         when Ty_Array =>
+            if S > Elem_Base and then S - Elem_Base <= Get (T).Length then
+               return Get (T).Target;
+            end if;
          when others =>
-            return False;
+            null;
       end case;
-   end Holds_Refs;
+      return No_Type;
+   end Step_Type;
 
-   function Exclusive_Type (T : Type_Id) return Boolean is
-     (Kind (T) in Ty_Ref | Ty_Slice and then Get (T).Ref_Tribe = Exclusive);
+   --  타입 T의 값 안에서 관리 참조가 놓이는 경로들
+   Max_Elements : constant := 64;
 
-   function Mut_Type (T : Type_Id) return Boolean is
-     (Kind (T) in Ty_Ref | Ty_Slice
-      and then Get (T).Mods.Mut);
+   procedure Leaves (T : Type_Id; Prefix : Path;
+                     Into : in out Path_Vectors.Vector) is
+      procedure Step (S : Natural; ST : Type_Id) is
+         P : Path := Prefix;
+      begin
+         P.Append (S);
+         Leaves (ST, P, Into);
+      end Step;
+   begin
+      if T = No_Type then
+         return;
+      elsif Managed_Ref (T) then
+         Into.Append (Prefix);
+         return;
+      end if;
+      case Kind (T) is
+         when Ty_Composite =>
+            declare
+               C : constant Composite_Info := Info (T);
+            begin
+               for I in 1 .. Natural (C.Fields.Length) loop
+                  Step (I, Field (T, I).Ty);
+               end loop;
+               for V in 1 .. Natural (C.Variants.Length) loop
+                  declare
+                     VI : constant Variant_Info := Variant (T, V);
+                  begin
+                     for F in 1 .. Natural (VI.Fields.Length) loop
+                        Step (1000 * V + F, VI.Fields (F).Ty);
+                     end loop;
+                  end;
+               end loop;
+            end;
+         when Ty_Anon =>
+            for I in 1 .. Natural (Get (T).Params.Length) loop
+               Step (I, Get (T).Params (I));
+            end loop;
+         when Ty_Verdict =>
+            Step (1001, Get (T).Pass);
+            Step (2001, Get (T).Fail);
+         when Ty_Array =>
+            for I in 1 .. Natural'Min (Get (T).Length, Max_Elements) loop
+               Step (Elem_Base + I, Get (T).Target);
+            end loop;
+         when others =>
+            null;
+      end case;
+   end Leaves;
+
+   function Leaves (T : Type_Id) return Path_Vectors.Vector is
+      Result : Path_Vectors.Vector;
+   begin
+      Leaves (T, Empty_Path, Result);
+      return Result;
+   end Leaves;
+
+   function Holds_Refs (T : Type_Id) return Boolean is
+     (not Leaves (T).Is_Empty);
+
+   function Leaf_Type (T : Type_Id; P : Path) return Type_Id is
+      R : Type_Id := T;
+   begin
+      for S of P loop
+         R := Step_Type (R, S);
+      end loop;
+      return R;
+   end Leaf_Type;
+
+   function Starts_With (P, Prefix : Path) return Boolean is
+     (P.Length >= Prefix.Length
+      and then (for all I in 1 .. Natural (Prefix.Length) =>
+                  P (I) = Prefix (I)));
+
+   function Tail (P : Path; From : Natural) return Path is
+      R : Path;
+   begin
+      for I in From + 1 .. Natural (P.Length) loop
+         R.Append (P (I));
+      end loop;
+      return R;
+   end Tail;
+
+   function "&" (A, B : Path) return Path is
+      R : Path := A;
+   begin
+      R.Append_Vector (B);
+      return R;
+   end "&";
+
+   ---------------------------------------------------------------------
+   --  객체 (§2.2.4, §2.2.6, §8.1.1)
+
+   type Obj_Kind is
+     (O_Local,           --  프레임의 mortal object: 바인딩, 매개변수, 임시
+      O_Pos,             --  본문의 자리에 있는 참조의 referent (호출자의 것)
+      O_Literal,         --  문자열 리터럴의 resident object
+      O_Untethered_Any,  --  static에서 만든 참조가 가리킬 수 있는 untethered
+      O_Immortal_Any);   --  그런 참조가 가리킬 수 있는 immortal object
+
+   type Obj_Info is record
+      Kind        : Obj_Kind := O_Local;
+      Parent      : Natural := 0;        --  구성 객체면 감싼 객체
+      Step        : Natural := 0;
+      Ty          : Type_Id := No_Type;
+      --  O_Local의 뿌리
+      Sym         : Natural := 0;
+      Scope       : Natural := 0;
+      Order       : Natural := 0;
+      Temp        : Boolean := False;
+      Extended_To : Natural := 0;        --  let이 붙잡은 임시 객체
+      Param       : Natural := 0;        --  매개변수면 1부터의 색인
+      --  O_Pos의 뿌리
+      Holder      : Natural := 0;        --  이 객체를 가리키는 참조의 자리
+      Layer       : Natural := 0;
+      Tethered    : Boolean := False;
+      Summary     : Boolean := False;    --  깊은 층을 하나로 합친 객체
+   end record;
+   package Obj_Vectors is new Ada.Containers.Vectors (Positive, Obj_Info);
+
+   Objs : Obj_Vectors.Vector;
+
+   package Long_Maps is new Ada.Containers.Ordered_Maps
+     (Long_Long_Integer, Positive);
+   Children  : Long_Maps.Map;
+   Referents : Nat_Maps.Map;            --  자리 → 그 참조의 referent
+   Summaries : Nat_Maps.Map;            --  깊은 층의 요약 객체
+   Untethered_Any, Immortal_Any : Natural := 0;
+
+   function Root (O : Positive) return Positive is
+      R : Positive := O;
+   begin
+      while Objs (R).Parent /= 0 loop
+         R := Objs (R).Parent;
+      end loop;
+      return R;
+   end Root;
+
+   function Is_Mortal (O : Positive) return Boolean is
+     (Objs (Root (O)).Kind = O_Local);
+   function Is_Immortal (O : Positive) return Boolean is
+     (Objs (Root (O)).Kind in O_Literal | O_Immortal_Any);
+   function Is_Tethered (O : Positive) return Boolean is
+     (Objs (Root (O)).Kind = O_Pos and then Objs (Root (O)).Tethered);
+   function Is_Untethered (O : Positive) return Boolean is
+     ((Objs (Root (O)).Kind = O_Pos and then not Objs (Root (O)).Tethered)
+      or else Objs (Root (O)).Kind = O_Untethered_Any);
+   function Is_Summary (O : Positive) return Boolean is
+     (Objs (Root (O)).Summary
+      or else Objs (Root (O)).Kind in O_Untethered_Any | O_Immortal_Any);
+
+   --  O의 층: 매개변수의 객체는 0, 층 k 참조의 referent는 k+1
+   function Layer_Of (O : Positive) return Natural is
+     (if Objs (Root (O)).Kind = O_Pos then Objs (Root (O)).Layer else 0);
+
+   --  O가 속한 매개변수 (1부터), 없으면 0
+   function Param_Of (O : Positive) return Natural is
+     (Objs (Root (O)).Param);
+
+   function New_Obj (I : Obj_Info) return Positive is
+   begin
+      Objs.Append (I);
+      return Objs.Last_Index;
+   end New_Obj;
+
+   function Child (O : Positive; S : Natural) return Natural is
+      Key : constant Long_Long_Integer :=
+        Long_Long_Integer (O) * 2 ** 24 + Long_Long_Integer (S);
+      T   : constant Type_Id := Step_Type (Objs (O).Ty, S);
+   begin
+      if Children.Contains (Key) then
+         return Children (Key);
+      elsif T = No_Type then
+         return 0;
+      end if;
+      declare
+         C : Obj_Info := Objs (Root (O));
+      begin
+         C.Parent := O;
+         C.Step := S;
+         C.Ty := T;
+         Children.Insert (Key, New_Obj (C));
+         return Objs.Last_Index;
+      end;
+   end Child;
+
+   --  선택 P가 O 안에서 고르는 객체, 고르지 못하면 O 자신 (§8.1.1)
+   function Select_In (O : Positive; P : Path) return Positive is
+      R : Positive := O;
+   begin
+      for S of P loop
+         declare
+            C : constant Natural := Child (R, S);
+         begin
+            if C = 0 then
+               return R;
+            end if;
+            R := C;
+         end;
+      end loop;
+      return R;
+   end Select_In;
+
+   --  O와 그 안의 구성 객체들 가운데 관리 참조 타입인 것
+   function Ref_Leaves (O : Positive) return Natural_Vectors.Vector is
+      Result : Natural_Vectors.Vector;
+   begin
+      for P of Leaves (Objs (O).Ty) loop
+         declare
+            L : constant Positive := Select_In (O, P);
+         begin
+            if Managed_Ref (Objs (L).Ty) then
+               Result.Append (L);
+            end if;
+         end;
+      end loop;
+      return Result;
+   end Ref_Leaves;
+
+   function Contains (Outer, Inner : Positive) return Boolean is
+      R : Natural := Inner;
+   begin
+      while R /= 0 loop
+         if R = Outer then
+            return True;
+         end if;
+         R := Objs (R).Parent;
+      end loop;
+      return False;
+   end Contains;
+
+   --  §8.1.1 overlap
+   function Overlap (A, B : Positive) return Boolean is
+      UA : constant Boolean := Is_Untethered (A);
+      UB : constant Boolean := Is_Untethered (B);
+   begin
+      if UA or else UB then
+         return (UA and then (UB or else Is_Immortal (B)))
+           or else (UB and then Is_Immortal (A));
+      elsif Objs (Root (A)).Kind = O_Immortal_Any
+        or else Objs (Root (B)).Kind = O_Immortal_Any
+      then
+         return Is_Immortal (A) and then Is_Immortal (B);
+      end if;
+      return Contains (A, B) or else Contains (B, A);
+   end Overlap;
+
+   function Overlap (A, B : Natural_Sets.Set) return Boolean is
+     (for some X of A => (for some Y of B => Overlap (X, Y)));
+
+   ---------------------------------------------------------------------
+   --  명령
+
+   type Op_Kind is
+     (Op_Nop,
+      Op_Load,      --  Dst := Place에서 적재한 값 (Transfer면 옮김)
+      Op_Store,     --  Place := Src
+      Op_Create,    --  Dst := Place로 만든 관리 참조 (&, $)
+      Op_Derive,    --  Dst := Src에서 재참조·캐스트·decay로 만든 참조
+      Op_Literal,   --  Dst := 리터럴 객체 Obj에서 만든 공유 참조
+      Op_Compose,   --  Dst := Srcs를 Prefixes 아래에 놓은 값
+      Op_Project,   --  Dst := Src의 Place.At 아래
+      Op_Move,      --  Dst := Src
+      Op_Swap,      --  Dst := Src의 두 변형을 맞바꾼 값 (극성 반전)
+      Op_Use,       --  Src의 참조를 쓴다
+      Op_Call,      --  Dst := Fn을 Srcs로 호출
+      Op_Return,    --  Src를 반환
+      Op_Jump,
+      Op_Branch,
+      Op_End);
+
+   type Place_Kind is (Root_Place, Through_Place, Value_Place);
+   type Place is record
+      Kind : Place_Kind := Value_Place;
+      Obj  : Natural := 0;   --  Root_Place
+      Reg  : Natural := 0;   --  Through_Place: 참조, Value_Place: 값
+      At_P : Path;
+   end record;
+
+   type Instr is record
+      Op       : Op_Kind := Op_Nop;
+      Node     : Node_Id := No_Node;
+      Dst      : Natural := 0;
+      Src      : Natural := 0;
+      Srcs     : Natural_Vectors.Vector;
+      Prefixes : Path_Vectors.Vector;
+      P        : Place;
+      Ty       : Type_Id := No_Type;   --  다루는 값 또는 만든 참조의 타입
+      Transfer : Boolean := False;
+      Obj      : Natural := 0;
+      Fn       : Type_Id := No_Type;
+      Target   : Natural := 0;         --  레이블, 나중에 명령 번호
+   end record;
+   package Instr_Vectors is new Ada.Containers.Vectors (Positive, Instr);
+
+   Code      : Instr_Vectors.Vector;
+   Labels    : Natural_Vectors.Vector;
+   Reg_Count : Natural := 0;
+   Self_Fn   : Type_Id := No_Type;
+   Self_Params : List_Id;
 
    function New_Reg return Natural is
    begin
       Reg_Count := Reg_Count + 1;
       return Reg_Count;
    end New_Reg;
-
-   function New_Token (Info : Token_Info) return Positive is
-   begin
-      Toks.Append (Info);
-      return Toks.Last_Index;
-   end New_Token;
 
    function New_Label return Natural is
    begin
@@ -190,12 +433,11 @@ package body Derivation is
    ---------------------------------------------------------------------
    --  낮추기
 
-   --  스코프와 선언 순서 (§2.2.6의 수명 비교용)
+   Scope_Up      : Natural_Vectors.Vector;
    Current_Scope : Natural := 0;
    Next_Order    : Natural := 0;
-   Let_Object    : Natural := 0;   --  지금 초기식을 낮추는 let의 객체
-
-   Sym_Objects : Natural_Vectors.Vector;  --  심볼 → 객체 (0이면 없음)
+   Let_Object    : Natural := 0;
+   Sym_Objects   : Nat_Maps.Map;
 
    type Loop_Entry is record
       Node        : Node_Id;
@@ -216,63 +458,51 @@ package body Derivation is
       Current_Scope := Scope_Up (Current_Scope);
    end Pop_Scope;
 
-   function Object_Of (Sym : Natural) return Natural is
+   function Object_Of (Sym : Natural; Param : Natural := 0) return Positive is
    begin
-      while Natural (Sym_Objects.Length) < Sym loop
-         Sym_Objects.Append (0);
-      end loop;
-      if Sym_Objects (Sym) = 0 then
+      if not Sym_Objects.Contains (Sym) then
          Next_Order := Next_Order + 1;
-         Objs.Append (Object_Info'
-                        (Sym => Sym, Scope => Current_Scope,
-                         Order => Next_Order,
-                         Ty => Type_Id (Symbols.Get (Symbols.Symbol_Id (Sym))
-                                          .Ty),
-                         others => <>));
-         Sym_Objects.Replace_Element (Sym, Objs.Last_Index);
+         Sym_Objects.Insert
+           (Sym, New_Obj ((Kind => O_Local, Sym => Sym,
+                           Scope => Current_Scope, Order => Next_Order,
+                           Param => Param,
+                           Ty => Type_Id (Symbols.Get
+                                            (Symbols.Symbol_Id (Sym)).Ty),
+                           others => <>)));
       end if;
       return Sym_Objects (Sym);
    end Object_Of;
 
-   function New_Temp (T : Type_Id) return Natural is
+   function New_Temp (T : Type_Id) return Positive is
    begin
       Next_Order := Next_Order + 1;
-      Objs.Append (Object_Info'(Sym => 0, Scope => Current_Scope,
-                                Order => Next_Order, Temp => True,
-                                Extended_To => Let_Object, Ty => T));
-      return Objs.Last_Index;
+      return New_Obj ((Kind => O_Local, Scope => Current_Scope,
+                       Order => Next_Order, Temp => True,
+                       Extended_To => Let_Object, Ty => T, others => <>));
    end New_Temp;
-
-   --  객체 식이 가리키는 곳
-   type Place_Kind is (Root, Through, Value);
-   type Place is record
-      Kind : Place_Kind := Value;
-      Obj  : Natural := 0;    --  Root
-      Reg  : Natural := 0;    --  Through: 참조, Value: 값
-      At_P : Path;
-   end record;
 
    function Lower (N : Node_Id) return Natural;
    procedure Lower_Stmt (N : Node_Id);
+
+   function Is_Binding (N : Node_Id) return Boolean is
+     (Get (N).Sym /= 0
+      and then Symbols.Get (Symbols.Symbol_Id (Get (N).Sym)).Kind
+               in Symbols.Sym_Local | Symbols.Sym_Param);
 
    function Lower_Place (N : Node_Id) return Place is
       R : constant Node := Get (N);
    begin
       case R.Kind is
          when N_Name =>
-            if R.Sym /= 0
-              and then Symbols.Get (Symbols.Symbol_Id (R.Sym)).Kind
-                       in Symbols.Sym_Local | Symbols.Sym_Param
-            then
-               return (Root, Object_Of (R.Sym), 0, Path_Vectors.Empty_Vector);
+            if Is_Binding (N) then
+               return (Root_Place, Object_Of (R.Sym), 0, Empty_Path);
             end if;
-            --  서브루틴 이름처럼 객체가 아닌 이름
-            return (Value, 0, 0, Path_Vectors.Empty_Vector);
+            return (Value_Place, 0, 0, Empty_Path);
          when N_Field =>
             if R.Sym /= 0 then
                if Kind (Type_Of (R.A)) = Ty_Ref then
-                  return (Through, 0, Lower (R.A),
-                          Path_Vectors.To_Vector (R.Sym, 1));
+                  return (Through_Place, 0, Lower (R.A),
+                          Natural_Vectors.To_Vector (R.Sym, 1));
                end if;
                declare
                   P : Place := Lower_Place (R.A);
@@ -283,155 +513,109 @@ package body Derivation is
             end if;
          when N_Unary =>
             if R.Op = P_Star then
-               return (Through, 0, Lower (R.A), Path_Vectors.Empty_Vector);
+               return (Through_Place, 0, Lower (R.A), Empty_Path);
             end if;
          when others =>
             null;
       end case;
-      return (Value, 0, Lower (N), Path_Vectors.Empty_Vector);
+      return (Value_Place, 0, Lower (N), Empty_Path);
    end Lower_Place;
 
-   --  객체 식으로의 접근. 참조를 거치지 않으면 그 자리에서 만든 암묵
-   --  참조를 거친 접근이다 (§8.1.1).
-   procedure Emit_Access (P : Place; Exclusive : Boolean; At_Node : Node_Id)
-   is
-   begin
-      case P.Kind is
-         when Root =>
-            declare
-               Tok : constant Positive :=
-                 New_Token ((Exclusive => Exclusive, Mut => Exclusive,
-                             Node => At_Node, Kind => To_Object,
-                             Object => P.Obj, Own => P.At_P, others => <>));
-            begin
-               Emit ((Op => Op_Access, Node => At_Node, Obj => P.Obj,
-                      Tok => Tok, Exclusive => Exclusive, Access_At => P.At_P,
-                      others => <>));
-            end;
-         when Through =>
-            if P.Reg /= 0 then
-               Emit ((Op => Op_Access, Node => At_Node, Src => P.Reg,
-                      Exclusive => Exclusive, Access_At => P.At_P,
-                      others => <>));
-            end if;
-         when Value =>
-            null;
-      end case;
-   end Emit_Access;
-
-   --  객체 식의 값을 읽는다: 접근하고, 담은 참조를 꺼낸다
+   --  객체 식의 값을 읽는다
    function Load_Place (P : Place; T : Type_Id; At_Node : Node_Id)
                         return Natural
    is
-      Dst : Natural := 0;
+      Dst : constant Natural := (if Holds_Refs (T) then New_Reg else 0);
+      Transfer : constant Boolean :=
+        Kind (T) not in Ty_Void | Ty_Never | Ty_Error
+        and then not Is_Copyable (T);
    begin
-      if P.Kind = Value then
-         return P.Reg;
-      end if;
-      Emit_Access (P, Exclusive => False, At_Node => At_Node);
-      if Holds_Refs (T) then
-         Dst := New_Reg;
-         if P.Kind = Root then
-            Emit ((Op => Op_Load, Node => At_Node, Dst => Dst, Obj => P.Obj,
-                   others => <>));
-         elsif P.Reg /= 0 then
-            Emit ((Op => Op_Deref, Node => At_Node, Dst => Dst, Src => P.Reg,
-                   Tok => New_Token ((Node => At_Node, Kind => To_Nothing,
-                                      Exclusive => Exclusive_Type (T),
-                                      others => <>)),
-                   others => <>));
-         else
-            return 0;
-         end if;
-      end if;
+      case P.Kind is
+         when Value_Place =>
+            if P.At_P.Is_Empty or else P.Reg = 0 or else Dst = 0 then
+               return (if P.At_P.Is_Empty then P.Reg else 0);
+            end if;
+            Emit ((Op => Op_Project, Node => At_Node, Dst => Dst,
+                   Src => P.Reg, P => P, Ty => T, others => <>));
+         when Root_Place =>
+            if Dst = 0 and then not Transfer then
+               return 0;
+            end if;
+            Emit ((Op => Op_Load, Node => At_Node, Dst => Dst, P => P,
+                   Ty => T, Transfer => Transfer, others => <>));
+         when Through_Place =>
+            Emit ((Op => Op_Load, Node => At_Node, Dst => Dst, P => P,
+                   Ty => T, Transfer => Transfer, others => <>));
+      end case;
       return Dst;
    end Load_Place;
 
-   --  Src의 참조에서 새 참조를 만든다 (재참조, 캐스트, decay)
-   function Chain_From (Src : Natural; T : Type_Id; At_Node : Node_Id)
-                        return Natural
+   function Derive (Src : Natural; T : Type_Id; At_Node : Node_Id)
+                    return Natural
    is
       Dst : constant Natural := New_Reg;
    begin
-      Emit ((Op => Op_Create, Node => At_Node, Dst => Dst, Src => Src,
-             Tok => New_Token ((Exclusive => Exclusive_Type (T),
-                                Mut => Mut_Type (T), Node => At_Node,
-                                Kind => To_Refs, others => <>)),
-             others => <>));
+      Emit ((Op => Op_Derive, Node => At_Node, Dst => Dst, Src => Src,
+             Ty => T, others => <>));
       return Dst;
-   end Chain_From;
+   end Derive;
 
-   function Union (Regs : Natural_Vectors.Vector; At_Node : Node_Id)
-                   return Natural
-   is
-      Dst : Natural;
+   procedure Use_Reg (V : Natural; At_Node : Node_Id) is
    begin
-      if Regs.Is_Empty then
-         return 0;
-      elsif Natural (Regs.Length) = 1 then
-         return Regs.First_Element;
+      if V /= 0 then
+         Emit ((Op => Op_Use, Node => At_Node, Src => V, others => <>));
       end if;
-      Dst := New_Reg;
-      Emit ((Op => Op_Union, Node => At_Node, Dst => Dst, Srcs => Regs,
-             others => <>));
-      return Dst;
-   end Union;
+   end Use_Reg;
 
    --  참조 만들기 (§6.4.4)
    function Lower_Creation (N : Node_Id) return Natural is
       R : constant Node := Get (N);
       T : constant Type_Id := Type_Of (N);
    begin
-      if R.Op = P_Percent then
-         --  비관리 참조는 사슬에 참여하지 않는다
-         if Kind (R.A) = N_Unary and then Get (R.A).Op = P_Star then
-            declare
-               Ignored : constant Natural := Lower (Get (R.A).A);
-            begin
-               null;
-            end;
-         elsif Lower_Place (R.A).Kind = Value then
-            null;
-         end if;
-         return 0;
-      end if;
-
       if Kind (R.A) = N_Unary and then Get (R.A).Op = P_Star then
-         --  재참조: 참조에서 (§8.2.3)
-         return Chain_From (Lower (Get (R.A).A), T, N);
+         --  재참조 (§8.2.3)
+         declare
+            V : constant Natural := Lower (Get (R.A).A);
+         begin
+            if R.Op = P_Percent or else V = 0 then
+               Use_Reg (V, N);
+               return 0;
+            end if;
+            return Derive (V, T, N);
+         end;
       end if;
 
       declare
-         P   : constant Place := Lower_Place (R.A);
-         Dst : constant Natural := New_Reg;
-         Tok : Token_Info := (Exclusive => Exclusive_Type (T),
-                              Mut => Mut_Type (T), Node => N,
-                              Own => P.At_P, others => <>);
+         P : Place := Lower_Place (R.A);
       begin
-         case P.Kind is
-            when Root =>
-               Tok.Kind := To_Object;
-               Tok.Object := P.Obj;
-            when Through =>
-               Tok.Kind := To_Refs;
-            when Value =>
-               --  값 식: 그 값을 담은 임시 객체에 연결된다
-               declare
-                  Temp : constant Natural := New_Temp (Type_Of (R.A));
-               begin
-                  if P.Reg /= 0 then
-                     Emit ((Op => Op_Store, Node => N, Obj => Temp,
-                            Src => P.Reg, Strong => True, others => <>));
-                  end if;
-                  Tok.Kind := To_Object;
-                  Tok.Object := Temp;
-                  Tok.Own.Clear;
-               end;
-         end case;
-         Emit ((Op => Op_Create, Node => N, Dst => Dst,
-                Src => (if P.Kind = Through then P.Reg else 0),
-                Tok => New_Token (Tok), others => <>));
-         return Dst;
+         if R.Op = P_Percent then
+            --  비관리 참조는 아무것에서도 파생되지 않는다
+            if P.Kind = Through_Place then
+               Use_Reg (P.Reg, N);
+            end if;
+            return 0;
+         end if;
+         if P.Kind = Value_Place then
+            --  값 식: 그 값을 담은 임시 객체 (§2.2.6)
+            declare
+               Temp : constant Positive := New_Temp (Type_Of (R.A));
+               V    : constant Natural :=
+                 (if P.At_P.Is_Empty then P.Reg
+                  else Load_Place (P, Type_Of (R.A), N));
+            begin
+               Emit ((Op => Op_Store, Node => N,
+                      P => (Root_Place, Temp, 0, Empty_Path),
+                      Src => V, Ty => Type_Of (R.A), others => <>));
+               P := (Root_Place, Temp, 0, Empty_Path);
+            end;
+         end if;
+         declare
+            Dst : constant Natural := New_Reg;
+         begin
+            Emit ((Op => Op_Create, Node => N, Dst => Dst, P => P, Ty => T,
+                   others => <>));
+            return Dst;
+         end;
       end;
    end Lower_Creation;
 
@@ -440,25 +624,28 @@ package body Derivation is
       Target : constant Place := Lower_Place (R.A);
       V      : constant Natural := Lower (R.B);
    begin
-      --  객체를 정하고, 오른쪽을 평가하고, 저장한다 (§6.8.1)
-      Emit_Access (Target, Exclusive => True, At_Node => N);
-      if not Holds_Refs (Type_Of (R.A)) then
-         return;
+      if Target.Kind /= Value_Place then
+         Emit ((Op => Op_Store, Node => N, P => Target, Src => V,
+                Ty => Type_Of (R.A), others => <>));
       end if;
-      case Target.Kind is
-         when Root =>
-            Emit ((Op => Op_Store, Node => N, Obj => Target.Obj, Src => V,
-                   Strong => Target.At_P.Is_Empty and then R.Op = P_Eq,
-                   others => <>));
-         when Through =>
-            if Target.Reg /= 0 and then V /= 0 then
-               Emit ((Op => Op_Store_Through, Node => N, Src => Target.Reg,
-                      Src2 => V, others => <>));
-            end if;
-         when Value =>
-            null;
-      end case;
    end Lower_Assign;
+
+   --  구성식 항목의 경로
+   function Item_Step (N : Node_Id; I : Positive) return Natural is
+      R  : constant Node := Get (N);
+      It : constant Node_Id := Item (R.List, I);
+      Index : constant Positive :=
+        (if Kind (It) = N_Field_Init then Get (It).Sym else I);
+   begin
+      if R.Kind = N_Anon then
+         return Index;
+      elsif Kind (Type_Of (N)) = Ty_Verdict then
+         return 1000 * R.Sym + 1;
+      elsif R.Sym /= 0 then
+         return 1000 * R.Sym + Index;
+      end if;
+      return Index;
+   end Item_Step;
 
    function Lower_Value (N : Node_Id) return Natural is
       R : constant Node := Get (N);
@@ -469,36 +656,27 @@ package body Derivation is
             return 0;
 
          when N_String_Lit =>
-            --  문자열 리터럴: 상주 객체를 가리키는 공유 참조
             declare
                Dst : constant Natural := New_Reg;
+               Obj : constant Positive :=
+                 New_Obj ((Kind => O_Literal, Ty => Get (T).Target,
+                           others => <>));
             begin
-               Emit ((Op => Op_Create, Node => N, Dst => Dst,
-                      Tok => New_Token ((Node => N, Kind => To_Nothing,
-                                         others => <>)),
-                      others => <>));
+               Emit ((Op => Op_Literal, Node => N, Dst => Dst, Obj => Obj,
+                      Ty => T, others => <>));
                return Dst;
             end;
 
          when N_Name | N_Field =>
             if R.Kind = N_Field and then R.Sym = 0 then
-               --  투영 (.ptr, .len): 접근하지 않는다
-               if not (Kind (R.A) in N_Name | N_Field
-                       or else (Kind (R.A) = N_Unary
-                                and then Get (R.A).Op = P_Star))
-               then
-                  declare
-                     Ignored : constant Natural := Lower (R.A);
-                  begin
-                     null;
-                  end;
-               elsif Kind (Type_Of (R.A)) = Ty_Ref then
-                  declare
-                     Ignored : constant Natural := Lower (R.A);
-                  begin
-                     null;
-                  end;
-               end if;
+               --  투영 (.ptr, .len): 비관리 참조나 정수
+               declare
+                  P : constant Place := Lower_Place (R.A);
+               begin
+                  if P.Kind = Through_Place then
+                     Use_Reg (P.Reg, N);
+                  end if;
+               end;
                return 0;
             end if;
             return Load_Place (Lower_Place (N), T, N);
@@ -509,9 +687,27 @@ package body Derivation is
                   return Load_Place (Lower_Place (N), T, N);
                when P_Amp | P_Dollar | P_Percent =>
                   return Lower_Creation (N);
+               when P_Bang =>
+                  declare
+                     V : constant Natural := Lower (R.A);
+                  begin
+                     if V = 0 or else not Holds_Refs (T) then
+                        return 0;
+                     end if;
+                     declare
+                        Dst : constant Natural := New_Reg;
+                     begin
+                        Emit ((Op => Op_Swap, Node => N, Dst => Dst,
+                               Src => V, Ty => T, others => <>));
+                        return Dst;
+                     end;
+                  end;
                when others =>
-                  --  부호, 비트 반전, 극성 반전: 반전은 페이로드를 옮긴다
-                  return Lower (R.A);
+                  declare
+                     Ignored : constant Natural := Lower (R.A);
+                  begin
+                     return 0;
+                  end;
             end case;
 
          when N_Binary =>
@@ -527,9 +723,11 @@ package body Derivation is
                end;
             else
                declare
-                  Ignored : Natural := Lower (R.A);
+                  A : constant Natural := Lower (R.A);
+                  B : constant Natural := Lower (R.B);
                begin
-                  Ignored := Lower (R.B);
+                  Use_Reg (A, N);
+                  Use_Reg (B, N);
                end;
             end if;
             return 0;
@@ -542,11 +740,13 @@ package body Derivation is
             declare
                V : constant Natural := Lower (R.A);
             begin
-               if Kind (T) = Ty_Ref and then Get (T).Ref_Tribe /= Unmanaged
-                 and then V /= 0
-               then
-                  return Chain_From (V, T, N);
+               if V = 0 then
+                  return 0;
+               elsif Managed_Ref (T) then
+                  return Derive (V, T, N);
                end if;
+               --  비관리 참조나 정수로: 캐스트의 바탕으로 쓰인다
+               Use_Reg (V, N);
                return 0;
             end;
 
@@ -556,22 +756,18 @@ package body Derivation is
                Dst  : constant Natural :=
                  (if Holds_Refs (T) then New_Reg else 0);
             begin
-               --  인자는 자리 순서대로 (참조가 없으면 0)
                for I in 1 .. R.List.Count loop
                   Args.Append (Lower (Item (R.List, I)));
                end loop;
-               Emit ((Op => Op_Lend, Node => N, Dst => Dst, Srcs => Args,
-                      Fn => Natural (Type_Of (R.A)),
-                      Tok => New_Token ((Exclusive => Exclusive_Type (T),
-                                         Mut => Mut_Type (T), Node => N,
-                                         Kind => To_Refs, others => <>)),
-                      others => <>));
+               Emit ((Op => Op_Call, Node => N, Dst => Dst, Srcs => Args,
+                      Fn => Type_Of (R.A), Ty => T, others => <>));
                return Dst;
             end;
 
          when N_Construct | N_Anon =>
             declare
-               Regs : Natural_Vectors.Vector;
+               Srcs     : Natural_Vectors.Vector;
+               Prefixes : Path_Vectors.Vector;
             begin
                for I in 1 .. R.List.Count loop
                   declare
@@ -581,11 +777,23 @@ package body Derivation is
                               else It);
                   begin
                      if V /= 0 then
-                        Regs.Append (V);
+                        Srcs.Append (V);
+                        Prefixes.Append
+                          (Natural_Vectors.To_Vector (Item_Step (N, I), 1));
                      end if;
                   end;
                end loop;
-               return (if Holds_Refs (T) then Union (Regs, N) else 0);
+               if Srcs.Is_Empty or else not Holds_Refs (T) then
+                  return 0;
+               end if;
+               declare
+                  Dst : constant Natural := New_Reg;
+               begin
+                  Emit ((Op => Op_Compose, Node => N, Dst => Dst,
+                         Srcs => Srcs, Prefixes => Prefixes, Ty => T,
+                         others => <>));
+                  return Dst;
+               end;
             end;
 
          when N_If =>
@@ -604,8 +812,7 @@ package body Derivation is
                   V : constant Natural := Lower (E);
                begin
                   if Dst /= 0 and then V /= 0 then
-                     Emit ((Op => Op_Union, Node => E, Dst => Dst,
-                            Srcs => Natural_Vectors.To_Vector (V, 1),
+                     Emit ((Op => Op_Move, Node => E, Dst => Dst, Src => V,
                             others => <>));
                   end if;
                end Arm;
@@ -630,13 +837,15 @@ package body Derivation is
 
    function Lower (N : Node_Id) return Natural is
       V : constant Natural := Lower_Value (N);
-      D : constant Natural := Check.Decayed (N);
+      D : constant Type_Id := Type_Id (Check.Decayed (N));
    begin
-      if D /= 0 and then V /= 0 and then Kind (Type_Id (D)) = Ty_Ref
-        and then Get (Type_Id (D)).Ref_Tribe /= Unmanaged
-      then
-         --  decay는 새 참조를 만든다 (§8.2.3)
-         return Chain_From (V, Type_Id (D), N);
+      if D /= No_Type and then V /= 0 then
+         if Managed_Ref (D) then
+            --  decay는 새 참조를 만든다 (§8.2.3)
+            return Derive (V, D, N);
+         end if;
+         Use_Reg (V, N);
+         return 0;
       end if;
       return V;
    end Lower;
@@ -654,21 +863,19 @@ package body Derivation is
 
          when N_Let =>
             declare
-               Obj   : constant Natural := Object_Of (R.Sym);
+               Obj   : constant Positive := Object_Of (R.Sym);
                Saved : constant Natural := Let_Object;
                V     : Natural;
             begin
                if R.B = No_Node then
-                  --  지연 초기화: 아직 아무것도 담지 않는다
                   return;
                end if;
                Let_Object := Obj;
                V := Lower (R.B);
                Let_Object := Saved;
-               if Holds_Refs (Type_Of (N)) then
-                  Emit ((Op => Op_Store, Node => N, Obj => Obj, Src => V,
-                         Strong => True, others => <>));
-               end if;
+               Emit ((Op => Op_Store, Node => N,
+                      P => (Root_Place, Obj, 0, Empty_Path), Src => V,
+                      Ty => Type_Of (N), others => <>));
             end;
 
          when N_Airside =>
@@ -734,6 +941,8 @@ package body Derivation is
             begin
                if V /= 0 then
                   Emit ((Op => Op_Return, Node => N, Src => V,
+                         Ty => (if R.A = No_Node then No_Type
+                                else Type_Of (R.A)),
                          others => <>));
                end if;
                Emit ((Op => Op_Jump, Node => N, Target => End_Label,
@@ -750,143 +959,380 @@ package body Derivation is
    end Lower_Stmt;
 
    ---------------------------------------------------------------------
-   --  참조 사이의 관계
+   --  참조의 이름 (방문마다 다른 참조, §8.1.1)
+   --
+   --  참조의 이름은 그것을 만든 것과 세대로 정한다. 세대 0은 그 지점의
+   --  이번 방문, 1은 직전 방문, 2는 그보다 이른 방문 전부다.
 
-   type Anchor is record
-      Root    : Integer;  --  > 0: 객체, < 0: 아무것에도 연결되지 않은 참조
-      Descent : Path;
-   end record;
-   package Anchor_Vectors is new Ada.Containers.Vectors (Positive, Anchor);
+   package Key_Maps is new Ada.Containers.Ordered_Maps
+     (Unbounded_String, Positive);
+   Keys     : Key_Maps.Map;
+   Key_Base : Natural_Vectors.Vector;   --  참조 → 세대 없는 이름의 번호
+   Key_Gen  : Natural_Vectors.Vector;
+   Key_Site : Natural_Vectors.Vector;   --  만든 명령 (자리면 0)
+   Bases    : Key_Maps.Map;
+   Base_Ids : Natural_Vectors.Vector;   --  (이름 번호, 세대) → 참조, 3씩
 
-   --  참조가 결국 이르는 객체(또는 무연결 참조)와 그 descent
-   procedure Collect_Anchors
-     (T       : Positive;
-      Suffix  : Path;
-      Visited : in out Token_Set;
-      Result  : in out Anchor_Vectors.Vector)
+   function Ref_Id (Base : String; Gen : Natural; Site : Natural)
+                    return Positive
    is
-      I       : constant Token_Info := Toks (T);
-      Descent : constant Path := I.Own & Suffix;
+      B : Positive;
    begin
-      case I.Kind is
-         when To_Object =>
-            Result.Append (Anchor'(Integer (I.Object), Descent));
-         when To_Nothing =>
-            Result.Append (Anchor'(-Integer (T), Descent));
-         when To_Refs =>
-            if I.Parents.Is_Empty then
-               Result.Append (Anchor'(-Integer (T), Descent));
-            end if;
-            for P of I.Parents loop
-               if not Visited.Contains (P) then
-                  Visited.Insert (P);
-                  Collect_Anchors (P, Descent, Visited, Result);
-               end if;
-            end loop;
-      end case;
-   end Collect_Anchors;
+      if not Bases.Contains (To_Unbounded_String (Base)) then
+         Bases.Insert (To_Unbounded_String (Base),
+                       Natural (Bases.Length) + 1);
+         for G in 0 .. 2 loop
+            Key_Base.Append (Natural (Bases.Length));
+            Key_Gen.Append (G);
+            Key_Site.Append (Site);
+            Base_Ids.Append (Key_Base.Last_Index);
+         end loop;
+      end if;
+      B := Bases (To_Unbounded_String (Base));
+      return Base_Ids ((B - 1) * 3 + Gen + 1);
+   end Ref_Id;
 
-   function Anchors (T : Positive) return Anchor_Vectors.Vector is
-      Result  : Anchor_Vectors.Vector;
-      Visited : Token_Set := Token_Sets.To_Set (T);
-   begin
-      Collect_Anchors (T, Path_Vectors.Empty_Vector, Visited, Result);
-      return Result;
-   end Anchors;
+   function Older (R : Positive) return Positive is
+     (Base_Ids ((Key_Base (R) - 1) * 3 + Natural'Min (Key_Gen (R) + 1, 2)
+                + 1));
 
-   function Ancestors (T : Positive) return Token_Set is
-      Result : Token_Set;
-      Work   : Token_Set := Toks (T).Parents;
+   ---------------------------------------------------------------------
+   --  세계
+
+   --  stem: 0은 local, 1은 static, 2 + 256·(매개변수 - 1) + k는 p.k
+   Stem_Local  : constant := 0;
+   Stem_Static : constant := 1;
+   function Stem_Layer (P : Positive; K : Natural) return Natural is
+     (2 + 256 * (P - 1) + Natural'Min (K, 255));
+
+   function Shift (S : Natural_Sets.Set) return Natural_Sets.Set is
+      R : Natural_Sets.Set;
    begin
-      while not Work.Is_Empty loop
+      for X of S loop
+         R.Include (if X >= 2 then X + 1 else X);
+      end loop;
+      return R;
+   end Shift;
+
+   type Ref_Info is record
+      Ty        : Type_Id := No_Type;
+      Excl      : Boolean := False;
+      Mut       : Boolean := False;
+      Chained   : Boolean := False;
+      Position  : Boolean := False;
+      Stems     : Natural_Sets.Set;
+      Des       : Natural_Sets.Set;
+      Parents   : Natural_Sets.Set;
+      Born      : Node_Id := No_Node;
+      Merged    : Boolean := False;   --  여러 방문을 합쳤다
+      --  합친 참조의 방문들이 저마다 직전 방문에서 파생된 사슬인가. 그러면
+      --  가장 새 방문에서 파생된 참조는 모든 방문에서 파생되었다.
+      Chain     : Boolean := True;
+      --  어느 방문에서인지 모르는 파생 (합친 참조로 가는 링크)
+      Weak      : Natural_Sets.Set;
+   end record;
+   package Info_Maps is new Ada.Containers.Ordered_Maps (Positive, Ref_Info);
+   use type Info_Maps.Map;
+
+   type Leaf is record
+      At_P : Path;
+      Ref  : Natural := 0;   --  0이면 unchained
+   end record;
+   package Value_Vectors is new Ada.Containers.Vectors (Positive, Leaf);
+   use type Value_Vectors.Vector;
+   subtype Value is Value_Vectors.Vector;
+   package Value_Maps is new Ada.Containers.Ordered_Maps
+     (Natural, Value);
+   use type Value_Maps.Map;
+
+   type Suspect is record
+      E      : Positive;
+      At_N   : Node_Id;
+      Unsure : Boolean;
+      Invoke : Boolean;
+   end record;
+   package Suspect_Vectors is new Ada.Containers.Vectors (Positive, Suspect);
+   use type Suspect_Vectors.Vector;
+
+   type World is record
+      Refs        : Info_Maps.Map;
+      Kept        : Nat_Maps.Map;      --  객체 → 지키는 참조 (없으면 처음값)
+      Rf          : Nat_Maps.Map;      --  참조 → 이 선택에서의 referent
+      Regs        : Value_Maps.Map;
+      Suspects    : Suspect_Vectors.Vector;
+      Leaked      : Natural_Sets.Set;
+      Static_Made : Natural_Sets.Set;
+      Leaked_Teth : Natural_Sets.Set;  --  static에서 만든 참조가 가리킬
+                                       --  수 있게 된 tethered object
+   end record;
+   package World_Vectors is new Ada.Containers.Vectors (Positive, World);
+
+   Unchained : constant := 0;
+
+   function Info (W : World; R : Natural) return Ref_Info is
+     (if R /= 0 and then W.Refs.Contains (R) then W.Refs (R)
+      else (others => <>));
+
+   function Is_Chained (W : World; R : Natural) return Boolean is
+     (R /= 0 and then W.Refs.Contains (R) and then W.Refs (R).Chained);
+
+   --  B ⊑ E: Yes, No, 또는 합친 참조를 거쳐서만 (Maybe)
+   type Tri is (No, Maybe, Yes);
+
+   function Derived (W : World; B, E : Natural) return Tri is
+      Seen, Seen_Unsure : Natural_Sets.Set;
+      Best  : Tri := No;
+
+      procedure Walk (X : Natural; Unsure : Boolean) is
+         I : Ref_Info;
+      begin
+         if X = 0 or else Best = Yes then
+            return;
+         elsif X = E then
+            Best := (if Unsure
+                       or else (Info (W, E).Merged
+                                and then not Info (W, E).Chain)
+                     then Tri'Max (Best, Maybe) else Yes);
+            return;
+         elsif Seen.Contains (X)
+           or else (Unsure and then Seen_Unsure.Contains (X))
+         then
+            return;
+         end if;
+         if Unsure then
+            Seen_Unsure.Insert (X);
+         else
+            Seen.Insert (X);
+         end if;
+         I := Info (W, X);
+         for P of I.Parents loop
+            Walk (P, Unsure or else (I.Merged and then not I.Chain));
+         end loop;
+         for P of I.Weak loop
+            Walk (P, True);
+         end loop;
+      end Walk;
+   begin
+      if B = 0 or else E = 0 then
+         return No;
+      end if;
+      Walk (B, False);
+      return Best;
+   end Derived;
+
+   --  참조 From을 To로 바꿔 쓴다 (다음 세대로 밀 때). To가 이미 있으면
+   --  둘을 합친다.
+   procedure Rename (W : in out World; From, To : Positive) is
+      Merging  : constant Boolean := W.Refs.Contains (To);
+      Chain_Ok : constant Boolean :=
+        not Merging
+        or else ((not W.Refs (To).Merged or else W.Refs (To).Chain)
+                 and then Info (W, From).Parents.Contains (To));
+      New_Refs : Info_Maps.Map;
+
+      procedure Fix (S : in out Natural_Sets.Set) is
+      begin
+         if S.Contains (From) then
+            S.Exclude (From);
+            S.Include (To);
+         end if;
+      end Fix;
+   begin
+      for C in W.Refs.Iterate loop
          declare
-            P : constant Positive := Work.First_Element;
+            K : constant Positive := Info_Maps.Key (C);
+            I : Ref_Info := Info_Maps.Element (C);
          begin
-            Work.Delete_First;
-            if not Result.Contains (P) then
-               Result.Insert (P);
-               Work.Union (Toks (P).Parents);
+            if I.Parents.Contains (From) then
+               I.Parents.Exclude (From);
+               if Chain_Ok then
+                  I.Parents.Include (To);
+               else
+                  I.Weak.Include (To);
+               end if;
+            end if;
+            Fix (I.Weak);
+            if K /= From and then K /= To then
+               New_Refs.Include (K, I);
             end if;
          end;
       end loop;
-      return Result;
-   end Ancestors;
-
-   function Origins (T : Positive) return Natural_Sets.Set is
-      Result : Natural_Sets.Set := Toks (T).Origins;
-   begin
-      for A of Ancestors (T) loop
-         Result.Union (Toks (A).Origins);
-      end loop;
-      return Result;
-   end Origins;
-
-   function Prefix (A, B : Path) return Boolean is
-     (Natural (A.Length) <= Natural (B.Length)
-      and then (for all I in 1 .. Natural (A.Length) => A (I) = B (I)));
-
-   function Overlap (A, B : Path) return Boolean is
-     (Prefix (A, B) or else Prefix (A => B, B => A));
-
-   --  §8.1.1 meet
-   function Meet (A, B : Positive) return Boolean is
-      AA : constant Anchor_Vectors.Vector := Anchors (A);
-      BA : constant Anchor_Vectors.Vector := Anchors (B);
-   begin
-      for X of AA loop
-         for Y of BA loop
-            if X.Root = Y.Root and then Overlap (X.Descent, Y.Descent) then
-               return True;
-            end if;
-         end loop;
-      end loop;
-      return False;
-   end Meet;
-
-   --  자손 D의 descent 가운데 E 다음 부분이 접근한 필드와 겹치는가
-   function Overlaps_Access (E, D : Positive; Access_At : Path)
-                             return Boolean
-   is
-      Matched : Boolean := False;
-   begin
-      for X of Anchors (E) loop
-         for Y of Anchors (D) loop
-            if X.Root = Y.Root and then Prefix (X.Descent, Y.Descent) then
-               Matched := True;
-               declare
-                  Rel : Path;
-               begin
-                  for K in Natural (X.Descent.Length) + 1
-                           .. Natural (Y.Descent.Length)
-                  loop
-                     Rel.Append (Y.Descent (K));
-                  end loop;
-                  if Overlap (Rel, Access_At) then
-                     return True;
-                  end if;
-               end;
-            end if;
-         end loop;
-      end loop;
-      return not Matched;
-   end Overlaps_Access;
-
-   function Related (A, B : Positive) return Boolean is
-     (Ancestors (A).Contains (B) or else Ancestors (B).Contains (A));
-
-   --  참조가 가리키는 지역 객체들
-   function Referents (T : Positive) return Natural_Sets.Set is
-      Result : Natural_Sets.Set;
-   begin
-      for A of Anchors (T) loop
-         if A.Root > 0 then
-            Result.Include (Natural (A.Root));
+      declare
+         F : Ref_Info := Info (W, From);
+      begin
+         if F.Parents.Contains (From) then
+            F.Parents.Exclude (From);
+         end if;
+         Fix (F.Weak);
+         if Merging then
+            declare
+               T : Ref_Info := W.Refs (To);
+            begin
+               T.Des.Union (F.Des);
+               T.Stems.Union (F.Stems);
+               T.Parents.Union (F.Parents);
+               T.Weak.Union (F.Weak);
+               T.Parents.Exclude (To);
+               T.Weak.Exclude (To);
+               T.Chain := Chain_Ok;
+               T.Merged := True;
+               New_Refs.Include (To, T);
+            end;
+         else
+            New_Refs.Include (To, F);
+         end if;
+      end;
+      W.Refs := New_Refs;
+      for C in W.Kept.Iterate loop
+         if Nat_Maps.Element (C) = From then
+            W.Kept.Replace_Element (C, To);
          end if;
       end loop;
-      return Result;
-   end Referents;
+      if W.Rf.Contains (From) then
+         declare
+            O : constant Natural := W.Rf.Element (From);
+         begin
+            if not W.Rf.Contains (To) then
+               W.Rf.Insert (To, O);
+            end if;
+            W.Rf.Delete (From);
+         end;
+      end if;
+      for C in W.Regs.Iterate loop
+         declare
+            V : Value := Value_Maps.Element (C);
+         begin
+            for L of V loop
+               if L.Ref = From then
+                  L.Ref := To;
+               end if;
+            end loop;
+            W.Regs.Replace_Element (C, V);
+         end;
+      end loop;
+      for S of W.Suspects loop
+         if S.E = From then
+            S.E := To;
+            S.Unsure := S.Unsure or else Merging;
+         end if;
+      end loop;
+      Fix (W.Leaked);
+      Fix (W.Static_Made);
+   end Rename;
 
-   --  §2.2.6: A가 B보다 오래 사는가
+   --  명령 Site가 다시 실행된다: 그 지점의 참조를 한 세대씩 민다
+   procedure Advance (W : in out World; Site : Positive) is
+      Gen1, Gen0 : Natural_Vectors.Vector;
+   begin
+      for C in W.Refs.Iterate loop
+         declare
+            K : constant Positive := Info_Maps.Key (C);
+         begin
+            if Key_Site (K) = Site then
+               if Key_Gen (K) = 1 then
+                  Gen1.Append (K);
+               elsif Key_Gen (K) = 0 then
+                  Gen0.Append (K);
+               end if;
+            end if;
+         end;
+      end loop;
+      for K of Gen1 loop
+         Rename (W, K, Older (K));
+      end loop;
+      for K of Gen0 loop
+         Rename (W, K, Older (K));
+      end loop;
+   end Advance;
+
+   ---------------------------------------------------------------------
+   --  진단
+
+   type Report is record
+      At_N    : Node_Id;
+      Message : Unbounded_String;
+      Unsure  : Boolean;
+   end record;
+   package Report_Vectors is new Ada.Containers.Vectors (Positive, Report);
+   Reports : Report_Vectors.Vector;
+   Too_Big : Boolean := False;
+
+   procedure Say (At_N : Node_Id; Message : String; Unsure : Boolean := False)
+   is
+   begin
+      for R of Reports loop
+         if R.At_N = At_N and then To_String (R.Message) = Message then
+            R.Unsure := R.Unsure and then Unsure;
+            return;
+         end if;
+      end loop;
+      Reports.Append (Report'(At_N, To_Unbounded_String (Message), Unsure));
+   end Say;
+
+   function Param_Name (P : Positive) return String is
+     ("'" & Idents.Image (Get (Item (Self_Params, P)).Name) & "'");
+
+   function Stem_Image (S : Natural) return String is
+     (if S = Stem_Local then "a local object"
+      elsif S = Stem_Static then "static"
+      else "layer" & Natural'Image ((S - 2) mod 256) & " of "
+           & Param_Name ((S - 2) / 256 + 1));
+
+   function Stems_Image (S : Natural_Sets.Set) return String is
+      R : Unbounded_String;
+   begin
+      for X of S loop
+         if Length (R) > 0 then
+            Append (R, " or ");
+         end if;
+         Append (R, Stem_Image (X));
+      end loop;
+      return (if Length (R) = 0 then "nothing" else To_String (R));
+   end Stems_Image;
+
+   function Object_Name (O : Positive) return String is
+      R : constant Obj_Info := Objs (Root (O));
+   begin
+      if R.Kind = O_Local and then R.Temp then
+         return "a temporary object";
+      elsif R.Kind = O_Local then
+         return "'" & Idents.Image (Symbols.Get (Symbols.Symbol_Id (R.Sym))
+                                      .Name) & "'";
+      end if;
+      return "an object of the caller";
+   end Object_Name;
+
+   ---------------------------------------------------------------------
+   --  routes (§8.1.2)
+
+   function End_Of (S : Natural) return Route_End is
+     (if S = Stem_Static then (Kind => End_Static, others => <>)
+      else (Kind => End_Layer, Param => (S - 2) / 256,
+            Layer => (S - 2) mod 256, Deeper => False));
+
+   Return_End : constant Route_End := (Kind => End_Return, others => <>);
+   Static_End : constant Route_End := (Kind => End_Static, others => <>);
+
+   function Routes (Fn : Type_Id; From, To : Route_End) return Boolean is
+     ((From.Kind = End_Static and then To.Kind = End_Static)
+      or else Types.Routes_To (Fn, From, To));
+
+   --  프레임 자신의 signature가 stem From을 To로 보내는가
+   function Frame_Routes (From : Natural; To : Route_End) return Boolean is
+     (From /= Stem_Local and then Routes (Self_Fn, End_Of (From), To));
+
+   --  stem 집합 V의 어떤 것이 K의 어떤 local 아닌 stem으로 가는가
+   function Some_Route (V, K : Natural_Sets.Set) return Boolean is
+     (for some X of V =>
+        (for some Y of K =>
+           Y /= Stem_Local and then Frame_Routes (X, End_Of (Y))));
+
+   function Has_Nonlocal (K : Natural_Sets.Set) return Boolean is
+     (for some Y of K => Y /= Stem_Local);
+
+   ---------------------------------------------------------------------
+   --  §2.2.6 수명
+
    function Encloses (Outer, Inner : Natural) return Boolean is
       S : Natural := Inner;
    begin
@@ -899,252 +1345,1322 @@ package body Derivation is
       return False;
    end Encloses;
 
+   --  A가 B보다 오래 사는가 (둘 다 mortal의 뿌리)
    function Outlives (A, B : Positive) return Boolean is
-      OA : constant Object_Info := Objs (A);
-      OB : constant Object_Info := Objs (B);
+      OA : constant Obj_Info := Objs (A);
+      OB : constant Obj_Info := Objs (B);
    begin
       if A = B or else OA.Temp then
          return False;
       elsif OB.Temp then
-         --  임시 객체는 문장이 끝날 때, let이 붙잡았으면 그 바인딩과 함께
          return OB.Extended_To = 0 or else Outlives (A, OB.Extended_To);
       end if;
       return Encloses (OA.Scope, OB.Scope)
         or else (OA.Scope = OB.Scope and then OA.Order < OB.Order);
    end Outlives;
 
-   --  "layer K of 'name'"
-   function Layer_Name (Org : Natural) return String is
-     ("layer" & Natural'Image (Org mod 64) & " of '"
-      & (if Org / 64 < Self_Params.Count
-         then Idents.Image (Get (Item (Self_Params, Org / 64 + 1)).Name)
-         else "?")
-      & "'");
-
-   function Object_Name (O : Positive) return String is
-     (if Objs (O).Temp then "a temporary object"
-      else "'" & Idents.Image (Symbols.Get (Symbols.Symbol_Id
-                                             (Objs (O).Sym)).Name) & "'");
-
    ---------------------------------------------------------------------
    --  분석
 
-   type Set_Array is array (Positive range <>) of Token_Set;
-   type State (Objects, Regs : Natural) is record
-      Holds : Set_Array (1 .. Objects);
-      Vals  : Set_Array (1 .. Regs);
+   type Opt is record
+      W : World;
+      R : Natural;
    end record;
+   package Opt_Vectors is new Ada.Containers.Vectors (Positive, Opt);
 
-   function Join (A, B : State) return State is
-      R : State := A;
-   begin
-      for I in R.Holds'Range loop
-         R.Holds (I).Union (B.Holds (I));
-      end loop;
-      for I in R.Vals'Range loop
-         R.Vals (I).Union (B.Vals (I));
-      end loop;
-      return R;
-   end Join;
+   Start_Node : Node_Id := No_Node;
 
-   function Val (S : State; R : Natural) return Token_Set is
-     (if R = 0 then Token_Sets.Empty_Set else S.Vals (R));
-
-   --  매개변수 P의 층 K에 있는 참조 (§8.1.2 layer)
-   Max_Depth  : constant := 8;
-   Max_Params : constant := 32;
-   type Layer_Table is array (0 .. Max_Params - 1, 0 .. Max_Depth)
-     of Token_Set;
-
-   Static_Sink : constant := 1;  --  static으로 가는 참조를 담는 객체
-
-   function Layer (P, K : Natural) return Route_End is
-     ((Kind => End_Layer, Param => P, Layer => K, Deeper => False));
-   Return_End : constant Route_End := (Kind => End_Return, others => <>);
-   Static_End : constant Route_End := (Kind => End_Static, others => <>);
-
-   procedure Param_Layers
-     (S : State; C : Instr; L : out Layer_Table; Count : out Natural)
+   --  자리 L에 있는 참조 (§8.1.2 position): 처음 쓰일 때 만든다.
+   --  공유 참조면 그 referent가 exclusive 자리의 referent(또는 그 구성
+   --  객체)와 같을 수 있으므로 세계를 나눈다 (§8.1.1).
+   function Position_Ref (W : World; L : Positive) return Opt_Vectors.Vector
    is
-      FT    : constant Type_Rec := Get (Type_Id (C.Fn));
-      Fixed : constant Natural := Natural (FT.Params.Length);
+      Id     : constant Positive := Ref_Id ("pos" & L'Image, 0, 0);
+      Result : Opt_Vectors.Vector;
+      T      : constant Type_Id := Objs (L).Ty;
+      I      : Ref_Info;
+      Own    : Positive;
    begin
-      L := [others => [others => Token_Sets.Empty_Set]];
-      --  가변 인자는 고정 매개변수 뒤의 매개변수 하나로 친다
-      Count := Natural'Min (Max_Params,
-                            Fixed + (if FT.Variadic then 1 else 0));
-      for I in 1 .. Natural (C.Srcs.Length) loop
+      if W.Refs.Contains (Id) then
+         Result.Append (Opt'(W, Id));
+         return Result;
+      end if;
+      if not Referents.Contains (L) then
          declare
-            P : constant Natural := Natural'Min (I - 1, Fixed);
+            Depth : constant Natural := Layer_Of (L) + 1;
+            Info  : constant Obj_Info :=
+              (Kind => O_Pos, Holder => L, Layer => Natural'Min (Depth, 7),
+               Param => Param_Of (L), Tethered => Excl_Type (T),
+               Ty => Get (T).Target, Summary => Depth > 6, others => <>);
+            Key   : constant Natural :=
+              Param_Of (L) * 4 + (if Excl_Type (T) then 2 else 0)
+              + Natural (Get (T).Target) * 64;
          begin
-            if P < Count then
-               L (P, 0).Union (Val (S, C.Srcs (I)));
+            if Depth <= 6 then
+               Referents.Insert (L, New_Obj (Info));
+            else
+               --  깊은 층은 매개변수와 타입마다 하나로 합친다
+               if not Summaries.Contains (Key) then
+                  Summaries.Insert (Key, New_Obj (Info));
+               end if;
+               Referents.Insert (L, Summaries (Key));
             end if;
          end;
+      end if;
+      Own := Referents (L);
+      I := (Ty => T, Excl => Excl_Type (T), Mut => Mut_Type (T),
+            Chained => True, Position => True, Born => Start_Node,
+            others => <>);
+      if Param_Of (L) /= 0 then
+         I.Stems.Include (Stem_Layer (Param_Of (L), Layer_Of (L)));
+      end if;
+      declare
+         V : World := W;
+      begin
+         I.Des := Natural_Sets.To_Set (Own);
+         V.Refs.Include (Id, I);
+         V.Rf.Include (Id, Own);
+         Result.Append (Opt'(V, Id));
+      end;
+      if not I.Excl then
+         --  exclusive 자리의 referent와 같거나 그 구성 객체일 수 있다
+         for C in W.Refs.Iterate loop
+            declare
+               Q  : constant Ref_Info := Info_Maps.Element (C);
+               QK : constant Positive := Info_Maps.Key (C);
+            begin
+               if Q.Position and then Q.Excl and then W.Rf.Contains (QK) then
+                  declare
+                     Base : constant Positive := W.Rf (QK);
+                     Cand : Natural_Vectors.Vector;
+
+                     procedure Collect (O : Positive) is
+                     begin
+                        if Objs (O).Ty = Get (T).Target then
+                           Cand.Append (O);
+                        end if;
+                     end Collect;
+                  begin
+                     Collect (Base);
+                     for S in 1 .. 64 loop
+                        declare
+                           Ch : constant Natural := Child (Base, S);
+                        begin
+                           if Ch /= 0 then
+                              Collect (Ch);
+                           end if;
+                        end;
+                     end loop;
+                     for O of Cand loop
+                        declare
+                           V : World := W;
+                           J : Ref_Info := I;
+                        begin
+                           J.Des := Natural_Sets.To_Set (O);
+                           J.Parents := Natural_Sets.To_Set (QK);
+                           V.Refs.Include (Id, J);
+                           V.Rf.Include (Id, O);
+                           Result.Append (Opt'(V, Id));
+                        end;
+                     end loop;
+                  end;
+               end if;
+            end;
+         end loop;
+      end if;
+      return Result;
+   end Position_Ref;
+
+   --  §8.1.2: 자리로 시작하는 객체인가 (매개변수의 객체와 그 구성 객체,
+   --  tethered object)
+   function Starts_As_Position (O : Positive) return Boolean is
+     (Param_Of (O) /= 0
+      and then (Objs (Root (O)).Kind = O_Local or else Is_Tethered (O)));
+
+   --  새로 만든 참조를 세계에 들인다. 가능한 referent가 둘 이상이면
+   --  선택마다 세계를 나눈다. 합친 참조에서 파생했으면 어느 방문에서인지
+   --  모르므로 약한 링크로 둔다.
+   procedure Admit (W : World; Id : Positive; I0 : Ref_Info;
+                    Rf : Natural; Out_W : in out Opt_Vectors.Vector) is
+      I : Ref_Info := I0;
+   begin
+      for P of I0.Parents loop
+         if W.Refs.Contains (P) and then W.Refs (P).Merged then
+            I.Parents.Exclude (P);
+            I.Weak.Include (P);
+         end if;
       end loop;
-      for P in 0 .. Count - 1 loop
+      if Rf /= 0 or else I.Des.Length <= 1 then
          declare
-            Seen : Token_Set := L (P, 0);
+            V : World := W;
          begin
-            for K in 0 .. Max_Depth - 1 loop
-               for T of L (P, K) loop
-                  for O of Referents (T) loop
-                     L (P, K + 1).Union (S.Holds (O));
-                  end loop;
-               end loop;
-               L (P, K + 1).Difference (Seen);
-               Seen.Union (L (P, K + 1));
+            V.Refs.Include (Id, I);
+            if Rf /= 0 then
+               V.Rf.Include (Id, Rf);
+            elsif not I.Des.Is_Empty then
+               V.Rf.Include (Id, I.Des.First_Element);
+            end if;
+            Out_W.Append (Opt'(V, Id));
+         end;
+         return;
+      end if;
+      for O of I.Des loop
+         declare
+            V : World := W;
+         begin
+            V.Refs.Include (Id, I);
+            V.Rf.Include (Id, O);
+            Out_W.Append (Opt'(V, Id));
+         end;
+      end loop;
+   end Admit;
+
+   --  static에서 만든 참조 (§8.1.1)
+   function Static_Info (W : World; T : Type_Id; At_N : Node_Id)
+                         return Ref_Info
+   is
+      I : Ref_Info := (Ty => T, Excl => Excl_Type (T), Mut => Mut_Type (T),
+                       Chained => Managed_Ref (T) and then not Excl_Type (T),
+                       Born => At_N, others => <>);
+   begin
+      I.Stems.Include (Stem_Static);
+      I.Des.Include (Immortal_Any);
+      I.Des.Include (Untethered_Any);
+      I.Des.Union (W.Leaked_Teth);
+      return I;
+   end Static_Info;
+
+   --  static에서 만든 참조. 그런 참조는 아무것에서도 파생되지 않고 그
+   --  exclusive는 unchained이므로, 같은 타입이면 하나로 다루어도 판정이
+   --  바뀌지 않는다.
+   procedure Make_Static (W : World; T : Type_Id; At_N : Node_Id;
+                          Out_W : in out Opt_Vectors.Vector) is
+      Id : constant Positive := Ref_Id ("static" & T'Image, 0, 0);
+      First : constant Natural := Natural (Out_W.Length) + 1;
+   begin
+      Admit (W, Id, Static_Info (W, T, At_N), 0, Out_W);
+      for I in First .. Natural (Out_W.Length) loop
+         Out_W (I).W.Static_Made.Include (Id);
+      end loop;
+   end Make_Static;
+
+   --  객체 O에서 적재하면 내는 참조들 (§8.1.1). Through는 거친 참조
+   --  (없으면 0).
+   function Yield (W : World; O : Positive; Through : Natural;
+                   Site : Positive)
+                   return Opt_Vectors.Vector
+   is
+      Result : Opt_Vectors.Vector;
+   begin
+      if Through /= 0 and then not Is_Chained (W, Through) then
+         Result.Append (Opt'(W, Unchained));
+      elsif Is_Mortal (O) or else Is_Tethered (O) then
+         if W.Kept.Contains (O) then
+            Result.Append (Opt'(W, W.Kept (O)));
+         elsif Starts_As_Position (O) then
+            Result := Position_Ref (W, O);
+         else
+            Result.Append (Opt'(W, Unchained));
+         end if;
+      elsif Is_Immortal (O) then
+         Make_Static (W, Objs (O).Ty, Code (Site).Node, Result);
+      else
+         --  untethered: 처음값, static에서 만든 것, 새어 나간 것
+         declare
+            Through_Stems : constant Natural_Sets.Set :=
+              Info (W, Through).Stems;
+         begin
+            if Through = 0
+              or else (for some S of Through_Stems => S >= 2)
+            then
+               Result := Position_Ref (W, O);
+            end if;
+            if Through_Stems.Contains (Stem_Static) then
+               Make_Static (W, Objs (O).Ty, Code (Site).Node, Result);
+            end if;
+            for R of W.Static_Made loop
+               if Info (W, R).Ty = Objs (O).Ty then
+                  Result.Append (Opt'(W, R));
+               end if;
+            end loop;
+            for R of W.Leaked loop
+               if Info (W, R).Ty = Objs (O).Ty then
+                  Result.Append (Opt'(W, R));
+               end if;
             end loop;
          end;
-      end loop;
-   end Param_Layers;
-
-   --  호출이 매개변수 P의 층 K에 있는 저장 가능한 참조의 대상에 넣는
-   --  참조: 더 깊은 층과 그 층으로 routes된 참조 (§8.1.2)
-   function Placed_At
-     (L : Layer_Table; Count : Natural; Fn : Type_Id; P, K : Natural)
-      return Token_Set
-   is
-      Result : Token_Set;
-   begin
-      for J in K + 1 .. Max_Depth loop
-         Result.Union (L (P, J));
-      end loop;
-      for Q in 0 .. Count - 1 loop
-         for J in 0 .. Max_Depth loop
-            if Routes_To (Fn, Layer (Q, J), Layer (P, K + 1)) then
-               Result.Union (L (Q, J));
-            end if;
-         end loop;
-      end loop;
+      end if;
       return Result;
-   end Placed_At;
+   end Yield;
 
-   --  호출이 빌려주는 모든 참조
-   procedure Layers (S : State; C : Instr; All_Layers : out Token_Set) is
-      L     : Layer_Table;
-      Count : Natural;
+   --  참조 U를 쓴다: U가 걸린 의심이 있으면 위반이다
+   procedure Use_Ref (W : in out World; U : Natural) is
+      I : Positive := 1;
    begin
-      Param_Layers (S, C, L, Count);
-      All_Layers.Clear;
-      for P in 0 .. Count - 1 loop
-         for K in 0 .. Max_Depth loop
-            All_Layers.Union (L (P, K));
-         end loop;
-      end loop;
-   end Layers;
-
-   procedure Transfer (I : Instr; S : in out State) is
-   begin
-      case I.Op is
-         when Op_Load =>
-            S.Vals (I.Dst) := S.Holds (I.Obj);
-         when Op_Store =>
-            if I.Strong then
-               S.Holds (I.Obj) := Val (S, I.Src);
+      if not Is_Chained (W, U) then
+         return;
+      end if;
+      while I <= W.Suspects.Last_Index loop
+         declare
+            S : constant Suspect := W.Suspects (I);
+            D : constant Tri := Derived (W, U, S.E);
+         begin
+            if D /= No then
+               Say (S.At_N,
+                    (if S.Invoke then "this invocation stores through a"
+                       & " reference that conflicts with the exclusive"
+                       & " reference "
+                     else "this access conflicts with the exclusive"
+                       & " reference ")
+                    & (if Info (W, S.E).Position then "at a parameter"
+                       elsif Info (W, S.E).Born = S.At_N
+                       then "created here on an earlier visit"
+                       else "created at " & Where (Info (W, S.E).Born))
+                    & ", which is still pending",
+                    S.Unsure or else D = Maybe);
+               W.Suspects.Delete (I);
             else
-               S.Holds (I.Obj).Union (Val (S, I.Src));
+               I := I + 1;
             end if;
-         when Op_Create =>
-            if I.Src /= 0 then
+         end;
+      end loop;
+   end Use_Ref;
+
+   procedure Use_Value (W : in out World; V : Value) is
+   begin
+      for L of V loop
+         Use_Ref (W, L.Ref);
+      end loop;
+   end Use_Value;
+
+   --  store-kind access (§8.1.1): B를 거쳐(0이면 참조 없이) 객체 O에
+   procedure Store_Kind (W : in out World; B : Natural;
+                         O : Natural_Sets.Set; At_N : Node_Id;
+                         Invoke : Boolean := False) is
+   begin
+      if B /= 0 and then not Is_Chained (W, B) then
+         return;
+      end if;
+      for C in W.Refs.Iterate loop
+         declare
+            E : constant Positive := Info_Maps.Key (C);
+            I : constant Ref_Info := Info_Maps.Element (C);
+         begin
+            if I.Excl and then I.Chained and then E /= B
+              and then Overlap (I.Des, O)
+            then
                declare
-                  T : Token_Info := Toks (I.Tok);
+                  D : constant Tri :=
+                    (if B = 0 then No else Derived (W, B, E));
+                  Unsure : constant Boolean :=
+                    D = Maybe or else I.Merged
+                    or else (B /= 0 and then Info (W, B).Merged)
+                    or else (for some X of I.Des => Is_Summary (X))
+                    or else (for some X of O => Is_Summary (X));
                begin
-                  T.Parents.Union (S.Vals (I.Src));
-                  Toks.Replace_Element (I.Tok, T);
+                  if D /= Yes
+                    and then not (for some S of W.Suspects =>
+                                    S.E = E and then S.At_N = At_N)
+                  then
+                     W.Suspects.Append (Suspect'(E, At_N, Unsure, Invoke));
+                  end if;
                end;
             end if;
-            S.Vals (I.Dst) := Token_Sets.To_Set (I.Tok);
-         when Op_Union =>
-            S.Vals (I.Dst) := Token_Sets.Empty_Set;
-            for R of I.Srcs loop
-               S.Vals (I.Dst).Union (Val (S, R));
-            end loop;
-         when Op_Deref =>
-            --  가리키는 지역 객체가 담은 참조와, 매개변수의 다음 층에서
-            --  온 참조
+         end;
+      end loop;
+   end Store_Kind;
+
+   --  stems of an object as an access through R reaches it (§8.1.2)
+   function Object_Stems (W : World; O : Positive; R : Natural)
+                          return Natural_Sets.Set
+   is
+   begin
+      if Is_Mortal (O) then
+         return Natural_Sets.To_Set (Stem_Local);
+      elsif Is_Immortal (O) then
+         return Natural_Sets.To_Set (Stem_Static);
+      end if;
+      return Shift (Info (W, R).Stems);
+   end Object_Stems;
+
+   --  §8.3 life: 가능한 referent 가운데 mortal의 뿌리들
+   function Mortal_Roots (W : World; R : Natural) return Natural_Sets.Set is
+      S : Natural_Sets.Set;
+   begin
+      if Is_Chained (W, R) then
+         for O of Info (W, R).Des loop
+            if Is_Mortal (O) then
+               S.Include (Root (O));
+            end if;
+         end loop;
+      end if;
+      return S;
+   end Mortal_Roots;
+
+   --  저장이 V를 L(관리 참조 타입의 객체)에 남긴다: route와 수명 검사
+   procedure Check_Leave (W : World; V : Natural; L : Positive;
+                          Through : Natural; At_N : Node_Id;
+                          By_Invocation : Boolean := False) is
+   begin
+      if not Is_Chained (W, V) then
+         return;
+      end if;
+      declare
+         K : constant Natural_Sets.Set := Object_Stems (W, L, Through);
+      begin
+         if not By_Invocation and then Has_Nonlocal (K)
+           and then not Some_Route (Info (W, V).Stems, K)
+         then
+            Say (At_N, "no route takes " & Stems_Image (Info (W, V).Stems)
+                 & " to " & Stems_Image (K));
+         end if;
+      end;
+      if Is_Mortal (L) then
+         for P of Mortal_Roots (W, V) loop
+            if Outlives (Root (L), P) then
+               Say (At_N, (if By_Invocation then "the invocation stores "
+                           else "") & "a reference to " & Object_Name (P)
+                    & (if By_Invocation then " into " else " is stored into ")
+                    & Object_Name (L) & ", which outlives it");
+            end if;
+         end loop;
+      end if;
+   end Check_Leave;
+
+   --  L에 V를 남긴다. Strong이면 지키는 참조가 V로 바뀐다.
+   procedure Leave (W : World; V : Natural; L : Positive; Strong : Boolean;
+                    Out_W : in out World_Vectors.Vector) is
+   begin
+      if Is_Mortal (L) or else Is_Tethered (L) then
+         declare
+            X : World := W;
+         begin
+            X.Kept.Include (L, V);
+            Out_W.Append (X);
+         end;
+         if not Strong then
+            Out_W.Append (W);
+         end if;
+      else
+         declare
+            X : World := W;
+         begin
+            if Is_Chained (X, V) then
+               X.Leaked.Include (V);
+               if (for some S of Info (X, V).Stems => S >= 2) then
+                  for O of Info (X, V).Des loop
+                     if Is_Tethered (O) then
+                        X.Leaked_Teth.Include (O);
+                     end if;
+                  end loop;
+               end if;
+            end if;
+            Out_W.Append (X);
+         end;
+      end if;
+   end Leave;
+
+   --  값 V에서 경로 P 아래의 참조
+   function Sub (V : Value; P : Path) return Value is
+      R : Value;
+   begin
+      for L of V loop
+         if Starts_With (L.At_P, P) then
+            R.Append (Leaf'(Tail (L.At_P, Natural (P.Length)), L.Ref));
+         end if;
+      end loop;
+      return R;
+   end Sub;
+
+   function Ref_At (V : Value; P : Path) return Natural is
+   begin
+      for L of V loop
+         if L.At_P = P then
+            return L.Ref;
+         end if;
+      end loop;
+      return Unchained;
+   end Ref_At;
+
+   function Reg (W : World; R : Natural) return Value is
+     (if R /= 0 and then W.Regs.Contains (R) then W.Regs (R)
+      else Value_Vectors.Empty_Vector);
+
+   function Single (W : World; R : Natural) return Natural is
+     (Ref_At (Reg (W, R), Empty_Path));
+
+   procedure Set_Reg (W : in out World; R : Natural; V : Value) is
+   begin
+      if R /= 0 then
+         W.Regs.Include (R, V);
+      end if;
+   end Set_Reg;
+
+   --  객체 식이 이 선택에서 가리키는 객체와 거치는 참조
+   procedure Locate (W : World; P : Place; O : out Natural;
+                     Through : out Natural) is
+   begin
+      O := 0;
+      Through := 0;
+      case P.Kind is
+         when Root_Place =>
+            O := Select_In (P.Obj, P.At_P);
+         when Through_Place =>
+            Through := Single (W, P.Reg);
+            if Is_Chained (W, Through) and then W.Rf.Contains (Through) then
+               O := Select_In (W.Rf (Through), P.At_P);
+            end if;
+         when Value_Place =>
+            null;
+      end case;
+   end Locate;
+
+   procedure Step_Call (W0 : World; Index : Positive;
+                        Out_W : in out World_Vectors.Vector);
+
+   ---------------------------------------------------------------------
+   --  명령 하나
+
+   procedure Step (W0 : World; Index : Positive;
+                   Out_W : in out World_Vectors.Vector)
+   is
+      C : constant Instr := Code (Index);
+      W : World := W0;
+   begin
+      case C.Op is
+         when Op_Nop | Op_Jump | Op_Branch =>
+            Out_W.Append (W);
+
+         when Op_End =>
+            --  본문의 끝은 자리의 참조와 새어 나간 참조를 쓴다 (§8.1.1)
             declare
-               Result : Token_Set;
-               T      : Token_Info := Toks (I.Tok);
-               Known  : Boolean := True;
+               Ends : Natural_Vectors.Vector;
             begin
-               for R of S.Vals (I.Src) loop
-                  if Referents (R).Is_Empty then
-                     Known := False;
+               for Cur in W.Refs.Iterate loop
+                  if Info_Maps.Element (Cur).Position then
+                     Ends.Append (Info_Maps.Key (Cur));
                   end if;
-                  for O of Referents (R) loop
-                     Result.Union (S.Holds (O));
-                  end loop;
-                  for Org of Origins (R) loop
-                     if Org mod 64 < 63 then
-                        T.Origins.Include (Org + 1);
-                     end if;
-                  end loop;
                end loop;
-               Toks.Replace_Element (I.Tok, T);
-               if not Known then
-                  Result.Include (I.Tok);
-               end if;
-               S.Vals (I.Dst) := Result;
+               for R of W.Leaked loop
+                  Ends.Append (R);
+               end loop;
+               for R of Ends loop
+                  Use_Ref (W, R);
+               end loop;
             end;
-         when Op_Store_Through =>
-            for R of S.Vals (I.Src) loop
-               for O of Referents (R) loop
-                  S.Holds (O).Union (S.Vals (I.Src2));
-               end loop;
-            end loop;
-         when Op_Lend =>
+            Out_W.Append (W);
+
+         when Op_Use =>
+            Use_Value (W, Reg (W, C.Src));
+            Out_W.Append (W);
+
+         when Op_Move =>
+            Set_Reg (W, C.Dst, Reg (W, C.Src));
+            Out_W.Append (W);
+
+         when Op_Project =>
+            Set_Reg (W, C.Dst, Sub (Reg (W, C.Src), C.P.At_P));
+            Out_W.Append (W);
+
+         when Op_Swap =>
             declare
-               L     : Layer_Table;
-               Count : Natural;
-               FT    : constant Type_Id := Type_Id (I.Fn);
-               T     : Token_Info := Toks (I.Tok);
+               V : Value := Reg (W, C.Src);
             begin
-               Param_Layers (S, I, L, Count);
-               for P in 0 .. Count - 1 loop
-                  for K in 0 .. Max_Depth loop
-                     --  결과는 return으로 가는 층의 참조에 연결된다
-                     if Routes_To (FT, Layer (P, K), Return_End) then
-                        T.Parents.Union (L (P, K));
+               for L of V loop
+                  if not L.At_P.Is_Empty then
+                     if L.At_P (1) / 1000 = 1 then
+                        L.At_P.Replace_Element (1, L.At_P (1) + 1000);
+                     elsif L.At_P (1) / 1000 = 2 then
+                        L.At_P.Replace_Element (1, L.At_P (1) - 1000);
                      end if;
-                     --  static으로 가는 참조는 이후 내내 pending이다
-                     if Routes_To (FT, Layer (P, K), Static_End) then
-                        S.Holds (Static_Sink).Union (L (P, K));
-                     end if;
-                     if K < Max_Depth then
-                        for R of L (P, K) loop
-                           if Toks (R).Exclusive or else Toks (R).Mut then
-                              for O of Referents (R) loop
-                                 if Holds_Refs (Objs (O).Ty) then
-                                    S.Holds (O).Union
-                                      (Placed_At (L, Count, FT, P, K));
-                                 end if;
-                              end loop;
-                           end if;
-                        end loop;
-                     end if;
+                  end if;
+               end loop;
+               Set_Reg (W, C.Dst, V);
+               Out_W.Append (W);
+            end;
+
+         when Op_Compose =>
+            declare
+               V : Value;
+            begin
+               for I in 1 .. Natural (C.Srcs.Length) loop
+                  for L of Reg (W, C.Srcs (I)) loop
+                     V.Append (Leaf'(C.Prefixes (I) & L.At_P, L.Ref));
                   end loop;
                end loop;
-               Toks.Replace_Element (I.Tok, T);
-               if I.Dst /= 0 then
-                  S.Vals (I.Dst) := Token_Sets.To_Set (I.Tok);
-               end if;
+               Set_Reg (W, C.Dst, V);
+               Out_W.Append (W);
             end;
+
+         when Op_Literal =>
+            Advance (W, Index);
+            declare
+               Id   : constant Positive := Ref_Id ("lit" & Index'Image, 0, 0);
+               I    : Ref_Info := (Ty => C.Ty, Chained => True,
+                                   Born => C.Node, others => <>);
+               Opts : Opt_Vectors.Vector;
+            begin
+               I.Stems.Include (Stem_Static);
+               I.Des.Include (C.Obj);
+               Admit (W, Id, I, C.Obj, Opts);
+               for O of Opts loop
+                  Set_Reg (O.W, C.Dst, [(Empty_Path, Id)]);
+                  Out_W.Append (O.W);
+               end loop;
+            end;
+
+         when Op_Load =>
+            declare
+               O, Through : Natural;
+               Results : Opt_Vectors.Vector;
+               Paths   : constant Path_Vectors.Vector := Leaves (C.Ty);
+            begin
+               Locate (W, C.P, O, Through);
+               if C.P.Kind = Through_Place then
+                  Use_Ref (W, Through);
+               end if;
+               if C.Transfer and then O /= 0 then
+                  Store_Kind (W, Through,
+                              Natural_Sets.To_Set (O), C.Node);
+               end if;
+               --  잎마다 적재가 낼 수 있는 참조로 세계를 나눈다
+               Results.Append (Opt'(W, 0));
+               Set_Reg (Results (1).W, C.Dst, Value_Vectors.Empty_Vector);
+               for P of Paths loop
+                  declare
+                     Next : Opt_Vectors.Vector;
+                  begin
+                     for Cur of Results loop
+                        if O = 0
+                          or else (not P.Is_Empty
+                                   and then Select_In (O, P) = O)
+                        then
+                           declare
+                              X : World := Cur.W;
+                              V : Value := Reg (X, C.Dst);
+                           begin
+                              V.Append (Leaf'(P, Unchained));
+                              Set_Reg (X, C.Dst, V);
+                              Next.Append (Opt'(X, 0));
+                           end;
+                        else
+                           for Y of Yield (Cur.W, Select_In (O, P), Through,
+                                           Index)
+                           loop
+                              declare
+                                 X : World := Y.W;
+                                 V : Value := Reg (X, C.Dst);
+                              begin
+                                 V.Append (Leaf'(P, Y.R));
+                                 Set_Reg (X, C.Dst, V);
+                                 Next.Append (Opt'(X, 0));
+                              end;
+                           end loop;
+                        end if;
+                     end loop;
+                     Results := Next;
+                  end;
+               end loop;
+               for R of Results loop
+                  --  적재한 값은 복사되거나 옮겨진 것으로 쓰인다
+                  Use_Value (R.W, Reg (R.W, C.Dst));
+                  Out_W.Append (R.W);
+               end loop;
+            end;
+
+         when Op_Store =>
+            declare
+               O, Through : Natural;
+               V          : constant Value := Reg (W, C.Src);
+               Current    : World_Vectors.Vector;
+            begin
+               Locate (W, C.P, O, Through);
+               if C.P.Kind = Through_Place then
+                  Use_Ref (W, Through);
+                  if not Is_Chained (W, Through) then
+                     --  unchained 참조를 거친 저장은 아무것도 남기지 않는다
+                     Use_Value (W, V);
+                     Out_W.Append (W);
+                     return;
+                  end if;
+               end if;
+               if O = 0 then
+                  Use_Value (W, V);
+                  Out_W.Append (W);
+                  return;
+               end if;
+               Store_Kind (W, Through, Natural_Sets.To_Set (O), C.Node);
+               Use_Value (W, V);
+               Current.Append (W);
+               for P of Leaves (Objs (O).Ty) loop
+                  declare
+                     L    : constant Positive := Select_In (O, P);
+                     R    : constant Natural := Ref_At (V, P);
+                     Next : World_Vectors.Vector;
+                  begin
+                     if L /= O or else P.Is_Empty then
+                        for X of Current loop
+                           Check_Leave (X, R, L, Through, C.Node);
+                           Leave (X, R, L, Strong => Through = 0,
+                                  Out_W => Next);
+                        end loop;
+                        Current := Next;
+                     end if;
+                  end;
+               end loop;
+               Out_W.Append_Vector (Current);
+            end;
+
+         when Op_Create =>
+            declare
+               O, Through : Natural;
+               Writing    : constant Boolean := Mut_Type (C.Ty);
+               I          : Ref_Info :=
+                 (Ty => C.Ty, Excl => Excl_Type (C.Ty),
+                  Mut => Writing, Chained => True, Born => C.Node,
+                  others => <>);
+               Id         : constant Positive :=
+                 Ref_Id ("mk" & Index'Image, 0, Index);
+               Opts       : Opt_Vectors.Vector;
+            begin
+               Advance (W, Index);
+               Locate (W, C.P, O, Through);
+               if C.P.Kind = Through_Place then
+                  Use_Ref (W, Through);
+                  if not Is_Chained (W, Through) or else O = 0 then
+                     Set_Reg (W, C.Dst, Value_Vectors.Empty_Vector);
+                     Out_W.Append (W);
+                     return;
+                  end if;
+                  I.Stems := Info (W, Through).Stems;
+                  I.Parents := Natural_Sets.To_Set (Through);
+                  for D of Info (W, Through).Des loop
+                     I.Des.Include (Select_In (D, C.P.At_P));
+                  end loop;
+               else
+                  I.Des := Natural_Sets.To_Set (O);
+                  I.Stems := Natural_Sets.To_Set
+                    (if Is_Mortal (O) then Stem_Local else Stem_Static);
+               end if;
+               if Writing then
+                  Store_Kind (W, Through, Natural_Sets.To_Set (O), C.Node);
+               end if;
+               Admit (W, Id, I, O, Opts);
+               for X of Opts loop
+                  Set_Reg (X.W, C.Dst, [(Empty_Path, Id)]);
+                  Out_W.Append (X.W);
+               end loop;
+            end;
+
+         when Op_Derive =>
+            Advance (W, Index);
+            declare
+               S    : constant Natural := Single (W, C.Src);
+               Id   : constant Positive :=
+                 Ref_Id ("dv" & Index'Image, 0, Index);
+               Opts : Opt_Vectors.Vector;
+               I    : Ref_Info;
+            begin
+               Use_Ref (W, S);
+               if not Is_Chained (W, S) then
+                  Set_Reg (W, C.Dst, Value_Vectors.Empty_Vector);
+                  Out_W.Append (W);
+                  return;
+               end if;
+               I := Info (W, S);
+               I.Ty := C.Ty;
+               I.Excl := Excl_Type (C.Ty);
+               I.Mut := Mut_Type (C.Ty);
+               I.Position := False;
+               I.Merged := False;
+               I.Born := C.Node;
+               I.Parents := Natural_Sets.To_Set (S);
+               if I.Mut then
+                  Store_Kind (W, S,
+                              (if W.Rf.Contains (S)
+                               then Natural_Sets.To_Set (W.Rf (S))
+                               else Info (W, S).Des), C.Node);
+               end if;
+               Admit (W, Id, I,
+                      (if W.Rf.Contains (S) then W.Rf (S) else 0), Opts);
+               for X of Opts loop
+                  Set_Reg (X.W, C.Dst, [(Empty_Path, Id)]);
+                  Out_W.Append (X.W);
+               end loop;
+            end;
+
+         when Op_Return =>
+            declare
+               V : constant Value := Reg (W, C.Src);
+            begin
+               Use_Value (W, V);
+               for L of V loop
+                  if not Is_Chained (W, L.Ref) then
+                     null;
+                  elsif not Mortal_Roots (W, L.Ref).Is_Empty then
+                     Say (C.Node, "the returned reference designates an"
+                          & " object that ends when the subroutine"
+                          & " returns");
+                  elsif not (for some S of Info (W, L.Ref).Stems =>
+                               Frame_Routes (S, Return_End))
+                  then
+                     Say (C.Node, "no route takes "
+                          & Stems_Image (Info (W, L.Ref).Stems)
+                          & " to return");
+                  end if;
+               end loop;
+               Out_W.Append (W);
+            end;
+
+         when Op_Call =>
+            Step_Call (W, Index, Out_W);
+      end case;
+   end Step;
+
+   ---------------------------------------------------------------------
+   --  호출 (§8.1.2)
+
+   --  O와 그 구성 객체 전부
+   procedure Sub_Objects (O : Positive; Into : in out Natural_Vectors.Vector)
+   is
+      T : constant Type_Id := Objs (O).Ty;
+
+      procedure Try (S : Natural) is
+         C : constant Natural := Child (O, S);
+      begin
+         if C /= 0 then
+            Sub_Objects (C, Into);
+         end if;
+      end Try;
+   begin
+      Into.Append (O);
+      if T = No_Type then
+         return;
+      end if;
+      case Kind (T) is
+         when Ty_Composite =>
+            declare
+               CI : constant Composite_Info := Info (T);
+            begin
+               for I in 1 .. Natural (CI.Fields.Length) loop
+                  Try (I);
+               end loop;
+               for V in 1 .. Natural (CI.Variants.Length) loop
+                  for F in 1 .. Natural (Variant (T, V).Fields.Length) loop
+                     Try (1000 * V + F);
+                  end loop;
+               end loop;
+            end;
+         when Ty_Anon =>
+            for I in 1 .. Natural (Get (T).Params.Length) loop
+               Try (I);
+            end loop;
+         when Ty_Verdict =>
+            Try (1001);
+            Try (2001);
+         when Ty_Array =>
+            for I in 1 .. Natural'Min (Get (T).Length, Max_Elements) loop
+               Try (Elem_Base + I);
+            end loop;
          when others =>
             null;
       end case;
-   end Transfer;
+   end Sub_Objects;
+
+   --  호출이 S에서 파생한 참조의 possible referents (§8.1.1)
+   function Derived_Des (W : World; S : Natural; T : Type_Id)
+                         return Natural_Sets.Set
+   is
+      R   : Natural_Sets.Set;
+      All_Of : Natural_Vectors.Vector;
+   begin
+      for O of Info (W, S).Des loop
+         All_Of.Clear;
+         Sub_Objects (O, All_Of);
+         for X of All_Of loop
+            if Kind (T) = Ty_Slice or else Is_Summary (X)
+              or else Objs (X).Ty = Get (T).Target
+            then
+               R.Include (X);
+            end if;
+         end loop;
+      end loop;
+      return R;
+   end Derived_Des;
+
+   type Pos_Entry is record
+      N, K : Natural := 0;     --  매개변수(1부터)와 층
+      S    : Natural := 0;     --  그 자리의 참조
+      Obj  : Natural := 0;     --  자리의 객체 (인자면 0)
+   end record;
+   package Entry_Vectors is new Ada.Containers.Vectors (Positive, Pos_Entry);
+
+   type Reach_Pair is record
+      Obj     : Positive;
+      Through : Natural;
+      N, Mu   : Natural;
+   end record;
+   package Pair_Vectors is new Ada.Containers.Vectors (Positive, Reach_Pair);
+
+   type Config is record
+      W       : World;
+      Entries : Entry_Vectors.Vector;
+      Pairs   : Pair_Vectors.Vector;
+      Seen    : Natural_Sets.Set;
+   end record;
+   package Config_Vectors is new Ada.Containers.Vectors (Positive, Config);
+
+   Max_Configs : constant := 128;
+   Keep        : constant Natural := Natural'Last;  --  지키던 참조 그대로
+
+   function Layer_End (N, K : Natural) return Route_End is
+     ((Kind => End_Layer, Param => N - 1, Layer => K, Deeper => False));
+
+   --  호출이 만들어 남기는 참조 하나
+   function Made_By_Call (W : World; S : Natural; T : Type_Id;
+                          At_N : Node_Id) return Ref_Info
+   is
+      I : Ref_Info := (Ty => T, Excl => Excl_Type (T), Mut => Mut_Type (T),
+                       Born => At_N, others => <>);
+   begin
+      if S = 0 then
+         return Static_Info (W, T, At_N);
+      end if;
+      I.Chained := Is_Chained (W, S);
+      I.Stems := Info (W, S).Stems;
+      I.Parents := Natural_Sets.To_Set (S);
+      I.Des := Derived_Des (W, S, T);
+      return I;
+   end Made_By_Call;
+
+   procedure Step_Call (W0 : World; Index : Positive;
+                        Out_W : in out World_Vectors.Vector)
+   is
+      C     : constant Instr := Code (Index);
+      FT    : constant Type_Rec := Get (C.Fn);
+      Fixed : constant Natural :=
+        (if FT.Kind = Ty_Fn then Natural (FT.Params.Length) else 0);
+      Start : Config;
+      Done  : Config_Vectors.Vector;
+      Work  : Config_Vectors.Vector;
+   begin
+      Start.W := W0;
+      Advance (Start.W, Index);
+
+      --  층 0: 인자의 참조
+      for N in 1 .. Natural'Min (Fixed, Natural (C.Srcs.Length)) loop
+         for L of Reg (Start.W, C.Srcs (N)) loop
+            if Is_Chained (Start.W, L.Ref) then
+               Start.Entries.Append (Pos_Entry'(N, 0, L.Ref, 0));
+            end if;
+         end loop;
+      end loop;
+
+      --  인자에서 닿는 객체와 그 안의 자리 (reach)
+      Work.Append (Start);
+      while not Work.Is_Empty loop
+         declare
+            Cf    : Config := Work.Last_Element;
+            Found : Boolean := False;
+         begin
+            Work.Delete_Last;
+            for E of Cf.Entries loop
+               if Cf.W.Rf.Contains (E.S)
+                 and then not Cf.Seen.Contains (Cf.W.Rf (E.S))
+                 and then not Is_Immortal (Cf.W.Rf (E.S))
+               then
+                  declare
+                     O : constant Positive := Cf.W.Rf (E.S);
+                     Leaves_Of : constant Natural_Vectors.Vector :=
+                       Ref_Leaves (O);
+                     Partial : Config_Vectors.Vector;
+                  begin
+                     Found := True;
+                     Cf.Seen.Include (O);
+                     Partial.Append (Cf);
+                     for L of Leaves_Of loop
+                        declare
+                           Next : Config_Vectors.Vector;
+                        begin
+                           for P of Partial loop
+                              for Y of Yield (P.W, L, E.S, Index)
+                              loop
+                                 declare
+                                    X : Config := P;
+                                 begin
+                                    X.W := Y.W;
+                                    X.Pairs.Append
+                                      (Reach_Pair'(L, E.S, E.N, E.K + 1));
+                                    if Is_Chained (X.W, Y.R) then
+                                       X.Entries.Append
+                                         (Pos_Entry'(E.N, E.K + 1, Y.R, L));
+                                    end if;
+                                    Next.Append (X);
+                                 end;
+                              end loop;
+                           end loop;
+                           Partial := Next;
+                        end;
+                     end loop;
+                     Work.Append_Vector (Partial);
+                     if Work.Length + Done.Length > Max_Configs then
+                        Too_Big := True;
+                        return;
+                     end if;
+                  end;
+                  exit;
+               end if;
+            end loop;
+            if not Found then
+               Done.Append (Cf);
+            end if;
+         end;
+      end loop;
+
+      for Cf of Done loop
+         declare
+            W : World := Cf.W;
+            Z : constant Positive := Ref_Id ("z" & Index'Image, 0, Index);
+            Worlds : World_Vectors.Vector;
+         begin
+            --  자리의 참조를 거쳐 그 possible referents에 저장하고, 그
+            --  참조들을 쓴다
+            for E of Cf.Entries loop
+               Store_Kind (W, E.S, Info (W, E.S).Des, C.Node, Invoke => True);
+            end loop;
+            W.Refs.Include (Z, Static_Info (W, Ref (Void, Shared), C.Node));
+            Store_Kind (W, Z, W.Refs (Z).Des, C.Node, Invoke => True);
+            W.Refs.Exclude (Z);
+            for E of Cf.Entries loop
+               Use_Ref (W, E.S);
+            end loop;
+
+            --  두 자리의 exclusive 참조는 겹치지 않는다
+            for I in 1 .. Natural (Cf.Entries.Length) loop
+               for J in I + 1 .. Natural (Cf.Entries.Length) loop
+                  declare
+                     A : constant Pos_Entry := Cf.Entries (I);
+                     B : constant Pos_Entry := Cf.Entries (J);
+                  begin
+                     if Info (W, A.S).Excl and then Info (W, B.S).Excl
+                       and then Overlap (Info (W, A.S).Des, Info (W, B.S).Des)
+                     then
+                        Say (C.Node, "the exclusive references at two"
+                             & " positions of this invocation can overlap",
+                             Info (W, A.S).Merged
+                             or else Info (W, B.S).Merged);
+                     end if;
+                  end;
+               end loop;
+            end loop;
+
+            --  static으로 가는 층: route 검사, immortal object에 남긴다
+            for E of Cf.Entries loop
+               if Routes (C.Fn, Layer_End (E.N, E.K), Static_End) then
+                  if not (for some S of Info (W, E.S).Stems =>
+                            Frame_Routes (S, Static_End))
+                  then
+                     Say (C.Node, "no route takes "
+                          & Stems_Image (Info (W, E.S).Stems) & " to static");
+                  end if;
+                  declare
+                     D : constant Positive :=
+                       Ref_Id ("st" & Index'Image & E.S'Image, 0, Index);
+                  begin
+                     W.Refs.Include (D, Made_By_Call (W, E.S,
+                                     Info (W, E.S).Ty, C.Node));
+                     W.Leaked.Include (D);
+                     if (for some S of Info (W, E.S).Stems => S >= 2) then
+                        for O of Info (W, E.S).Des loop
+                           if Is_Tethered (O) then
+                              W.Leaked_Teth.Include (O);
+                           end if;
+                        end loop;
+                     end if;
+                  end;
+               end if;
+            end loop;
+
+            --  닿은 참조 타입 객체에 남기는 것 (hold′)
+            Worlds.Append (W);
+            for P of Cf.Pairs loop
+               declare
+                  Next  : World_Vectors.Vector;
+                  Kappa : constant Natural_Sets.Set :=
+                    Object_Stems (W, P.Obj, P.Through);
+                  Mu    : constant Route_End := Layer_End (P.N, P.Mu);
+                  Srcs  : Natural_Vectors.Vector;
+               begin
+                  for E of Cf.Entries loop
+                     if Routes (C.Fn, Layer_End (E.N, E.K), Mu) then
+                        Srcs.Append (E.S);
+                     end if;
+                  end loop;
+                  if Routes (C.Fn, Static_End, Mu) then
+                     Srcs.Append (0);
+                  end if;
+                  for X of Worlds loop
+                     declare
+                        Opts : Opt_Vectors.Vector;
+                     begin
+                        --  이전 것을 지키거나 unchained
+                        Opts.Append (Opt'(X, Keep));
+                        for S of Srcs loop
+                           declare
+                              Id : constant Positive :=
+                                Ref_Id ("pl" & Index'Image & P.Obj'Image
+                                        & S'Image, 0, Index);
+                              I  : constant Ref_Info :=
+                                Made_By_Call (X, S, Objs (P.Obj).Ty, C.Node);
+                           begin
+                              if I.Chained and then Has_Nonlocal (Kappa)
+                                and then not Some_Route (I.Stems, Kappa)
+                              then
+                                 Say (C.Node, "no route takes "
+                                      & Stems_Image (I.Stems) & " to "
+                                      & Stems_Image (Kappa));
+                              end if;
+                              if Is_Mortal (P.Obj) and then I.Chained then
+                                 for M of I.Des loop
+                                    if Is_Mortal (M)
+                                      and then Outlives (Root (P.Obj),
+                                                         Root (M))
+                                    then
+                                       Say (C.Node, "the invocation stores"
+                                            & " a reference to "
+                                            & Object_Name (M) & " into "
+                                            & Object_Name (P.Obj)
+                                            & ", which outlives it");
+                                    end if;
+                                 end loop;
+                              end if;
+                              if S = 0 then
+                                 Make_Static (X, Objs (P.Obj).Ty, C.Node,
+                                              Opts);
+                              else
+                                 Admit (X, Id, I, 0, Opts);
+                              end if;
+                           end;
+                        end loop;
+                        for O of Opts loop
+                           if O.R = Keep then
+                              --  지키던 참조 그대로
+                              Next.Append (O.W);
+                              declare
+                                 U : World := O.W;
+                              begin
+                                 if Is_Mortal (P.Obj)
+                                   or else Is_Tethered (P.Obj)
+                                 then
+                                    U.Kept.Include (P.Obj, Unchained);
+                                    Next.Append (U);
+                                 end if;
+                              end;
+                           else
+                              Leave (O.W, O.R, P.Obj, Strong => False,
+                                     Out_W => Next);
+                              --  Leave의 약한 쪽(그대로)은 위에서 넣었다
+                              if Is_Mortal (P.Obj) or else Is_Tethered (P.Obj)
+                              then
+                                 Next.Delete_Last;
+                              end if;
+                           end if;
+                        end loop;
+                     end;
+                  end loop;
+                  Worlds := Next;
+                  if Worlds.Length > Max_Configs then
+                     Too_Big := True;
+                     return;
+                  end if;
+               end;
+            end loop;
+
+            --  결과 (§8.1.2)
+            if C.Dst /= 0 then
+               for P of Leaves (C.Ty) loop
+                  declare
+                     Next : World_Vectors.Vector;
+                     T    : constant Type_Id := Leaf_Type (C.Ty, P);
+                  begin
+                     for X of Worlds loop
+                        declare
+                           Opts : Opt_Vectors.Vector;
+                           U    : World := X;
+                           V    : Value := Reg (U, C.Dst);
+                        begin
+                           V.Append (Leaf'(P, Unchained));
+                           Set_Reg (U, C.Dst, V);
+                           Next.Append (U);
+                           for E of Cf.Entries loop
+                              if Routes (C.Fn, Layer_End (E.N, E.K),
+                                         Return_End)
+                              then
+                                 Admit (X, Ref_Id ("rt" & Index'Image
+                                                   & Img (Natural (P.Length))
+                                                   & E.S'Image, 0, Index),
+                                        Made_By_Call (X, E.S, T, C.Node), 0,
+                                        Opts);
+                              end if;
+                           end loop;
+                           if Routes (C.Fn, Static_End, Return_End) then
+                              Make_Static (X, T, C.Node, Opts);
+                           end if;
+                           for O of Opts loop
+                              declare
+                                 Y  : World := O.W;
+                                 YV : Value := Reg (Y, C.Dst);
+                              begin
+                                 YV.Append (Leaf'(P, O.R));
+                                 Set_Reg (Y, C.Dst, YV);
+                                 Next.Append (Y);
+                              end;
+                           end loop;
+                        end;
+                     end loop;
+                     Worlds := Next;
+                     if Worlds.Length > Max_Configs then
+                        Too_Big := True;
+                        return;
+                     end if;
+                  end;
+               end loop;
+               for X of Worlds loop
+                  if not X.Regs.Contains (C.Dst) then
+                     X.Regs.Include (C.Dst, Value_Vectors.Empty_Vector);
+                  end if;
+               end loop;
+            end if;
+            Out_W.Append_Vector (Worlds);
+         end;
+      end loop;
+   end Step_Call;
+
+   ---------------------------------------------------------------------
+   --  구동
+
+   --  레지스터의 생존 (뒤로)
+   type Live_Array is array (Positive range <>) of Natural_Sets.Set;
+
+   function Uses_Of (C : Instr) return Natural_Sets.Set is
+      S : Natural_Sets.Set;
+   begin
+      if C.Src /= 0 then
+         S.Include (C.Src);
+      end if;
+      for R of C.Srcs loop
+         if R /= 0 then
+            S.Include (R);
+         end if;
+      end loop;
+      if C.P.Kind /= Root_Place and then C.P.Reg /= 0 then
+         S.Include (C.P.Reg);
+      end if;
+      return S;
+   end Uses_Of;
+
+   --  죽은 레지스터를 버리고, 더는 닿지 않는 참조를 거둔다. 닿지 않는
+   --  참조는 다시 쓰일 수 없으므로 pending이 아니다.
+   procedure Prune (W : in out World; Live : Natural_Sets.Set) is
+      Marked : Natural_Sets.Set;
+      Stack  : Natural_Vectors.Vector;
+      Dead   : Natural_Vectors.Vector;
+
+      procedure Mark (R : Natural) is
+      begin
+         if R /= 0 and then not Marked.Contains (R) then
+            Marked.Insert (R);
+            Stack.Append (R);
+         end if;
+      end Mark;
+   begin
+      for C in W.Regs.Iterate loop
+         if not Live.Contains (Value_Maps.Key (C)) then
+            Dead.Append (Value_Maps.Key (C));
+         end if;
+      end loop;
+      for R of Dead loop
+         W.Regs.Delete (R);
+      end loop;
+      for V of W.Regs loop
+         for L of V loop
+            Mark (L.Ref);
+         end loop;
+      end loop;
+      for R of W.Kept loop
+         Mark (R);
+      end loop;
+      for R of W.Leaked loop
+         Mark (R);
+      end loop;
+      for R of W.Static_Made loop
+         Mark (R);
+      end loop;
+      for C in W.Refs.Iterate loop
+         if Info_Maps.Element (C).Position then
+            Mark (Info_Maps.Key (C));
+         end if;
+      end loop;
+      while not Stack.Is_Empty loop
+         declare
+            R : constant Natural := Stack.Last_Element;
+         begin
+            Stack.Delete_Last;
+            if W.Refs.Contains (R) then
+               for P of W.Refs (R).Parents loop
+                  Mark (P);
+               end loop;
+               for P of W.Refs (R).Weak loop
+                  Mark (P);
+               end loop;
+            end if;
+         end;
+      end loop;
+      Dead.Clear;
+      for C in W.Refs.Iterate loop
+         if not Marked.Contains (Info_Maps.Key (C)) then
+            Dead.Append (Info_Maps.Key (C));
+         end if;
+      end loop;
+      for R of Dead loop
+         W.Refs.Delete (R);
+         W.Rf.Exclude (R);
+      end loop;
+      declare
+         I : Positive := 1;
+      begin
+         while I <= W.Suspects.Last_Index loop
+            if Marked.Contains (W.Suspects (I).E) then
+               I := I + 1;
+            else
+               W.Suspects.Delete (I);
+            end if;
+         end loop;
+      end;
+   end Prune;
+
+   Max_Worlds : constant := 512;
 
    procedure Check_Body (Fn : Node_Id) is
       R : constant Node := Get (Fn);
    begin
-      Toks.Clear;
       Objs.Clear;
+      Children.Clear;
+      Referents.Clear;
+      Summaries.Clear;
       Code.Clear;
       Labels.Clear;
       Scope_Up.Clear;
       Sym_Objects.Clear;
       Loops.Clear;
+      Keys.Clear;
+      Bases.Clear;
+      Key_Base.Clear;
+      Key_Gen.Clear;
+      Key_Site.Clear;
+      Base_Ids.Clear;
+      Reports.Clear;
+      Too_Big := False;
       Reg_Count := 0;
       Next_Order := 0;
       Let_Object := 0;
@@ -1152,174 +2668,69 @@ package body Derivation is
 
       Self_Fn := Type_Id (Symbols.Get (Symbols.Symbol_Id (R.Sym)).Ty);
       Self_Params := R.List;
-      Objs.Append (Object_Info'(Sym => 0, Scope => 0, Order => 0,
-                                Temp => False, Extended_To => 0,
-                                Ty => No_Type));
-      pragma Assert (Objs.Last_Index = Static_Sink);
+      Start_Node := Fn;
+      Untethered_Any := New_Obj ((Kind => O_Untethered_Any, others => <>));
+      Immortal_Any := New_Obj ((Kind => O_Immortal_Any, others => <>));
 
-      --  매개변수: 바깥 스코프, 값이 담은 참조는 층 0에서 온다
       Push_Scope;
       End_Label := New_Label;
       for I in 1 .. R.List.Count loop
          declare
-            P   : constant Node_Id := Item (R.List, I);
-            Obj : constant Natural := Object_Of (Get (P).Sym);
+            Ignored : constant Positive :=
+              Object_Of (Get (Item (R.List, I)).Sym, Param => I);
          begin
-            if Holds_Refs (Type_Of (P)) then
-               declare
-                  Dst : constant Natural := New_Reg;
-                  Tok : Token_Info :=
-                    (Exclusive => Exclusive_Type (Type_Of (P)),
-                     Mut => Mut_Type (Type_Of (P)), Node => P,
-                     Kind => To_Nothing, others => <>);
-               begin
-                  Tok.Origins.Include ((I - 1) * 64);
-                  Emit ((Op => Op_Create, Node => P, Dst => Dst,
-                         Tok => New_Token (Tok), others => <>));
-                  Emit ((Op => Op_Store, Node => P, Obj => Obj, Src => Dst,
-                         Strong => True, others => <>));
-               end;
-            end if;
+            null;
          end;
       end loop;
       Lower_Stmt (R.B);
       Place_Label (End_Label);
-      Emit ((Op => Op_Nop, others => <>));
+      Emit ((Op => Op_End, others => <>));
 
       declare
          N_Instr : constant Natural := Natural (Code.Length);
-         N_Obj   : constant Natural := Natural (Objs.Length);
-         N_Reg   : constant Natural := Reg_Count;
+         type World_Sets is array (1 .. N_Instr) of World_Vectors.Vector;
+         type World_Sets_Access is access World_Sets;
+         type Count_Array is array (1 .. N_Instr) of Natural;
+         In_W  : constant World_Sets_Access := new World_Sets;
+         Live_In, Live_Out : Live_Array (1 .. N_Instr);
 
-         Empty : constant State (N_Obj, N_Reg) :=
-           (Objects => N_Obj, Regs => N_Reg, others => <>);
-
-         type State_Array is array (1 .. N_Instr) of State (N_Obj, N_Reg);
-         type State_Access is access State_Array;
-         In_St  : constant State_Access := new State_Array'(others => Empty);
-         Out_St : constant State_Access := new State_Array'(others => Empty);
-         Reached : array (1 .. N_Instr) of Boolean := [others => False];
-
-         function Target_Of (I : Positive) return Natural is
-           (Labels (Code (I).Target));
-
-         function Falls (I : Positive) return Boolean is
-           (Code (I).Op /= Op_Jump and then I < N_Instr);
-
-         type Bool_Array is array (Natural range <>) of Boolean;
-         type Live_Set (Objects, Regs : Natural) is record
-            Obj : Bool_Array (1 .. Objects) := [others => False];
-            Reg : Bool_Array (1 .. Regs) := [others => False];
-         end record;
-         type Live_Array is array (1 .. N_Instr) of Live_Set (N_Obj, N_Reg);
-         type Live_Access is access Live_Array;
-         Live_In  : constant Live_Access :=
-           new Live_Array'(others => (Objects => N_Obj, Regs => N_Reg,
-                                      others => <>));
-         Live_Out : constant Live_Access :=
-           new Live_Array'(others => (Objects => N_Obj, Regs => N_Reg,
-                                      others => <>));
-
-         Reported : Natural_Sets.Set;  --  진단한 노드
-         Pairs    : Natural_Sets.Set;  --  진단한 참조 짝
-
-         procedure Report (At_Node : Node_Id; Message : String) is
+         function Succs (I : Positive) return Natural_Vectors.Vector is
+            S : Natural_Vectors.Vector;
          begin
-            if not Reported.Contains (Natural (At_Node)) then
-               Reported.Insert (Natural (At_Node));
-               Diagnostics.Error (Get (At_Node).Pos, Message);
-            end if;
-         end Report;
-
-         --  명령이 읽는 객체와 값
-         procedure Uses
-           (I : Positive; Objects : out Natural_Sets.Set;
-            Regs : out Natural_Sets.Set)
-         is
-            C : constant Instr := Code (I);
-            S : State renames In_St (I);
-         begin
-            Objects.Clear;
-            Regs.Clear;
-            if C.Src /= 0 and then C.Op /= Op_Load then
-               Regs.Include (C.Src);
-            end if;
-            if C.Src2 /= 0 then
-               Regs.Include (C.Src2);
-            end if;
-            for R of C.Srcs loop
-               if R /= 0 then
-                  Regs.Include (R);
-               end if;
-            end loop;
-            case C.Op is
-               when Op_Load =>
-                  Objects.Include (C.Obj);
-               when Op_Deref =>
-                  for T of S.Vals (C.Src) loop
-                     Objects.Union (Referents (T));
-                  end loop;
-               when Op_Lend =>
-                  declare
-                     All_L : Token_Set;
-                  begin
-                     Layers (S, C, All_L);
-                     for T of All_L loop
-                        Objects.Union (Referents (T));
-                     end loop;
-                  end;
-               when others =>
+            case Code (I).Op is
+               when Op_End =>
                   null;
+               when Op_Jump =>
+                  S.Append (Labels (Code (I).Target));
+               when Op_Branch =>
+                  if I < N_Instr then
+                     S.Append (I + 1);
+                  end if;
+                  S.Append (Labels (Code (I).Target));
+               when others =>
+                  if I < N_Instr then
+                     S.Append (I + 1);
+                  end if;
             end case;
-         end Uses;
+            return S;
+         end Succs;
+         Done  : Count_Array := [others => 0];
+         Queue : Natural_Vectors.Vector;
+         First : World_Vectors.Vector;
 
-      begin
-         --  앞으로: 각 지점의 참조
-         declare
-            Work    : Natural_Sets.Set := Natural_Sets.To_Set (1);
-            Rounds  : Natural := 0;
+         procedure Add (Target : Positive; W : World) is
          begin
-            Reached (1) := True;
-            while not Work.Is_Empty and then Rounds < 100_000 loop
-               Rounds := Rounds + 1;
-               declare
-                  I : constant Positive := Work.First_Element;
-                  S : State := In_St (I);
-               begin
-                  Work.Delete_First;
-                  Transfer (Code (I), S);
-                  Out_St (I) := S;
-                  declare
-                     Succs : Natural_Vectors.Vector;
-                  begin
-                     if Falls (I) then
-                        Succs.Append (I + 1);
-                     end if;
-                     if Code (I).Op in Op_Jump | Op_Branch then
-                        Succs.Append (Target_Of (I));
-                     end if;
-                     for Succ of Succs loop
-                        if Succ in 1 .. N_Instr then
-                           declare
-                              Joined : constant State :=
-                                Join (In_St (Succ), S);
-                           begin
-                              if not Reached (Succ)
-                                or else Joined /= In_St (Succ)
-                              then
-                                 Reached (Succ) := True;
-                                 In_St (Succ) := Joined;
-                                 Work.Include (Succ);
-                              end if;
-                           end;
-                        end if;
-                     end loop;
-                  end;
-               end;
-            end loop;
-         end;
-
-         --  뒤로: 이후에 쓰이는 객체와 값
+            if not In_W (Target).Contains (W) then
+               In_W (Target).Append (W);
+               if In_W (Target).Length > Max_Worlds then
+                  Too_Big := True;
+               end if;
+               if not Queue.Contains (Target) then
+                  Queue.Append (Target);
+               end if;
+            end if;
+         end Add;
+      begin
          declare
             Changed : Boolean := True;
          begin
@@ -1327,47 +2738,20 @@ package body Derivation is
                Changed := False;
                for I in reverse 1 .. N_Instr loop
                   declare
-                     C        : constant Instr := Code (I);
-                     Out_Live : Live_Set (N_Obj, N_Reg);
-                     In_Live  : Live_Set (N_Obj, N_Reg);
-                     UO, UR   : Natural_Sets.Set;
+                     Out_S : Natural_Sets.Set;
+                     In_S  : Natural_Sets.Set;
                   begin
-                     if Falls (I) then
-                        Out_Live := Live_In (I + 1);
-                     end if;
-                     if C.Op in Op_Jump | Op_Branch
-                       and then Target_Of (I) in 1 .. N_Instr
-                     then
-                        for K in Out_Live.Obj'Range loop
-                           Out_Live.Obj (K) := Out_Live.Obj (K)
-                             or else Live_In (Target_Of (I)).Obj (K);
-                        end loop;
-                        for K in Out_Live.Reg'Range loop
-                           Out_Live.Reg (K) := Out_Live.Reg (K)
-                             or else Live_In (Target_Of (I)).Reg (K);
-                        end loop;
-                     end if;
-                     In_Live := Out_Live;
-                     if C.Dst /= 0 then
-                        In_Live.Reg (C.Dst) := False;
-                     end if;
-                     if C.Op = Op_Store and then C.Strong then
-                        In_Live.Obj (C.Obj) := False;
-                     end if;
-                     Uses (I, UO, UR);
-                     for O of UO loop
-                        In_Live.Obj (O) := True;
+                     for J of Succs (I) loop
+                        Out_S.Union (Live_In (J));
                      end loop;
-                     --  static에 들어간 참조는 이후 내내 pending이다
-                     In_Live.Obj (Static_Sink) := True;
-                     Out_Live.Obj (Static_Sink) := True;
-                     for Rg of UR loop
-                        In_Live.Reg (Rg) := True;
-                     end loop;
-                     if In_Live /= Live_In (I) or else Out_Live /= Live_Out (I)
-                     then
-                        Live_In (I) := In_Live;
-                        Live_Out (I) := Out_Live;
+                     In_S := Out_S;
+                     if Code (I).Dst /= 0 then
+                        In_S.Exclude (Code (I).Dst);
+                     end if;
+                     In_S.Union (Uses_Of (Code (I)));
+                     if In_S /= Live_In (I) or else Out_S /= Live_Out (I) then
+                        Live_In (I) := In_S;
+                        Live_Out (I) := Out_S;
                         Changed := True;
                      end if;
                   end;
@@ -1375,305 +2759,129 @@ package body Derivation is
             end loop;
          end;
 
-         --  검사
-         for I in 1 .. N_Instr loop
-            if Reached (I) then
-               declare
-                  C        : constant Instr := Code (I);
-                  S_In     : State renames In_St (I);
-                  S_Out    : State renames Out_St (I);
-                  Pending  : Token_Set;
-                  UO, UR   : Natural_Sets.Set;
-               begin
-                  --  pending: 이 명령이 쓰는 것과 이후에 쓰일 것
-                  Uses (I, UO, UR);
-                  for O of UO loop
-                     Pending.Union (S_In.Holds (O));
-                  end loop;
-                  for Rg of UR loop
-                     Pending.Union (Val (S_In, Rg));
-                  end loop;
-                  for O in 1 .. N_Obj loop
-                     if Live_Out (I).Obj (O) then
-                        Pending.Union (S_Out.Holds (O));
-                     end if;
-                  end loop;
-                  for Rg in 1 .. N_Reg loop
-                     if Live_Out (I).Reg (Rg) then
-                        Pending.Union (S_Out.Vals (Rg));
-                     end if;
-                  end loop;
-                  if C.Op = Op_Access and then C.Tok /= 0 then
-                     Pending.Include (C.Tok);
-                  end if;
-
-                  --  같은 지점이 앞서 만든 배타 참조가 아직 pending인데 또
-                  --  만든다
-                  if C.Op = Op_Create and then Toks (C.Tok).Exclusive then
-                     for O in 1 .. N_Obj loop
-                        if Live_Out (I).Obj (O)
-                          and then S_In.Holds (O).Contains (C.Tok)
-                        then
-                           Report (C.Node, "an exclusive reference created"
-                                   & " here on an earlier pass is still"
-                                   & " pending");
-                        end if;
-                     end loop;
-                  end if;
-
-                  --  배타 참조가 pending이면 그것과 만나는 다른 pending
-                  --  참조는 조상이나 자손이어야 한다
-                  for E of Pending loop
-                     if Toks (E).Exclusive then
-                        for X of Pending loop
-                           if X /= E and then Meet (E, X)
-                             and then not Related (E, X)
-                             and then not Pairs.Contains
-                               (Natural'Min (E, X) * 65_536
-                                + Natural'Max (E, X))
-                           then
-                              Pairs.Insert (Natural'Min (E, X) * 65_536
-                                            + Natural'Max (E, X));
-                              if C.Op = Op_Access
-                                and then (E = C.Tok or else X = C.Tok)
-                              then
-                                 --  이 지점의 암묵 접근과의 충돌
-                                 Diagnostics.Error
-                                   (Get (C.Node).Pos,
-                                    "this access conflicts with the "
-                                    & (if E = C.Tok then "reference"
-                                       else "exclusive reference")
-                                    & " created at "
-                                    & Where (Toks (if E = C.Tok then X
-                                                   else E).Node)
-                                    & ", which is still pending");
-                              else
-                                 Diagnostics.Error
-                                   (Get (C.Node).Pos,
-                                    "the exclusive reference created at "
-                                    & Where (Toks (E).Node)
-                                    & " and the reference created at "
-                                    & Where (Toks (X).Node)
-                                    & " are pending together");
-                              end if;
-                           end if;
-                        end loop;
-                     end if;
-                  end loop;
-
-                  --  배타 참조를 거친 접근이나 빌려주기: 겹치는 자손이
-                  --  pending이면 안 된다
-                  if C.Op in Op_Access | Op_Lend then
+         --  본문의 자리: exclusive를 먼저 두어 공유 자리가 그것과 같을 수
+         --  있게 한다
+         First.Append (World'(others => <>));
+         for Pass in 1 .. 2 loop
+            for I in 1 .. R.List.Count loop
+               for L of Ref_Leaves
+                          (Object_Of (Get (Item (R.List, I)).Sym))
+               loop
+                  if (Pass = 1) = Excl_Type (Objs (L).Ty) then
                      declare
-                        Through : Token_Set :=
-                          (if C.Op = Op_Access then Val (S_In, C.Src)
-                           else Token_Sets.Empty_Set);
+                        Next : World_Vectors.Vector;
                      begin
-                        if C.Op = Op_Lend then
-                           for Rg of C.Srcs loop
-                              Through.Union (Val (S_In, Rg));
-                           end loop;
-                        end if;
-                        for E of Through loop
-                           if Toks (E).Exclusive then
-                              for D of Pending loop
-                                 if Ancestors (D).Contains (E)
-                                   and then Overlaps_Access
-                                         (E => E, D => D,
-                                          Access_At => C.Access_At)
-                                 then
-                                    Report
-                                      (C.Node,
-                                       "an access through an exclusive"
-                                       & " reference while the reference"
-                                       & " derived from it at "
-                                       & Where (Toks (D).Node)
-                                       & " is pending");
-                                 end if;
-                              end loop;
-                           end if;
-                        end loop;
-                     end;
-                  end if;
-
-                  --  한 호출이 빌려준 참조끼리 (§8.1.1)
-                  if C.Op = Op_Lend then
-                     declare
-                        Lent : Token_Set;
-                     begin
-                        for Rg of C.Srcs loop
-                           Lent.Union (Val (S_In, Rg));
-                        end loop;
-                        for E of Lent loop
-                           if Toks (E).Exclusive then
-                              for X of Lent loop
-                                 if X /= E and then Meet (E, X) then
-                                    Report
-                                      (C.Node,
-                                       "an invocation lends an exclusive"
-                                       & " reference together with another"
-                                       & " reference to the same object");
-                                 end if;
-                              end loop;
-                           end if;
-                        end loop;
-                     end;
-                  end if;
-
-                  --  수명 (§8.3)
-                  if C.Op = Op_Store and then C.Src /= 0 then
-                     for T of S_In.Vals (C.Src) loop
-                        for O of Referents (T) loop
-                           if Outlives (C.Obj, O) then
-                              Report (C.Node, "a reference to "
-                                      & Object_Name (O) & " is stored into "
-                                      & Object_Name (C.Obj)
-                                      & ", which outlives it");
-                           end if;
-                        end loop;
-                     end loop;
-                  end if;
-
-                  if C.Op = Op_Store_Through then
-                     for Ref_T of S_In.Vals (C.Src) loop
-                        --  지역 객체에 저장
-                        for Target of Referents (Ref_T) loop
-                           for T of S_In.Vals (C.Src2) loop
-                              for O of Referents (T) loop
-                                 if Outlives (Target, O) then
-                                    Report (C.Node, "a reference to "
-                                            & Object_Name (O)
-                                            & " is stored into "
-                                            & Object_Name (Target)
-                                            & ", which outlives it");
-                                 end if;
-                              end loop;
+                        for W of First loop
+                           for O of Position_Ref (W, L) loop
+                              Next.Append (O.W);
                            end loop;
                         end loop;
-                        --  매개변수 층 K에서 온 참조를 거친 저장: 놓는
-                        --  참조는 같은 매개변수의 더 깊은 층에서 왔거나,
-                        --  그 층에서 K+1로 routes되어야 한다 (§8.1.2)
-                        for Org of Origins (Ref_T) loop
-                           declare
-                              P : constant Natural := Org / 64;
-                              K : constant Natural := Org mod 64;
-                           begin
-                              for T of S_In.Vals (C.Src2) loop
-                                 if not Referents (T).Is_Empty then
-                                    Report (C.Node, "a reference to a local"
-                                            & " object is stored through a"
-                                            & " parameter");
-                                 end if;
-                                 for F of Origins (T) loop
-                                    if not (F / 64 = P and then F mod 64 > K)
-                                      and then not Routes_To
-                                        (Self_Fn, Layer (F / 64, F mod 64),
-                                         Layer (P, K + 1))
-                                    then
-                                       Report
-                                         (C.Node,
-                                          "no route takes " & Layer_Name (F)
-                                          & " to "
-                                          & Layer_Name (P * 64 + K + 1));
-                                    end if;
-                                 end loop;
-                                 if Origins (T).Is_Empty
-                                   and then Referents (T).Is_Empty
-                                   and then (Toks (T).Exclusive
-                                             or else Toks (T).Mut)
-                                   and then not Routes_To
-                                     (Self_Fn, Static_End, Layer (P, K + 1))
-                                 then
-                                    Report
-                                      (C.Node,
-                                       "no route takes static to "
-                                       & Layer_Name (P * 64 + K + 1));
-                                 end if;
-                              end loop;
-                           end;
-                        end loop;
-                     end loop;
-                  end if;
-
-                  if C.Op = Op_Return then
-                     for T of S_In.Vals (C.Src) loop
-                        if not Referents (T).Is_Empty then
-                           Report (C.Node, "the returned reference designates"
-                                   & " an object that ends when the"
-                                   & " subroutine returns");
-                        end if;
-                        --  반환하는 참조의 층은 return으로 가야 한다
-                        for F of Origins (T) loop
-                           if not Routes_To
-                             (Self_Fn, Layer (F / 64, F mod 64), Return_End)
-                           then
-                              Report (C.Node, "no route takes "
-                                      & Layer_Name (F) & " to return");
-                           end if;
-                        end loop;
-                        if Origins (T).Is_Empty and then Referents (T).Is_Empty
-                          and then not Routes_To (Self_Fn, Static_End,
-                                                  Return_End)
-                        then
-                           Report (C.Node, "no route takes static to"
-                                   & " return");
-                        end if;
-                     end loop;
-                  end if;
-
-                  --  호출 쪽 수명: static이나 다른 인자의 대상으로 가는
-                  --  참조 (§8.3)
-                  if C.Op = Op_Lend then
-                     declare
-                        L     : Layer_Table;
-                        Count : Natural;
-                        FT    : constant Type_Id := Type_Id (C.Fn);
-                     begin
-                        Param_Layers (S_In, C, L, Count);
-                        for P in 0 .. Count - 1 loop
-                           for K in 0 .. Max_Depth loop
-                              if Routes_To (FT, Layer (P, K), Static_End) then
-                                 for T of L (P, K) loop
-                                    for O of Referents (T) loop
-                                       Report (C.Node, "the invocation stores"
-                                               & " a reference to "
-                                               & Object_Name (O)
-                                               & " where it outlives it");
-                                    end loop;
-                                 end loop;
-                              end if;
-                              if K < Max_Depth then
-                                 for R of L (P, K) loop
-                                    if Toks (R).Exclusive
-                                      or else Toks (R).Mut
-                                    then
-                                       for Target of Referents (R) loop
-                                          for T of Placed_At
-                                            (L, Count, FT, P, K)
-                                          loop
-                                             for O of Referents (T) loop
-                                                if Outlives (Target, O) then
-                                                   Report
-                                                     (C.Node,
-                                                      "the invocation stores"
-                                                      & " a reference to "
-                                                      & Object_Name (O)
-                                                      & " into "
-                                                      & Object_Name (Target)
-                                                      & ", which outlives it");
-                                                end if;
-                                             end loop;
-                                          end loop;
-                                       end loop;
-                                    end if;
-                                 end loop;
-                              end if;
-                           end loop;
-                        end loop;
+                        First := Next;
                      end;
                   end if;
-               end;
+               end loop;
+            end loop;
+         end loop;
+         for W of First loop
+            Add (1, W);
+         end loop;
+
+         while not Queue.Is_Empty and then not Too_Big loop
+            declare
+               I : constant Positive := Queue.First_Element;
+            begin
+               Queue.Delete_First;
+               while Done (I) < Natural (In_W (I).Length)
+                 and then not Too_Big
+               loop
+                  Done (I) := Done (I) + 1;
+                  declare
+                     Outs : World_Vectors.Vector;
+                     C    : constant Instr := Code (I);
+                  begin
+                     Step (In_W (I) (Done (I)), I, Outs);
+                     for W of Outs loop
+                        Prune (W, Live_Out (I));
+                        case C.Op is
+                           when Op_End =>
+                              null;
+                           when Op_Jump =>
+                              Add (Labels (C.Target), W);
+                           when Op_Branch =>
+                              if I < N_Instr then
+                                 Add (I + 1, W);
+                              end if;
+                              Add (Labels (C.Target), W);
+                           when others =>
+                              if I < N_Instr then
+                                 Add (I + 1, W);
+                              end if;
+                        end case;
+                     end loop;
+                  end;
+               end loop;
+            end;
+         end loop;
+      end;
+
+      if Too_Big then
+         Diagnostics.Unimplemented
+           (R.Pos, "derivation chain analysis of a subroutine with this"
+            & " many choices (§8.1.1)");
+         return;
+      end if;
+
+      declare
+         Any_Sure : constant Boolean :=
+           (for some X of Reports => not X.Unsure);
+         Sorted   : Report_Vectors.Vector;
+
+         function Before (A, B : Report) return Boolean is
+            LA, CA, LB, CB : Positive;
+         begin
+            Source_Map.Line_Col (Get (A.At_N).Pos, LA, CA);
+            Source_Map.Line_Col (Get (B.At_N).Pos, LB, CB);
+            return LA < LB or else (LA = LB and then CA < CB)
+              or else (LA = LB and then CA = CB
+                       and then A.Message < B.Message);
+         end Before;
+         package Sorting is new Report_Vectors.Generic_Sorting (Before);
+      begin
+         for X of Reports loop
+            if X.Unsure /= Any_Sure then
+               Sorted.Append (X);
             end if;
+         end loop;
+         Sorting.Sort (Sorted);
+         --  한 접근의 충돌은 하나만 알린다
+         declare
+            I : Positive := 2;
+
+            function Kind_Of (X : Report) return String is
+              (To_String (Head (X.Message, 20)));
+         begin
+            while I <= Sorted.Last_Index loop
+               if Sorted (I).At_N = Sorted (I - 1).At_N
+                 and then Kind_Of (Sorted (I)) = Kind_Of (Sorted (I - 1))
+                 and then (Kind_Of (Sorted (I)) in "this access conflict"
+                                                 | "this invocation stor"
+                           or else Kind_Of (Sorted (I)) (1 .. 14)
+                                   = "no route takes")
+               then
+                  Sorted.Delete (I);
+               else
+                  I := I + 1;
+               end if;
+            end loop;
+         end;
+         for X of Sorted loop
+            if X.Unsure then
+               Diagnostics.Unimplemented
+                 (Get (X.At_N).Pos, "precise derivation chain analysis"
+                  & " across visits here (§8.1.1)");
+               exit;
+            end if;
+            Diagnostics.Error (Get (X.At_N).Pos, To_String (X.Message));
          end loop;
       end;
    end Check_Body;

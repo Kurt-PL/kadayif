@@ -34,7 +34,8 @@ fn to_static() {
     keep(&x);
 }
 
-// left의 결과는 a에 연결된다: e를 거친 접근과 충돌
+// 호출은 자리의 참조를 거친 저장이다: &x를 거친 저장이 pending인 e와
+// 충돌한다 (§8.1.2)
 fn still_chained() -> si4 {
     let mut x: si4 = 0~si4;
     let e = $mut x;
@@ -46,3 +47,21 @@ fn still_chained() -> si4 {
 // 잘못된 route
 fn bad1(a: &si4) routes(z -> return) { }
 fn bad2(a: &si4, b: $mut slot) routes(a -> b) { }
+
+// 층 1의 참조를 층 0만 보내는 routes로 반환
+fn get3(s: &slot) -> &si4 routes(s -> return) { return s.h; }
+
+// untethered object에 남기는데 routes가 없다
+fn put_bad(s: &mut slot, x: &si4) { airside { s.h = x; } }
+
+// 반복으로 더 깊은 층에 닿는다
+struct node { val: si4, next: &node }
+fn last_bad(n: &node, k: si4) -> &node routes(n -> return) {
+    let mut cur = n;
+    let mut i: si4 = 0~si4;
+    while i < k {
+        cur = cur.next;
+        i += 1~si4;
+    }
+    return cur;
+}
