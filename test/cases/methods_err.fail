@@ -1,0 +1,6 @@
+error - 'get' is already implanted on 'counter' at test/cases/methods_err.kr on 11:5
+error - 'selftype' outside an impl block at test/cases/methods_err.kr on 24:17
+error - 'counter' has no method 'nothing' at test/cases/methods_err.kr on 15:41
+error - 'make' is not a method (it has no self parameter) at test/cases/methods_err.kr on 18:48
+error - '&counter' cannot become '$mut counter' at test/cases/methods_err.kr on 21:31
+error - no route takes layer 1 of 'self' to return at test/cases/methods_err.kr on 29:54

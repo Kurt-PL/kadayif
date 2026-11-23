@@ -65,3 +65,16 @@ fn last_bad(n: &node, k: si4) -> &node routes(n -> return) {
     }
     return cur;
 }
+
+// §8.1.2 예: routes(n -> *self)로는 cur가 self의 모든 층에 있을 수 있어 실패
+struct node2 { val: si4, rest: link2 }
+enum link2 { end, more { &mut node2 } } with copyable;
+impl node2 {
+    fn append(&mut self, n: &mut node2) routes(n -> *self) {
+        let mut cur: &mut node2 = self;
+        airside {
+            while let link2::more.{ r } = cur.rest { cur = r; }
+            cur.rest = link2::more.{ n };
+        }
+    }
+}

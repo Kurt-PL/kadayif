@@ -58,3 +58,4 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - `-T`는 `aarch64-apple`만 받습니다. AMD64와 ELF는 모듈 자리만 있습니다.
 - 패턴(§4.11)은 리터럴(정수), 식별자, `?`, 복합(구조체·변형·verdict), 익명 구조체, 범위, 바인딩(`@`), or-pattern을 다룹니다. slice, 문자열, `wild`, 문자·부동소수점 리터럴 패턴과 초기식 없이 패턴으로 하는 지연 초기화는 미구현 오류로 멈춥니다. 바인딩은 맞추는 동안 바로 자리에 복사합니다. 맞지 않은 갈래의 복사는 그 바인딩이 쓰이지 않으므로 관찰되지 않습니다.
 - `static`(§4.5)의 초기식은 상수로 접히는 식만 번역 시점에 평가합니다: 정수·문자 리터럴, 그 산술과 정수 사이 캐스트, 구성식, 익명 구조체 구성. 그 밖의 초기식, 참조를 담는 permanent object, `extern static`, `?`로 선언한 `static`은 미구현 오류로 멈춥니다. 다중 대입 static은 `__DATA,__data`에, 단일 대입 static은 `__TEXT,__const`에 둡니다.
+- `impl`(§9.1)은 제네릭이 없는 inherent `impl` 블록의 implanted subroutine과 메서드를 다룹니다. 메서드 호출, `Type::name` 경로, 자동 참조(§6.3.6), `selftype`이 됩니다. protocol과 protocol `impl`, 제네릭 `impl`, 구현된 상수, bracketed self 매개변수, qualified method invocation은 미구현 오류로 멈춥니다. 외부 이름이 없는 implanted subroutine의 이름은 `km_<타입>_<이름>`입니다.

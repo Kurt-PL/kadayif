@@ -59,6 +59,9 @@ package AST is
       N_Infer_Type,  --  ?
       N_Anon_Type,   --  List: 필드 타입
 
+      --  impl_block (§9.1): A: 대상 타입, List: N_Fn
+      N_Impl,
+
       --  static_decl (§4.5): Name(? 이면 없음), F_Mut, F_Pub, F_Extern,
       --  A: 타입, B: 초기식
       N_Static,

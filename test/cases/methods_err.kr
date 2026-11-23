@@ -1,0 +1,30 @@
+struct counter { val: si4 }
+
+impl counter {
+    fn make() -> selftype { return counter.{ .val = 0~si4 }; }
+    fn get(&self) -> si4 { return self.val; }
+    fn bump($mut self) { self.val += 1~si4; }
+}
+
+// 같은 이름을 두 번 들인다
+impl counter {
+    fn get(&self) -> si4 { return 0~si4; }
+}
+
+// 없는 메서드
+fn missing(c: counter) -> si4 { return c.nothing(); }
+
+// self 매개변수가 없는 implanted subroutine은 메서드가 아니다
+fn not_method(c: counter) -> counter { return c.make(); }
+
+// &counter로는 $mut self를 채울 수 없다 (§6.3.6)
+fn shared_recv(r: &counter) { r.bump(); }
+
+// selftype은 impl 블록 안에서만
+fn outside() -> selftype { return 0~si4; }
+
+// 메서드의 routes: self가 담은 참조를 반환하려면 *self를 보내야 한다
+struct holder { h: &si4 }
+impl holder {
+    fn inner(&self) -> &si4 routes(self -> return) { return self.h; }
+}

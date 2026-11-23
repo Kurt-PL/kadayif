@@ -9,3 +9,4 @@ error - this invocation stores through a reference that conflicts with the exclu
 error - no route takes layer 1 of 's' to return at test/cases/routes_err.kr on 52:49
 error - no route takes layer 0 of 'x' to layer 1 of 's' at test/cases/routes_err.kr on 55:51
 error - no route takes layer 1 of 'n' to return at test/cases/routes_err.kr on 66:5
+error - no route takes layer 0 of 'n' to layer 2 of 'self' at test/cases/routes_err.kr on 77:22

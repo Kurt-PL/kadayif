@@ -1,0 +1,46 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+struct counter { val: si4 }
+
+impl counter {
+    pub fn new(start: si4) -> selftype { return counter.{ .val = start }; }
+    pub fn get(&self) -> si4 { return self.val; }
+    pub fn bump($mut self) { self.val += 1~si4; }
+    pub fn add($mut self, n: si4) -> si4 { self.val += n; return self.val; }
+    pub fn into_val(self) -> si4 { return self.val; }
+    pub fn twice(&self) -> si4 { return self.get() * 2~si4; }
+}
+
+impl si4 {
+    fn squared(self) -> si4 { return self * self; }
+}
+
+struct holder { h: &si4 }
+
+impl holder {
+    fn inner(&self) -> &si4 routes(*self -> return) { return self.h; }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut c = counter::new(5~si4);
+    show(c.get() as saddr);                     // 5
+    c.bump();
+    c.bump();
+    show(c.get() as saddr);                     // 7
+    show(c.add(10~si4) as saddr);               // 17
+    show(c.twice() as saddr);                   // 34
+    let r = &c;
+    show(r.get() as saddr);                     // 17
+    show((3~si4).squared() as saddr);           // 9
+    let x: si4 = 42~si4;
+    let h = holder.{ .h = &x };
+    show(*h.inner() as saddr);                  // 42
+    show(c.into_val() as saddr);                // 17
+    return 0;
+}

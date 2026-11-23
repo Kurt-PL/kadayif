@@ -1800,6 +1800,11 @@ package body Emit is
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Fn then
             Function_Body (Item (U.List, I));
+         elsif Kind (Item (U.List, I)) = N_Impl then
+            --  implanted subroutine (§9.1)
+            for J in 1 .. Get (Item (U.List, I)).List.Count loop
+               Function_Body (Item (Get (Item (U.List, I)).List, J));
+            end loop;
          end if;
       end loop;
       OK := True;

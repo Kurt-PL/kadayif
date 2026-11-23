@@ -37,6 +37,18 @@ package body Check is
 
    Fn_Ret        : Type_Id := No_Type;
 
+   --  impl 블록 안에서 selftype이 가리키는 타입 (§9.2)
+   Current_Selftype : Type_Id := No_Type;
+
+   --  inherent impl 블록이 타입마다 들인 implanted subroutine (§9.1)
+   package Item_Maps is new Ada.Containers.Ordered_Maps
+     (Long_Long_Integer, Symbol_Id);
+   Impl_Items : Item_Maps.Map;
+
+   function Item_Key (T : Type_Id; Name : Idents.Ident)
+                      return Long_Long_Integer is
+     (Long_Long_Integer (T) * 2 ** 32 + Long_Long_Integer (Name));
+
    --  접근 없이 객체만 가리키는 객체 식: 참조 만들기의 피연산자와 그
    --  receiver 열 (§6.3.5, §6.4.4). 이들을 거치는 접근의 airside 요구는
    --  실제로 접근하는 구성에서 따진다.
@@ -144,7 +156,15 @@ package body Check is
          Name : constant String := Idents.Image (Seg.Name);
          T    : constant Type_Id := Builtin (Name);
       begin
-         if Name = "verdict" then
+         if Name = "selftype" then
+            if Current_Selftype = No_Type then
+               Error (N, "'selftype' outside an impl block");
+               return Error_Type;
+            elsif Seg.List.Count > 0 then
+               Error (N, "this 'selftype' takes no generic arguments");
+            end if;
+            return Current_Selftype;
+         elsif Name = "verdict" then
             if Seg.List.Count /= 2 then
                Error (N, "'verdict' takes two generic arguments");
                return Error_Type;
@@ -358,7 +378,13 @@ package body Check is
       elsif R.Flags (F_Return) then
          return (Kind => End_Return, others => <>);
       elsif R.Flags (F_Self) then
-         Unimplemented (P, "self parameters (§9.2)");
+         --  self는 첫 매개변수다
+         if Params.Count > 0 and then Get (Item (Params, 1)).Flags (F_Self)
+         then
+            return (Kind => End_Layer, Param => 0, Layer => R.Sym,
+                    Deeper => R.Flags (F_Ellipsis));
+         end if;
+         Error (P, "this subroutine has no self parameter");
          return E;
       end if;
       E := (Kind => End_Layer, Param => 0, Layer => R.Sym,
@@ -906,6 +932,55 @@ package body Check is
             case R.Kind is
                when N_Static =>
                   Declare_Static (N);
+               when N_Impl =>
+                  --  inherent impl 블록 (§9.1)
+                  declare
+                     T : constant Type_Id := Resolve_Type (R.A);
+                  begin
+                     Nodes (Positive (N)).Ty := Natural (T);
+                     Current_Selftype := T;
+                     for J in 1 .. R.List.Count loop
+                        declare
+                           F   : constant Node_Id := Item (R.List, J);
+                           FR  : constant Node := Get (F);
+                           S   : Symbol_Id;
+                           Key : constant Long_Long_Integer :=
+                             Item_Key (T, FR.Name);
+                        begin
+                           if Kind (T) = Ty_Error then
+                              null;
+                           elsif FR.Flags (F_Extern) then
+                              Unimplemented
+                                (F, "extern implanted subroutines (§9.1)");
+                           elsif Impl_Items.Contains (Key) then
+                              Error (F, "'" & Idents.Image (FR.Name)
+                                     & "' is already implanted on "
+                                     & Quote (T));
+                           else
+                              S := New_Fn_Symbol (F, False);
+                              declare
+                                 Sym : Symbol := Symbols.Get (S);
+                                 Img : String := Image (T);
+                              begin
+                                 for C of Img loop
+                                    if C not in 'a' .. 'z' | 'A' .. 'Z'
+                                                | '0' .. '9' | '_'
+                                    then
+                                       C := '_';
+                                    end if;
+                                 end loop;
+                                 Sym.Link_Name := To_Unbounded_String
+                                   ("km_" & Img & "_"
+                                    & Idents.Image (FR.Name));
+                                 Symbols.Table (Positive (S)) := Sym;
+                              end;
+                              Nodes (Positive (F)).Sym := Natural (S);
+                              Impl_Items.Insert (Key, S);
+                           end if;
+                        end;
+                     end loop;
+                     Current_Selftype := No_Type;
+                  end;
                when N_Fn =>
                   declare
                      S : constant Symbol_Id := New_Fn_Symbol (N, False);
@@ -1203,6 +1278,14 @@ package body Check is
             return Result;
          elsif Builtin (Name) /= No_Type and then Count = 1 then
             return (V_Type, No_Symbol, Builtin (Name), 0);
+         elsif Builtin (Name) /= No_Type and then Count = 2
+           and then Impl_Items.Contains
+                      (Item_Key (Builtin (Name), Seg (2).Name))
+         then
+            --  Type::item (§9.2.1)
+            S := Impl_Items (Item_Key (Builtin (Name), Seg (2).Name));
+            Nodes (Positive (N)).Sym := Natural (S);
+            return (V_Symbol, S, No_Type, 0);
          end if;
          return Not_Found (First.Name);
       end if;
@@ -1218,6 +1301,13 @@ package body Check is
                declare
                   T : constant Type_Id := Type_Id (Symbols.Get (S).Ty);
                begin
+                  if I = Count
+                    and then Impl_Items.Contains (Item_Key (T, Seg (I).Name))
+                  then
+                     S := Impl_Items (Item_Key (T, Seg (I).Name));
+                     Nodes (Positive (N)).Sym := Natural (S);
+                     return (V_Symbol, S, No_Type, 0);
+                  end if;
                   if I = Count and then Is_Variant (T) then
                      for V in Info (T).Variants.First_Index
                               .. Info (T).Variants.Last_Index
@@ -1374,18 +1464,128 @@ package body Check is
       end case;
    end Check_Place;
 
+   function Check_Call (N : Node_Id) return Type_Id;
+
+   --  메서드 호출 e.m(args) (§6.3.3): 메서드의 서브루틴을 부르는 호출로
+   --  바꾸고, 받는 쪽은 자동 참조로 맞춘다 (§6.3.6)
+   function Check_Method_Call (N : Node_Id) return Type_Id is
+      R     : constant Node := Get (N);
+      F     : constant Node := Get (R.A);
+      Recv  : constant Node_Id := F.A;
+      RT    : constant Type_Id := Check_Expr (Recv, No_Type);
+      Base  : constant Type_Id :=
+        (if Kind (RT) = Ty_Ref then Get (RT).Target else RT);
+      Key   : constant Long_Long_Integer := Item_Key (Base, F.Name);
+   begin
+      --  실패하면 피호출 식은 오류 타입으로 남긴다
+      Set_Type (R.A, Error_Type);
+      if Kind (RT) = Ty_Error then
+         return Error_Type;
+      elsif not Impl_Items.Contains (Key) then
+         Error (R.A, Quote (Base) & " has no method '"
+                & Idents.Image (F.Name) & "'");
+         return Error_Type;
+      end if;
+      declare
+         S      : constant Symbol_Id := Impl_Items (Key);
+         Decl   : constant Node := Get (Node_Id (Symbols.Get (S).Decl));
+         FT     : constant Type_Id := Type_Id (Symbols.Get (S).Ty);
+         Callee : Node := F;
+         Args   : Id_Vectors.Vector;
+      begin
+         if Decl.List.Count = 0
+           or else not Get (Item (Decl.List, 1)).Flags (F_Self)
+         then
+            Error (R.A, "'" & Idents.Image (F.Name) & "' is not a method"
+                   & " (it has no self parameter)");
+            return Error_Type;
+         end if;
+         declare
+            Self_T : constant Type_Id := Get (FT).Params (1);
+            Target : Node_Id := Recv;
+         begin
+            if Kind (RT) = Ty_Ref then
+               --  참조 투명성: 받는 쪽은 참조가 가리키는 객체
+               declare
+                  D : Node := Get (Recv);
+               begin
+                  D.Kind := N_Unary;
+                  D.Op := P_Star;
+                  D.A := Recv;
+                  D.B := No_Node;
+                  D.C := No_Node;
+                  D.List := (others => <>);
+                  D.Sym := 0;
+                  D.Flags := No_Flags;
+                  Target := Add (D);
+               end;
+            end if;
+            if Kind (Self_T) = Ty_Ref then
+               --  자동 참조: self 매개변수의 tribe와 수식자로 (§6.3.6)
+               declare
+                  A : Node := Get (Recv);
+               begin
+                  A.Kind := N_Unary;
+                  A.Op := (case Get (Self_T).Ref_Tribe is
+                             when Shared    => P_Amp,
+                             when Exclusive => P_Dollar,
+                             when Unmanaged => P_Percent);
+                  A.A := Target;
+                  A.B := No_Node;
+                  A.C := No_Node;
+                  A.List := (others => <>);
+                  A.Sym := 0;
+                  A.Flags := No_Flags;
+                  A.Flags (F_Mut) := Get (Self_T).Mods.Mut;
+                  A.Flags (F_Volatile) := Get (Self_T).Mods.Volatile;
+                  A.Flags (F_Atomic) := Get (Self_T).Mods.Atomic;
+                  Target := Add (A);
+               end;
+            end if;
+            Args.Append (Target);
+         end;
+         for I in 1 .. R.List.Count loop
+            Args.Append (Item (R.List, I));
+         end loop;
+         --  피호출 식은 메서드를 가리키는 이름이 된다
+         Callee.Kind := N_Name;
+         Callee.A := No_Node;
+         Callee.Sym := Natural (S);
+         Callee.Ty := Natural (FT);
+         declare
+            Callee_Id : constant Node_Id := Add (Callee);
+            Arg_List  : constant List_Id := Make_List (Args);
+         begin
+            Nodes (Positive (N)).A := Callee_Id;
+            Nodes (Positive (N)).List := Arg_List;
+         end;
+      end;
+      return Check_Call (N);
+   end Check_Method_Call;
+
    function Check_Call (N : Node_Id) return Type_Id is
       R      : constant Node := Get (N);
       S      : Symbol_Id;
       Fn     : Type_Rec;
       Params : Natural;
    begin
+      if Kind (R.A) = N_Field and then Get (R.A).Name /= Idents.No_Ident
+      then
+         return Check_Method_Call (N);
+      elsif Kind (R.A) = N_Name and then Get (R.A).A = No_Node
+        and then Get (R.A).Sym /= 0
+      then
+         --  메서드 호출을 바꾼 것: 피호출이 이미 정해졌다
+         S := Symbol_Id (Get (R.A).Sym);
+         goto Resolved;
+      end if;
       if Kind (R.A) /= N_Name then
          Unimplemented (N, "invocation through a subroutine pointer"
                         & " (§6.3.1)");
          return Error_Type;
       end if;
       S := Resolve_Name (R.A);
+      <<Resolved>>
       if S = No_Symbol then
          return Error_Type;
       elsif Symbols.Get (S).Kind /= Sym_Fn then
@@ -3936,6 +4136,19 @@ package body Check is
       U : constant Node := Get (Unit);
    begin
       for I in 1 .. U.List.Count loop
+         if Kind (Item (U.List, I)) = N_Impl then
+            declare
+               Imp : constant Node := Get (Item (U.List, I));
+            begin
+               Current_Selftype := Type_Id (Imp.Ty);
+               for J in 1 .. Imp.List.Count loop
+                  if Get (Item (Imp.List, J)).Sym /= 0 then
+                     Analyse_Fn (Item (Imp.List, J));
+                  end if;
+               end loop;
+               Current_Selftype := No_Type;
+            end;
+         end if;
          if Kind (Item (U.List, I)) = N_Fn then
             Analyse_Fn (Item (U.List, I));
          end if;

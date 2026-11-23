@@ -38,6 +38,28 @@ fn last(n: &node, k: si4) -> &node {
     return cur;
 }
 
+// §8.1.2 예: append는 n을 self의 모든 깊은 층으로 보낸다
+enum link {
+    end,
+    more { &mut lnode }
+} with copyable;
+
+struct lnode {
+    val: si4,
+    rest: link
+}
+
+impl lnode {
+    fn append(&mut self, n: &mut lnode) routes(n -> *...self) {
+        let mut cur: &mut lnode = self;
+        airside {
+            while let link::more.{ r } = cur.rest { cur = r; }
+            cur.rest = link::more.{ n };
+        }
+    }
+}
+
+
 extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     let one: si4 = 1~si4;
     let two: si4 = 2~si4;

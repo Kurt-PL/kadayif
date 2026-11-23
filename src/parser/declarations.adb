@@ -39,7 +39,11 @@ package body Declarations is
             case Peek is
                when T_Ident =>
                   Seg.Name := Take_Ident;
-               when K_Super | K_Srcroot | K_Selftype =>
+               when K_Selftype =>
+                  --  selftype (§9.2): 둘레의 선언이 정하는 타입
+                  Seg.Name := Idents.Intern ("selftype");
+                  Advance;
+               when K_Super | K_Srcroot =>
                   Unimplemented ("'" & Current_Text
                                  & "' path segments (§10.7)");
                when P_LParen =>
@@ -221,6 +225,62 @@ package body Declarations is
    end Parse_Routes;
 
    --  subroutine_def / subroutine_proto (§4.2, §10.5)
+   --  self_param (§9.2)이 오는가
+   function Starts_Self_Param return Boolean is
+      K : Natural := 0;
+   begin
+      if Peek = K_Self or else (Peek = K_Mut and then Peek (1) = K_Self) then
+         return True;
+      elsif Peek not in P_Amp | P_Dollar | P_Percent then
+         return False;
+      end if;
+      K := 1;
+      while Peek (K) in K_Volatile | K_Atomic | K_Mut loop
+         K := K + 1;
+      end loop;
+      return Peek (K) = K_Self or else Peek (K) = P_LBracket;
+   end Starts_Self_Param;
+
+   --  self_param: self, mut self, X self (X는 tribe와 수식자)
+   function Parse_Self_Param return Node_Id is
+      P    : Node := Fresh (N_Param);
+      Path : Node := Fresh (N_Path);
+      Seg  : Node := Fresh (N_Segment);
+   begin
+      P.Name := Idents.Intern ("self");
+      P.Flags (F_Self) := True;
+      Seg.Name := Idents.Intern ("selftype");
+      Path.List := Make_List (Id_Vectors.To_Vector (Add (Seg), 1));
+      if Peek in P_Amp | P_Dollar | P_Percent then
+         declare
+            R : Node := Fresh (N_Ref_Type);
+         begin
+            R.Op := Peek;
+            Advance;
+            loop
+               case Peek is
+                  when K_Volatile => R.Flags (F_Volatile) := True;
+                  when K_Mut      => R.Flags (F_Mut) := True;
+                  when K_Atomic   => R.Flags (F_Atomic) := True;
+                  when others     => exit;
+               end case;
+               Advance;
+            end loop;
+            if Peek = P_LBracket then
+               Unimplemented ("bracketed self parameters (§9.2)");
+            end if;
+            Expect (K_Self);
+            R.A := Add (Path);
+            P.A := Add (R);
+         end;
+      else
+         P.Flags (F_Mut) := Skip (K_Mut);
+         Expect (K_Self);
+         P.A := Add (Path);
+      end if;
+      return Add (P);
+   end Parse_Self_Param;
+
    function Parse_Subroutine (Is_Proto : Boolean; Pub : Boolean)
                               return Node_Id
    is
@@ -256,10 +316,10 @@ package body Declarations is
          declare
             P : Node := Fresh (N_Param);
          begin
-            if Peek in K_Self | P_Amp | P_Dollar | P_Percent
-              and then Peek (1) = K_Self
-            then
-               Unimplemented ("self parameters (§9.2)");
+            if Params.Is_Empty and then Starts_Self_Param then
+               Params.Append (Parse_Self_Param);
+               exit when not Skip (P_Comma);
+               goto Next;
             end if;
             P.Flags (F_Mut) := Skip (K_Mut);
             if not Is_Proto or else
@@ -272,6 +332,7 @@ package body Declarations is
             Params.Append (Add (P));
          end;
          exit when not Skip (P_Comma);
+         <<Next>>
       end loop;
       Expect (P_RParen);
       N.List := Make_List (Params);
@@ -619,7 +680,40 @@ package body Declarations is
             when K_Module =>
                Unimplemented ("modules (§10.7)");
             when K_Impl =>
-               Unimplemented ("implantations (§9.1)");
+               declare
+                  N     : Node := Fresh (N_Impl);
+                  Items : Id_Vectors.Vector;
+               begin
+                  Advance;
+                  if Peek = P_LParen then
+                     Unimplemented ("generic implantations (§9.1)");
+                  end if;
+                  N.A := Parse_Type;
+                  if Peek = K_As then
+                     Unimplemented ("protocol implantations (§9.4)");
+                  end if;
+                  Expect (P_LBrace);
+                  while Peek /= P_RBrace loop
+                     if Peek in D_Symbol | D_Inline | D_No_Inline
+                              | T_Annotation
+                     then
+                        Unimplemented ("item decorations (§4.15, §4.16,"
+                                       & " §4.17)");
+                     end if;
+                     declare
+                        Item_Pub : constant Boolean := Skip (K_Pub);
+                     begin
+                        if Peek = K_Const then
+                           Unimplemented ("implanted constants (§9.1)");
+                        end if;
+                        Items.Append (Parse_Subroutine (Is_Proto => False,
+                                                        Pub => Item_Pub));
+                     end;
+                  end loop;
+                  Expect (P_RBrace);
+                  N.List := Make_List (Items);
+                  return Add (N);
+               end;
             when K_Protocol =>
                Unimplemented ("protocol declarations (§9.3)");
             when K_Instruct =>

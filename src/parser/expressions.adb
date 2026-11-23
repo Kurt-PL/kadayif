@@ -1,5 +1,6 @@
 with Ada.Strings.Unbounded;
 with Declarations;
+with Idents;
 with Parser;
 with Scanner;
 with Statements;
@@ -155,7 +156,18 @@ package body Expressions is
                return Add (N);
             end;
          when K_Self =>
-            Unimplemented ("self (§9.2)");
+            --  self는 self 매개변수의 이름이다 (§9.2)
+            declare
+               N    : Node := Fresh (N_Name);
+               Path : Node := Fresh (N_Path);
+               Seg  : Node := Fresh (N_Segment);
+            begin
+               Advance;
+               Seg.Name := Idents.Intern ("self");
+               Path.List := Make_List (Id_Vectors.To_Vector (Add (Seg), 1));
+               N.A := Add (Path);
+               return Add (N);
+            end;
          when K_Trap =>
             Unimplemented ("trap (§7.10)");
          when K_Unwritten =>
@@ -216,9 +228,11 @@ package body Expressions is
                   else
                      N.Name := Take_Ident;
                   end if;
-                  if Peek in P_LParen | P_LBracket then
-                     Unimplemented ("method invocation (§6.3.3)");
+                  if Peek = P_LBracket then
+                     Unimplemented ("generic arguments on a method (§4.10)");
                   end if;
+                  --  e.m(args)는 메서드 호출 (§6.3.3): 뒤의 '('가 호출로
+                  --  만든다
                   E := Add (N);
                end;
 
