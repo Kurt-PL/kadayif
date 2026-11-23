@@ -15,6 +15,8 @@ struct empty_t;
 enum colour { red, green = 5, blue } with copyable;
 enum shape { circle { si4 }, rect { si4, si4 }, other = wild(9) }
 contract toggle { on { void }, off { void } = wild } with copyable;
+// §4.8: 접미사가 붙은 판별자 값에는 sign이 단항 연산으로 적용된다
+enum wide { lo = -1~ui4, hi = 3~ui4 } with { discrim(ui4), copyable }
 contract res { ok { si4 }, err { ui1 } = wild } with inv -> res_inv;
 contract res_inv { ok { si4 } = wild, err { ui1 } } with inv -> res;
 
@@ -66,5 +68,7 @@ extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     if flipped { show(1); } else { show(0); }        // 0
     let v: verdict[si4, void] = verdict::Pass.{ 9~si4 };
     if v and good { show(1); }                       // 1
+    let w = wide::lo;
+    show((w as ?) as saddr);                         // 4294967295
     return 0;
 }

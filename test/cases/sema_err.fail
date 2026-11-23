@@ -5,3 +5,4 @@ error - value does not fit in 'ui1' at test/cases/sema_err.kr on 14:18
 error - dereferencing an unmanaged reference requires airside at test/cases/sema_err.kr on 16:13
 error - expected 'si4', found 'uaddr' at test/cases/sema_err.kr on 17:18
 error - unknown name 'undefined_thing' at test/cases/sema_err.kr on 18:5
+error - a 'continue' shall appear within the body of the loop it targets at test/cases/sema_err.kr on 25:15

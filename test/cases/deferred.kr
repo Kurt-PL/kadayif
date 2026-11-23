@@ -74,6 +74,14 @@ fn grouped_literal() -> saddr {
     return a;
 }
 
+// 이용 지점이 초기식의 타입을 정한다 (§5.12 use site)
+fn use_site(lim: uaddr) -> uaddr {
+    let mut i = 0;                             // 기본이면 saddr
+    i += 1;                                    // 타입을 정하지 않는다
+    while lim > i { i += 2; }                  // lim이 uaddr이므로 i도
+    return i;
+}
+
 fn nothing() {
     let v;                                     // 대입이 없다: void
 }
@@ -88,6 +96,7 @@ extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     show(self_ref() as saddr);                 // 2
     show(grouped() as saddr);                  // 5
     show(grouped_literal());                   // 7
+    show(use_site(10~uaddr) as saddr);         // 11
     nothing();
     let mut buf: si4;
     let raw = %mut buf;                        // 비관리 참조는 초기화 전에도

@@ -1,6 +1,8 @@
 error - a type has at most one wild variant at test/cases/composite_err.kr on 4:1
 error - discriminant value 1 is given twice at test/cases/composite_err.kr on 5:1
 error - exactly one variant of a contract is wild at test/cases/composite_err.kr on 6:1
+error - the literal does not fit in 'ui1' at test/cases/composite_err.kr on 45:20
+error - a discriminant value does not fit in 'ui1' at test/cases/composite_err.kr on 46:1
 error - the layout of 'node' requires itself at test/cases/composite_err.kr on 2:1
 error - the type that inv names shall declare inv back to 'one_way' at test/cases/composite_err.kr on 7:1
 error - field 'y' is not initialized at test/cases/composite_err.kr on 16:13

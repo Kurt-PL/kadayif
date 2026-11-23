@@ -42,6 +42,10 @@ package body Check is
    Airside_Depth : Natural := 0;
    Loops         : Loop_Vectors.Vector;
 
+   package Ident_Vectors is new Ada.Containers.Vectors
+     (Positive, Idents.Ident, Idents."=");
+   Heads : Ident_Vectors.Vector;  --  조건식을 검사 중인 while의 label
+
    function Get (N : Node_Id) return Node is (Nodes (Positive (N)));
 
    procedure Set_Type (N : Node_Id; T : Type_Id) is
@@ -558,9 +562,47 @@ package body Check is
                end loop;
                if VR.A /= No_Node then
                   declare
-                     Value : constant Big_Integer := Int_Value (VR.A);
+                     Value : Big_Integer := Int_Value (VR.A);
+                     Lit   : constant Node := Get (VR.A);
                   begin
                      Set_Type (VR.A, Saddr);
+                     if Lit.A /= No_Node then
+                        --  접미사가 붙은 리터럴에 sign을 단항 연산으로
+                        --  적용한 값 (§4.8): 부호 없는 타입이면 감싼다
+                        declare
+                           T    : constant Type_Id := Resolve_Type (Lit.A);
+                           Bits : Natural;
+                           Mag  : constant Big_Integer := abs Value;
+                        begin
+                           if Kind (T) = Ty_Error then
+                              null;
+                           elsif not Is_Int (T) then
+                              Error (VR.A, "the type suffix of an integer"
+                                     & " literal shall name an integer"
+                                     & " type");
+                           else
+                              Bits := 8 * Get (T).Cells;
+                              Set_Type (VR.A, T);
+                              if (Get (T).Signed
+                                  and then (Value
+                                              < -(To_Big_Integer (2)
+                                                  ** (Bits - 1))
+                                            or else Value
+                                              >= To_Big_Integer (2)
+                                                 ** (Bits - 1)))
+                                or else (not Get (T).Signed
+                                         and then Mag
+                                           >= To_Big_Integer (2) ** Bits)
+                              then
+                                 Error (VR.A, "the literal does not fit in "
+                                        & Quote (T));
+                              elsif not Get (T).Signed and then Value < 0
+                              then
+                                 Value := To_Big_Integer (2) ** Bits - Mag;
+                              end if;
+                           end if;
+                        end;
+                     end if;
                      if Value < -(To_Big_Integer (2) ** 62)
                        or else Value > To_Big_Integer (2) ** 62
                      then
@@ -966,12 +1008,45 @@ package body Check is
       Error (N, "expected " & Quote (Expected) & ", found " & Quote (T));
    end Check_Against;
 
+   --  초기식의 타입이 합성으로 정해지지 않아 이용 지점을 기다리는 바인딩
+   --  (§5.12 use site). 그 타입은 기대 타입이 있는 첫 이용 지점이 정하고,
+   --  기대 타입 없이 먼저 쓰이면 기본 타입이 된다.
+   type Literal_Binding is record
+      Init    : Node_Id := No_Node;
+      Assigns : AST.Id_Vectors.Vector;   --  타입이 정해진 뒤 검사할 대입
+   end record;
+   package Literal_Maps is new Ada.Containers.Ordered_Maps
+     (Natural, Literal_Binding);
+   Literal_Bindings : Literal_Maps.Map;
+   Defaulted        : AST.Id_Vectors.Vector;  --  기본 타입이 된 그런 바인딩
+
+   --  이름 하나짜리 식이 이용 지점을 기다리는 바인딩을 가리키면 그 심볼
+   function Literal_Binding_Of (N : Node_Id) return Natural is
+   begin
+      if Kind (N) /= N_Name or else Get (N).A = No_Node
+        or else Get (Get (N).A).List.Count /= 1
+        or else Get (Item (Get (Get (N).A).List, 1)).List.Count /= 0
+      then
+         return 0;
+      end if;
+      declare
+         S : constant Symbol_Id :=
+           Names.Lookup (Get (Item (Get (Get (N).A).List, 1)).Name);
+      begin
+         return (if Literal_Bindings.Contains (Natural (S)) then Natural (S)
+                 else 0);
+      end;
+   end Literal_Binding_Of;
+
    --  합성으로 타입이 정해지지 않는 식: 접미사 없는 정수 리터럴과 그
-   --  부호 붙임, 그런 피연산자끼리의 산술 (§5.12)
+   --  부호 붙임, 그런 피연산자끼리의 산술, 그리고 이용 지점을 기다리는
+   --  바인딩의 이름 (§5.12)
    function Undetermined (N : Node_Id) return Boolean is
       R : constant Node := (if N = No_Node then (others => <>) else Get (N));
    begin
       case R.Kind is
+         when N_Name =>
+            return Literal_Binding_Of (N) /= 0;
          when N_Int_Lit =>
             return R.A = No_Node;
          when N_Unary =>
@@ -1849,7 +1924,8 @@ package body Check is
 
    function Is_Pending (S : Symbol_Id) return Boolean is
      (S /= No_Symbol and then Symbols.Get (S).Kind = Sym_Local
-      and then Symbols.Get (S).Ty = 0);
+      and then Symbols.Get (S).Ty = 0
+      and then not Literal_Bindings.Contains (Natural (S)));
 
    function Group_Of_Symbol (S : Symbol_Id) return Node_Id is
      (Group_Of (Node_Id (Symbols.Get (S).Decl)));
@@ -1928,6 +2004,25 @@ package body Check is
 
    procedure Check_Assign_Rest (N : Node_Id; L : Type_Id);
 
+   --  이용 지점을 기다리던 바인딩의 타입을 T로 정한다
+   procedure Resolve_Literal (S : Natural; T : Type_Id; By_Default : Boolean)
+   is
+      B : constant Literal_Binding := Literal_Bindings (S);
+   begin
+      Literal_Bindings.Delete (S);
+      Symbols.Table (S).Ty := Natural (T);
+      Set_Type (Node_Id (Symbols.Get (Symbol_Id (S)).Decl), T);
+      if By_Default then
+         Defaulted.Append (Node_Id (S));
+      end if;
+      Check_Against (B.Init, T);
+      for A of B.Assigns loop
+         Set_Type (Get (A).A, T);
+         Check_Place (Get (A).A);
+         Check_Assign_Rest (A, T);
+      end loop;
+   end Resolve_Literal;
+
    --  단순 대입의 앞 피연산자가 보류 중인 바인딩이면 그 심볼
    function Pending_Target (N : Node_Id) return Symbol_Id is
       R    : constant Node := Get (N);
@@ -1945,6 +2040,18 @@ package body Check is
    begin
       if S /= No_Symbol then
          Check_Pending_Assign (N, S);
+         return Void;
+      end if;
+      if Literal_Binding_Of (R.A) /= 0 and then Undetermined (R.B) then
+         --  이 대입은 타입을 정하지 않는다: 정해진 뒤 검사한다
+         declare
+            L : constant Natural := Literal_Binding_Of (R.A);
+            B : Literal_Binding := Literal_Bindings (L);
+         begin
+            Nodes (Positive (R.A)).Sym := L;
+            B.Assigns.Append (N);
+            Literal_Bindings.Replace (L, B);
+         end;
          return Void;
       end if;
       declare
@@ -2356,6 +2463,9 @@ package body Check is
       elsif R.A /= No_Node then
          T := Resolve_Type (R.A);
          Check_Against (R.B, T);
+      elsif Undetermined (R.B) then
+         --  이용 지점이 타입을 정한다 (§5.12)
+         T := No_Type;
       else
          T := Check_Expr (R.B, No_Type);
          if Kind (T) in Ty_Void | Ty_Never then
@@ -2375,6 +2485,9 @@ package body Check is
       Nodes (Positive (N)).Sym := Natural (Add (Sym));
       Nodes (Positive (N)).Ty := Natural (T);
       Names.Declare_Local (R.Name, Symbol_Id (Get (N).Sym));
+      if T = No_Type and then R.B /= No_Node then
+         Literal_Bindings.Include (Get (N).Sym, (R.B, others => <>));
+      end if;
    end Check_Let;
 
    function Find_Loop (N : Node_Id) return Node_Id is
@@ -2389,6 +2502,10 @@ package body Check is
          Error (N, "'" & Spelling (if Get (N).Kind = N_Break then K_Break
                                    else K_Continue)
                 & "' outside a loop");
+      elsif (for some H of Heads => H = Label) then
+         Error (N, "a '" & Spelling (if Get (N).Kind = N_Break then K_Break
+                                     else K_Continue)
+                & "' shall appear within the body of the loop it targets");
       else
          Error (N, "unknown label '" & Idents.Image (Label) & "'");
       end if;
@@ -2438,6 +2555,31 @@ package body Check is
                      case Symbols.Get (V.Sym).Kind is
                         when Sym_Local | Sym_Param =>
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
+                           if Literal_Bindings.Contains (Natural (V.Sym)) then
+                              if Expected /= No_Type and then Is_Int (Expected)
+                              then
+                                 Resolve_Literal (Natural (V.Sym), Expected,
+                                                  By_Default => False);
+                              else
+                                 Resolve_Literal (Natural (V.Sym), Saddr,
+                                                  By_Default => True);
+                              end if;
+                           elsif Defaulted.Contains (Node_Id (V.Sym))
+                             and then Expected /= No_Type
+                             and then Is_Int (Expected)
+                             and then Expected
+                                      /= Type_Id (Symbols.Get (V.Sym).Ty)
+                           then
+                              Unimplemented
+                                (N, "a use site that determines the type of"
+                                 & " a binding already used without an"
+                                 & " expected type (§5.12)");
+                              T := Error_Type;
+                           end if;
+                           if T /= Error_Type then
+                              --  정해졌다면 그 타입
+                              T := Type_Id (Symbols.Get (V.Sym).Ty);
+                           end if;
                            if Is_Pending (V.Sym) then
                               Unimplemented
                                 (N, "a use of a binding before an"
@@ -2523,6 +2665,12 @@ package body Check is
                  and then Get (Item (R.List, I)).Sym /= 0
                then
                   Settle_Pending (Symbol_Id (Get (Item (R.List, I)).Sym));
+                  if Literal_Bindings.Contains (Get (Item (R.List, I)).Sym)
+                  then
+                     --  기대 타입을 주는 이용 지점이 없었다: 기본 타입
+                     Resolve_Literal (Get (Item (R.List, I)).Sym, Saddr,
+                                      By_Default => True);
+                  end if;
                end if;
             end loop;
             Names.Pop_Scope;
@@ -2559,7 +2707,10 @@ package body Check is
 
          when N_While | N_Loop =>
             if R.Kind = N_While then
+               --  조건식은 이 루프의 본문이 아니다 (§7.7)
+               Heads.Append (R.Name);
                Check_Condition (R.A);
+               Heads.Delete_Last;
             end if;
             Loops.Append (Loop_Entry'(N, R.Name));
             T := Check_Expr ((if R.Kind = N_While then R.B else R.A),
@@ -2656,6 +2807,8 @@ package body Check is
       Fn_Ret := FT.Ret;
       Airside_Depth := (if R.Flags (F_Airside) then 1 else 0);
       Pending.Clear;
+      Literal_Bindings.Clear;
+      Defaulted.Clear;
       Collect_Untyped (R.B);
       Names.Push_Scope;
       for I in 1 .. R.List.Count loop

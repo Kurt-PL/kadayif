@@ -40,3 +40,7 @@ fn loopy() -> si4 {
     while i < 3 { let z = take(p); i += 1; }   // 두 번째 반복에서 다시 씀
     return 0;
 }
+
+// §4.8: 접미사 타입에 들지 않는 리터럴, 판별자 타입에 들지 않는 값
+enum too_big { p = 256~ui1 }
+enum wrapped { q = -1~ui4 } with discrim(ui1);

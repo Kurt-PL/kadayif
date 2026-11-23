@@ -501,8 +501,8 @@ package body Declarations is
       N.Text := Ada.Strings.Unbounded.To_Unbounded_String
         ((if Sign = "-" then "-" else "") & Current_Text);
       Advance;
-      if Peek = P_Tilde then
-         Unimplemented ("type suffixes on discriminant values (§4.8)");
+      if Skip (P_Tilde) then
+         N.A := Parse_Path (In_Type => True);
       end if;
       return Add (N);
    end Parse_Discrim_Value;
