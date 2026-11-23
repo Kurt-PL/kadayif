@@ -15,6 +15,7 @@ package MachO is
    Text_Section  : constant String :=
      ".section __TEXT,__text,regular,pure_instructions";
    Const_Section : constant String := ".section __TEXT,__const";
+   Data_Section  : constant String := ".section __DATA,__data";
 
    --  arm64 MH_OBJECT 파일. 쓸 수 없으면 False.
    function Write_Object (Obj : Sections.Object; Path : String)

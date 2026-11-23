@@ -1,0 +1,204 @@
+with Ada.Numerics.Big_Numbers.Big_Integers;
+with Check;
+with KSA;
+with Tokens;
+
+package body Evaluator is
+
+   use Ada.Numerics.Big_Numbers.Big_Integers;
+   use Ada.Strings.Unbounded;
+   use AST;
+   use Tokens;
+   use Types;
+
+   Unsupported : exception;
+   Reason      : Unbounded_String;
+
+   function Get (N : Node_Id) return Node is (Nodes (Positive (N)));
+   function Type_Of (N : Node_Id) return Type_Id is (Type_Id (Get (N).Ty));
+
+   procedure Give_Up (What : String) with No_Return;
+   procedure Give_Up (What : String) is
+   begin
+      Reason := To_Unbounded_String (What);
+      raise Unsupported;
+   end Give_Up;
+
+   function Bits_Of (T : Type_Id) return Natural is (8 * Get (T).Cells);
+
+   function Fits (V : Big_Integer; T : Type_Id) return Boolean is
+     (if Get (T).Signed
+      then V >= -(To_Big_Integer (2) ** (Bits_Of (T) - 1))
+           and then V < To_Big_Integer (2) ** (Bits_Of (T) - 1)
+      else V >= 0 and then V < To_Big_Integer (2) ** Bits_Of (T));
+
+   function Int_Expr (E : Node_Id) return Big_Integer is
+      R : constant Node := Get (E);
+      T : constant Type_Id := Type_Of (E);
+      V : Big_Integer;
+   begin
+      case R.Kind is
+         when N_Int_Lit | N_Char_Lit =>
+            V := Check.Int_Value (E);
+         when N_Unary =>
+            V := Int_Expr (R.A);
+            case R.Op is
+               when P_Minus => V := -V;
+               when P_Plus  => null;
+               when others  => Give_Up ("this unary operation");
+            end case;
+         when N_Binary =>
+            declare
+               A : constant Big_Integer := Int_Expr (R.A);
+               B : constant Big_Integer := Int_Expr (R.B);
+            begin
+               case R.Op is
+                  when P_Plus  => V := A + B;
+                  when P_Minus => V := A - B;
+                  when P_Star  => V := A * B;
+                  when P_Slash | P_Percent =>
+                     if B = 0 then
+                        Give_Up ("division by zero");
+                     end if;
+                     V := (if R.Op = P_Slash then A / B else A rem B);
+                  when others =>
+                     Give_Up ("this binary operation");
+               end case;
+            end;
+         when N_Cast =>
+            if Kind (Type_Of (R.A)) /= Ty_Int or else Kind (T) /= Ty_Int then
+               Give_Up ("this cast");
+            end if;
+            --  정수 사이 캐스트는 감싼다 (§6.9.2)
+            V := Int_Expr (R.A) mod To_Big_Integer (2) ** Bits_Of (T);
+            if Get (T).Signed
+              and then V >= To_Big_Integer (2) ** (Bits_Of (T) - 1)
+            then
+               V := V - To_Big_Integer (2) ** Bits_Of (T);
+            end if;
+         when others =>
+            Give_Up ("this expression");
+      end case;
+      if Kind (T) = Ty_Int and then not Fits (V, T) then
+         Give_Up ("a value that does not fit in its type");
+      end if;
+      return V;
+   end Int_Expr;
+
+   procedure Put_Int (Cells : in out Byte_Vectors.Vector; Offset : Natural;
+                      Size : Natural; V : Big_Integer) is
+      W : Big_Integer := V mod To_Big_Integer (2) ** (8 * Size);
+   begin
+      for I in 0 .. Size - 1 loop
+         Cells.Replace_Element
+           (Offset + I,
+            Interfaces.Unsigned_8
+              (To_Integer (W mod To_Big_Integer (256))));
+         W := W / To_Big_Integer (256);
+      end loop;
+   end Put_Int;
+
+   function Variant_Value (T : Type_Id; V : Positive) return Big_Integer is
+     (if Kind (T) = Ty_Verdict then To_Big_Integer (if V = 1 then 1 else 0)
+      else From_String (Long_Long_Integer'Image (Types.Variant (T, V).Value)));
+
+   procedure Eval (E : Node_Id; T : Type_Id; Offset : Natural;
+                   Cells : in out Byte_Vectors.Vector);
+
+   procedure Eval_Construct (E : Node_Id; T : Type_Id; Offset : Natural;
+                             Cells : in out Byte_Vectors.Vector) is
+      R : constant Node := Get (E);
+      V : constant Natural := R.Sym;
+   begin
+      if V /= 0 and then Is_Variant (T) then
+         if KSA.Disc_Type (T) /= Void then
+            Put_Int (Cells, Offset, KSA.Size (KSA.Disc_Type (T)),
+                     Variant_Value (T, V));
+         end if;
+      end if;
+      for I in 1 .. R.List.Count loop
+         declare
+            It    : constant Node_Id := Item (R.List, I);
+            Index : constant Positive :=
+              (if Kind (It) = N_Field_Init then Get (It).Sym else I);
+            X     : constant Node_Id :=
+              (if Kind (It) = N_Field_Init then Get (It).A else It);
+            FT    : constant Type_Id :=
+              (if Kind (T) = Ty_Verdict
+               then (if V = 1 then Get (T).Pass else Get (T).Fail)
+               elsif V /= 0 then Types.Variant (T, V).Fields (Index).Ty
+               else Types.Field (T, Index).Ty);
+         begin
+            Eval (X, FT,
+                  Offset + (if V = 0 then KSA.Field_Offset (T, Index)
+                            else KSA.Variant_Field_Offset (T, V, Index)),
+                  Cells);
+         end;
+      end loop;
+      if V = 0 and then Kind (T) = Ty_Composite then
+         --  적지 않은 필드는 기본값
+         for I in 1 .. Natural (Info (T).Fields.Length) loop
+            if not (for some J in 1 .. R.List.Count =>
+                      (if Kind (Item (R.List, J)) = N_Field_Init
+                       then Get (Item (R.List, J)).Sym = I else J = I))
+              and then Types.Field (T, I).Default /= 0
+            then
+               Eval (Node_Id (Types.Field (T, I).Default),
+                     Types.Field (T, I).Ty,
+                     Offset + KSA.Field_Offset (T, I), Cells);
+            end if;
+         end loop;
+      end if;
+   end Eval_Construct;
+
+   procedure Eval (E : Node_Id; T : Type_Id; Offset : Natural;
+                   Cells : in out Byte_Vectors.Vector) is
+      R : constant Node := Get (E);
+   begin
+      case R.Kind is
+         when N_Unwritten =>
+            null;
+         when N_Construct =>
+            Eval_Construct (E, T, Offset, Cells);
+         when N_Anon =>
+            for I in 1 .. R.List.Count loop
+               Eval (Item (R.List, I), Get (T).Params (I),
+                     Offset + KSA.Field_Offset (T, I), Cells);
+            end loop;
+         when others =>
+            case Kind (T) is
+               when Ty_Int =>
+                  Put_Int (Cells, Offset, KSA.Size (T), Int_Expr (E));
+               when Ty_Void =>
+                  null;
+               when Ty_Composite | Ty_Verdict =>
+                  if KSA.Size (T) = KSA.Size (KSA.Disc_Type (T)) then
+                     --  판별자뿐인 variant의 리터럴은 없다
+                     Give_Up ("this expression");
+                  end if;
+                  Give_Up ("this expression");
+               when others =>
+                  Give_Up ("values of type '" & Image (T) & "'");
+            end case;
+      end case;
+   end Eval;
+
+   procedure Evaluate
+     (N     : AST.Node_Id;
+      T     : Types.Type_Id;
+      Cells : out Byte_Vectors.Vector;
+      Ok    : out Boolean;
+      Why   : out Ada.Strings.Unbounded.Unbounded_String) is
+   begin
+      Cells.Clear;
+      Cells.Append (0, Ada.Containers.Count_Type (KSA.Size (T)));
+      Ok := True;
+      Why := Null_Unbounded_String;
+      Eval (N, T, 0, Cells);
+   exception
+      when Unsupported =>
+         Ok := False;
+         Why := Reason;
+   end Evaluate;
+
+end Evaluator;

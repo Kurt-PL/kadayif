@@ -237,7 +237,9 @@ package body MachO.Executable is
       declare
          N_Imp    : constant Natural := Natural (Imports.Length);
          Has_Data : constant Boolean := N_Imp > 0;
-         N_Segs   : constant Natural := (if Has_Data then 4 else 3);
+         Has_RW   : constant Boolean := Size (Obj, Sections.Data) > 0;
+         N_Segs   : constant Natural :=
+           3 + (if Has_Data then 1 else 0) + (if Has_RW then 1 else 0);
 
          Dylinker_Cmd : constant Natural :=
            Align (12 + Dylinker'Length + 1, 8);
@@ -249,7 +251,8 @@ package body MachO.Executable is
          N_Cmds : constant Natural :=
            N_Segs + 7 + Natural (Dylibs.Length) + Natural (Rpaths.Length);
          Cmds : constant Natural :=
-           72 + (72 + 3 * 80) + (if Has_Data then 72 + 80 else 0) + 72
+           72 + (72 + 3 * 80) + (if Has_Data then 72 + 80 else 0)
+           + (if Has_RW then 72 + 80 else 0) + 72
            + 16 + 24 + 80 + Dylinker_Cmd + 24 + 24 + Dylib_Cmds + Rpath_Cmds
            + 16;
 
@@ -268,7 +271,13 @@ package body MachO.Executable is
          Got_Len   : constant Natural := 8 * N_Imp;
          Data_Seg  : constant Natural :=
            (if Has_Data then Align (Got_Len, VM_Page) else 0);
-         LE_Off    : constant Natural := Data_Off + Data_Seg;
+
+         --  __DATA: __data (permanent object, §2.2.6)
+         RW_Off    : constant Natural := Data_Off + Data_Seg;
+         RW_Len    : constant Natural := Size (Obj, Sections.Data);
+         RW_Seg    : constant Natural :=
+           (if Has_RW then Align (RW_Len, VM_Page) else 0);
+         LE_Off    : constant Natural := RW_Off + RW_Seg;
 
          --  chained fixups (LE_Off에서 시작하는 덩어리 안의 오프셋)
          Image_Size   : constant Natural := 4 + 4 * N_Segs;
@@ -341,8 +350,10 @@ package body MachO.Executable is
 
                function Addr_Of (I : Positive) return Natural is
                  (Obj.Symbols (I).Offset
-                  + (if Obj.Symbols (I).Section = Text then Text_Off
-                     else Const_Off));
+                  + (case Obj.Symbols (I).Section is
+                       when Text  => Text_Off,
+                       when Const => Const_Off,
+                       when Sections.Data => RW_Off));
 
                function Undefined_Index (K : Positive) return Natural is
                  (Natural (Locals.Length) + 1 + Natural (Externals.Length)
@@ -363,7 +374,11 @@ package body MachO.Executable is
                procedure Defined_Nlist (I : Positive; Ext : Boolean) is
                begin
                   Nlist (Name_Of (I), 16#0E# + (if Ext then 1 else 0),
-                         (if Obj.Symbols (I).Section = Text then 1 else 3),
+                         (case Obj.Symbols (I).Section is
+                            when Text  => 1,
+                            when Const => 3,
+                            when Sections.Data =>
+                              (if Has_Data then 5 else 4)),
                          0, Base + Unsigned_64 (Addr_Of (I)));
                end Defined_Nlist;
 
@@ -444,6 +459,11 @@ package body MachO.Executable is
                            16#10#);
                   Section ("__got", "__DATA_CONST", Data_Off, Got_Len, 3,
                            16#6#, N_Imp);
+               end if;
+               if Has_RW then
+                  Segment ("__DATA", Base + Unsigned_64 (RW_Off),
+                           Unsigned_64 (RW_Seg), RW_Off, RW_Seg, 3, 1);
+                  Section ("__data", "__DATA", RW_Off, RW_Len, 3, 0);
                end if;
                Segment ("__LINKEDIT", Base + Unsigned_64 (LE_Off),
                         Unsigned_64 (Align (LE_Size, VM_Page)), LE_Off,
@@ -574,6 +594,12 @@ package body MachO.Executable is
                                                    else 0), 51)
                        or Unsigned_64 (K - 1));
                end loop;
+               if Has_RW then
+                  Pad_To (RW_Off);
+                  for B of Obj.Contents (Sections.Data) loop
+                     Buf.Append (B);
+                  end loop;
+               end if;
                Pad_To (LE_Off);
 
                ---------------------------------------------------------

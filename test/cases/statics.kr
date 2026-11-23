@@ -1,0 +1,41 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+struct point { x: si4, y: si4 = 9~si4 } with copyable;
+
+static limit = 4096~uaddr;
+static origin: point = point.{ .x = 3~si4 };
+static mut counter: uaddr = 0;
+static mut where: point = point.{ .x = -1~si4, .y = 7~si4 };
+static big: si8 = 1~si8 * 1000000000000~si8;
+
+fn bump() -> uaddr {
+    airside {
+        counter += 1;
+        return counter;
+    }
+}
+
+fn origin_x() -> &si4 { return &origin.x; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(limit as saddr);                       // 4096
+    show((origin.x + origin.y) as saddr);       // 12
+    bump();
+    bump();
+    show(bump() as saddr);                      // 3
+    airside {
+        where.x += 10~si4;
+        show((where.x * where.y) as saddr);     // 63
+        let p = where;
+        show(p.y as saddr);                     // 7
+    }
+    show(big as saddr);                         // 1000000000000
+    show(*origin_x() as saddr);                 // 3
+    return 0;
+}

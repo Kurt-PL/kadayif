@@ -59,6 +59,10 @@ package AST is
       N_Infer_Type,  --  ?
       N_Anon_Type,   --  List: 필드 타입
 
+      --  static_decl (§4.5): Name(? 이면 없음), F_Mut, F_Pub, F_Extern,
+      --  A: 타입, B: 초기식
+      N_Static,
+
       --  문
       N_Let,         --  Name(식별자 패턴) 또는 P(그 밖의 패턴), A: 타입,
                      --  B: 초기식, C: else 블록, D: else의 ident_pat

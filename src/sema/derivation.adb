@@ -204,6 +204,7 @@ package body Derivation is
      (O_Local,           --  프레임의 mortal object: 바인딩, 매개변수, 임시
       O_Pos,             --  본문의 자리에 있는 참조의 referent (호출자의 것)
       O_Literal,         --  문자열 리터럴의 resident object
+      O_Permanent,       --  static 선언이 들인 permanent object
       O_Untethered_Any,  --  static에서 만든 참조가 가리킬 수 있는 untethered
       O_Immortal_Any);   --  그런 참조가 가리킬 수 있는 immortal object
 
@@ -248,7 +249,7 @@ package body Derivation is
    function Is_Mortal (O : Positive) return Boolean is
      (Objs (Root (O)).Kind = O_Local);
    function Is_Immortal (O : Positive) return Boolean is
-     (Objs (Root (O)).Kind in O_Literal | O_Immortal_Any);
+     (Objs (Root (O)).Kind in O_Literal | O_Permanent | O_Immortal_Any);
    function Is_Tethered (O : Positive) return Boolean is
      (Objs (Root (O)).Kind = O_Pos and then Objs (Root (O)).Tethered);
    function Is_Untethered (O : Positive) return Boolean is
@@ -463,7 +464,12 @@ package body Derivation is
       if not Sym_Objects.Contains (Sym) then
          Next_Order := Next_Order + 1;
          Sym_Objects.Insert
-           (Sym, New_Obj ((Kind => O_Local, Sym => Sym,
+           (Sym, New_Obj ((Kind => (if Symbols."="
+                                         (Symbols.Get (Symbols.Symbol_Id
+                                                         (Sym)).Kind,
+                                          Symbols.Sym_Static)
+                                    then O_Permanent else O_Local),
+                           Sym => Sym,
                            Scope => Current_Scope, Order => Next_Order,
                            Param => Param,
                            Ty => Type_Id (Symbols.Get
@@ -488,7 +494,8 @@ package body Derivation is
    function Is_Binding (N : Node_Id) return Boolean is
      (Get (N).Sym /= 0
       and then Symbols.Get (Symbols.Symbol_Id (Get (N).Sym)).Kind
-               in Symbols.Sym_Local | Symbols.Sym_Param);
+               in Symbols.Sym_Local | Symbols.Sym_Param
+                | Symbols.Sym_Static);
 
    function Lower_Place (N : Node_Id) return Place is
       R : constant Node := Get (N);
@@ -1505,7 +1512,7 @@ package body Derivation is
    begin
       if R.Kind = O_Local and then R.Temp then
          return "a temporary object";
-      elsif R.Kind = O_Local then
+      elsif R.Kind in O_Local | O_Permanent then
          return "'" & Idents.Image (Symbols.Get (Symbols.Symbol_Id (R.Sym))
                                       .Name) & "'";
       end if;
@@ -2251,6 +2258,10 @@ package body Derivation is
                   I.Des := Natural_Sets.To_Set (O);
                   I.Stems := Natural_Sets.To_Set
                     (if Is_Mortal (O) then Stem_Local else Stem_Static);
+                  if I.Excl and then Is_Immortal (O) then
+                     Say (C.Node, "no exclusive reference shall be made from"
+                          & " a permanent object (§8.1.1)");
+                  end if;
                end if;
                if Writing then
                   Store_Kind (W, Through, Natural_Sets.To_Set (O), C.Node);

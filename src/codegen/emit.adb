@@ -8,6 +8,7 @@ with Diagnostics;
 with ELF;
 with Idents;
 with Interfaces;
+with Evaluator;
 with KSA;
 with Listing;
 with MachO;
@@ -197,6 +198,14 @@ package body Emit is
       function Slot_Of (N : Node_Id) return Natural is
         (Symbols.Get (Symbol_Id (Get (N).Sym)).Slot);
 
+      --  static 바인딩을 가리키는 이름 (§4.5)
+      function Is_Static (N : Node_Id) return Boolean is
+        (Get (N).Kind = N_Name and then Get (N).Sym /= 0
+         and then Symbols.Get (Symbol_Id (Get (N).Sym)).Kind = Sym_Static);
+
+      function Static_Label (Sym : Natural) return String is
+        (Data_Label ("kstatic" & Img (Sym)));
+
       procedure Bind_Slot (Sym : Natural; T : Type_Id) is
          S : Symbol := Symbols.Get (Symbol_Id (Sym));
       begin
@@ -369,7 +378,11 @@ package body Emit is
          Check_Temp (N, R);
          case Rec.Kind is
             when N_Name =>
-               M.Frame_Address (R, Slot_Of (N));
+               if Is_Static (N) then
+                  M.Data_Address (R, Static_Label (Rec.Sym));
+               else
+                  M.Frame_Address (R, Slot_Of (N));
+               end if;
             when N_Unary =>
                if Rec.Op = P_Star then
                   Value (Rec.A, R);
@@ -1204,7 +1217,14 @@ package body Emit is
                String_Literal (N, R);
 
             when N_Name =>
-               if Is_Aggregate (T) then
+               if Is_Static (N) then
+                  if Class_Of (T) /= Nothing then
+                     M.Data_Address (R, Static_Label (Rec.Sym));
+                     if Class_Of (T) = Scalar_Class then
+                        M.Load_Field (R, R, 0, Shape (N, T));
+                     end if;
+                  end if;
+               elsif Is_Aggregate (T) then
                   M.Frame_Address (R, Slot_Of (N));
                elsif Class_Of (T) = Scalar_Class then
                   M.Load_Frame (R, Slot_Of (N), Shape (N, T));
@@ -1441,7 +1461,9 @@ package body Emit is
       begin
          if Kind (Rec.B) = N_Unwritten then
             --  객체는 정하되 쓰지 않는다 (§6.2.7)
-            if Place.Kind /= N_Name and then Class_Of (T) /= Nothing then
+            if (Place.Kind /= N_Name or else Is_Static (Rec.A))
+              and then Class_Of (T) /= Nothing
+            then
                Address (Rec.A, 0);
             end if;
          elsif Is_Aggregate (T) then
@@ -1451,7 +1473,7 @@ package body Emit is
             M.Copy_Memory (0, 1, KSA.Size (T));
          elsif Class_Of (T) = Nothing then
             Effect (Rec.B);
-         elsif Place.Kind = N_Name then
+         elsif Place.Kind = N_Name and then not Is_Static (Rec.A) then
             declare
                S : constant Scalar := Shape (Rec.A, T);
             begin
@@ -1741,8 +1763,40 @@ package body Emit is
          M.End_Function;
       end Function_Body;
 
+      --  permanent object: 다중 대입이면 __data, 아니면 __const (§4.5)
+      procedure Static_Data (N : Node_Id) is
+         Rec   : constant Node := Get (N);
+         T     : constant Type_Id := Type_Of (N);
+         Where : constant Sections.Section_Kind :=
+           (if Rec.Flags (F_Mut) then Sections.Data else Sections.Const);
+         Cells : Evaluator.Byte_Vectors.Vector;
+         Good  : Boolean;
+         Why   : Unbounded_String;
+      begin
+         Evaluator.Evaluate (Rec.B, T, Cells, Good, Why);
+         if not Good then
+            Unimplemented (N, "translation-time evaluation of "
+                           & To_String (Why) & " (§6.11)");
+         end if;
+         while Sections.Size (Obj, Where) mod Natural'Max (1, KSA.Align (T))
+           /= 0
+         loop
+            Sections.Append (Obj, Where, 0);
+         end loop;
+         Sections.Define (Obj, Static_Label (Rec.Sym), Where,
+                          Sections.Size (Obj, Where), False);
+         for B of Cells loop
+            Sections.Append (Obj, Where, B);
+         end loop;
+      end Static_Data;
+
       U : constant Node := Get (Unit);
    begin
+      for I in 1 .. U.List.Count loop
+         if Kind (Item (U.List, I)) = N_Static then
+            Static_Data (Item (U.List, I));
+         end if;
+      end loop;
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Fn then
             Function_Body (Item (U.List, I));
@@ -1760,46 +1814,52 @@ package body Emit is
       use type Targets.Format_Kind;
       use type Sections.Section_Kind;
       Mach_O : constant Boolean := M.Format = Targets.Format_MachO;
-      Bytes  : Sections.Byte_Vectors.Vector renames
-        Obj.Contents (Sections.Const);
+
+      --  섹션 하나의 데이터: 심볼마다 다음 심볼까지가 그 바이트
+      procedure Dump (Kind : Sections.Section_Kind; Header : String) is
+         Bytes : Sections.Byte_Vectors.Vector renames Obj.Contents (Kind);
+      begin
+         if Bytes.Is_Empty then
+            return;
+         end if;
+         Listing.Put_Line (Header);
+         Listing.Instr (".p2align 4");
+         for I in Obj.Symbols.First_Index .. Obj.Symbols.Last_Index loop
+            declare
+               S    : constant Sections.Symbol := Obj.Symbols (I);
+               Stop : Natural := Natural (Bytes.Length);
+               Line : Unbounded_String;
+            begin
+               if S.Defined and then S.Section = Kind then
+                  for J in I + 1 .. Obj.Symbols.Last_Index loop
+                     if Obj.Symbols (J).Defined
+                       and then Obj.Symbols (J).Section = Kind
+                     then
+                        Stop := Obj.Symbols (J).Offset;
+                        exit;
+                     end if;
+                  end loop;
+                  Listing.Put_Line (To_String (S.Name) & ":");
+                  for K in S.Offset .. Stop - 1 loop
+                     Append (Line, (if Length (Line) = 0 then "" else ", ")
+                             & Img (Natural (Bytes.Element (K))));
+                  end loop;
+                  if Length (Line) > 0 then
+                     Listing.Instr (".byte " & To_String (Line));
+                  end if;
+               end if;
+            end;
+         end loop;
+      end Dump;
    begin
       Listing.Clear;
       Listing.Put_Line (if Mach_O then MachO.Text_Section
                         else ELF.Text_Section);
       M.Write_Text;
-      if Bytes.Is_Empty then
-         return Listing.Contents;
-      end if;
-
-      Listing.Put_Line (if Mach_O then MachO.Const_Section
-                        else ELF.Const_Section);
-      for I in Obj.Symbols.First_Index .. Obj.Symbols.Last_Index loop
-         declare
-            S    : constant Sections.Symbol := Obj.Symbols (I);
-            Stop : Natural := Natural (Bytes.Length);
-            Line : Unbounded_String;
-         begin
-            if S.Defined and then S.Section = Sections.Const then
-               --  다음 데이터 심볼까지가 이 심볼의 바이트
-               for J in I + 1 .. Obj.Symbols.Last_Index loop
-                  if Obj.Symbols (J).Defined
-                    and then Obj.Symbols (J).Section = Sections.Const
-                  then
-                     Stop := Obj.Symbols (J).Offset;
-                     exit;
-                  end if;
-               end loop;
-               Listing.Put_Line (To_String (S.Name) & ":");
-               for K in S.Offset .. Stop - 1 loop
-                  Append (Line, (if Length (Line) = 0 then "" else ", ")
-                          & Img (Natural (Bytes.Element (K))));
-               end loop;
-               if Length (Line) > 0 then
-                  Listing.Instr (".byte " & To_String (Line));
-               end if;
-            end if;
-         end;
-      end loop;
+      Dump (Sections.Const, (if Mach_O then MachO.Const_Section
+                             else ELF.Const_Section));
+      Dump (Sections.Data, (if Mach_O then MachO.Data_Section
+                            else ELF.Data_Section));
       return Listing.Contents;
    end Text;
 

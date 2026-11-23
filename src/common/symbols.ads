@@ -16,6 +16,7 @@ package Symbols is
      (Sym_Fn,         --  서브루틴
       Sym_Param,      --  매개변수 바인딩
       Sym_Local,      --  let 바인딩
+      Sym_Static,     --  static 바인딩 (permanent object, §4.5)
       Sym_Namespace,  --  #extern 네임스페이스
       Sym_Type);      --  struct, enum, contract 선언
 

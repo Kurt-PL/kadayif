@@ -1,0 +1,5 @@
+error - unimplemented: translation-time evaluation of this expression (§6.11) at test/cases/statics_err.kr on 22:21
+error - 'fixed' is a single-assignment static binding at test/cases/statics_err.kr on 10:20
+error - an access to a multi-assignment static binding requires airside at test/cases/statics_err.kr on 13:31
+error - no exclusive reference shall be made from a permanent object (§8.1.1) at test/cases/statics_err.kr on 16:31
+error - a value of type 'box' cannot be transferred out of a permanent object at test/cases/statics_err.kr on 19:27

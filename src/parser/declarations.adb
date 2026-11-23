@@ -580,13 +580,34 @@ package body Declarations is
       declare
          Pub : constant Boolean := Skip (K_Pub);
       begin
+         if Peek = K_Static
+           or else (Peek = K_Extern and then Peek (1) = K_Static)
+         then
+            --  static_decl (§4.5)
+            declare
+               N : Node := Fresh (N_Static);
+            begin
+               N.Flags (F_Pub) := Pub;
+               N.Flags (F_Extern) := Skip (K_Extern);
+               Expect (K_Static);
+               N.Flags (F_Mut) := Skip (K_Mut);
+               if not Skip (P_Question) then
+                  N.Name := Take_Ident;
+               end if;
+               if Skip (P_Colon) then
+                  N.A := Parse_Type;
+               end if;
+               Expect (P_Eq);
+               N.B := Expressions.Parse_Expression;
+               Expect (P_Semi);
+               return Add (N);
+            end;
+         end if;
          case Peek is
             when K_Fn | K_Extern | K_Variadic | K_Airside =>
                return Parse_Subroutine (Is_Proto => False, Pub => Pub);
             when K_Const =>
                Unimplemented ("const declarations (§4.4)");
-            when K_Static =>
-               Unimplemented ("static declarations (§4.5)");
             when K_Struct =>
                return Parse_Struct (Pub);
             when K_Enum | K_Contract =>

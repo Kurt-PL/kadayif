@@ -8,7 +8,7 @@ with Interfaces;
 
 package Sections is
 
-   type Section_Kind is (Text, Const);
+   type Section_Kind is (Text, Const, Data);
 
    subtype Byte is Interfaces.Unsigned_8;
    package Byte_Vectors is new Ada.Containers.Vectors

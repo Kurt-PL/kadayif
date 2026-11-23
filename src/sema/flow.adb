@@ -68,6 +68,28 @@ package body Flow is
       return Binding (N);
    end Root;
 
+   --  참조를 거치지 않는 필드 열이 static 바인딩에서 시작하는가
+   function Static_Base (N : Node_Id) return Boolean is
+      R : constant Node := Get (N);
+   begin
+      if R.Kind = N_Field and then Kind (Type_Of (R.A)) /= Ty_Ref then
+         return Static_Base (R.A);
+      end if;
+      return R.Kind = N_Name and then R.Sym /= 0
+        and then Symbols.Get (Symbols.Symbol_Id (R.Sym)).Kind
+                 = Symbols.Sym_Static;
+   end Static_Base;
+
+   --  permanent object에서 복사할 수 없는 값을 꺼낼 수 없다 (§4.5, §8.7)
+   procedure Static_Load (N : Node_Id) is
+   begin
+      if not Silent and then not Is_Copyable (Type_Of (N)) then
+         Diagnostics.Error
+           (Get (N).Pos, "a value of type '" & Image (Type_Of (N))
+            & "' cannot be transferred out of a permanent object");
+      end if;
+   end Static_Load;
+
    function Name (Sym : Natural) return String is
      ("'" & Idents.Image (Symbols.Get (Symbols.Symbol_Id (Sym)).Name) & "'");
 
@@ -280,10 +302,14 @@ package body Flow is
                --  서브루틴 이름처럼 바인딩이 아닌 이름은 적재하지 않는다
                if Binding (N) /= 0 then
                   Load (N, S);
+               elsif Static_Base (N) then
+                  Static_Load (N);
                end if;
 
             when N_Field =>
-               if Root (N) /= 0 then
+               if Static_Base (N) then
+                  Static_Load (N);
+               elsif Root (N) /= 0 then
                   Load (N, S);
                elsif Kind (Type_Of (R.A)) = Ty_Ref then
                   --  참조 투명성: 참조를 옮기지 않는다

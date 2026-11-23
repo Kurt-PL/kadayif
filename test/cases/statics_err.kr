@@ -1,0 +1,22 @@
+struct box { v: si4 }
+
+static fixed = 1~si4;
+static mut count = 0~si4;
+static owned: box = box.{ .v = 1~si4 };
+
+fn seven() -> si4 { return 7~si4; }
+
+// 단일 대입 static은 어디서도 저장할 수 없다 (§4.5)
+fn store_fixed() { fixed = 2~si4; }
+
+// 다중 대입 static에 닿으려면 airside (§4.5)
+fn landside() -> si4 { return count; }
+
+// permanent object에서 exclusive 참조를 만들 수 없다 (§8.1.1)
+fn excl() { airside { let e = $mut count; *e = 1~si4; } }
+
+// 복사할 수 없는 값을 permanent object에서 꺼낼 수 없다 (§8.7)
+fn take() -> box { return owned; }
+
+// 초기식은 번역 시점에 평가한다: 호출은 아직 다루지 않는다
+static later = seven();

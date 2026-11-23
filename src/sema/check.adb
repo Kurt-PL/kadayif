@@ -6,6 +6,7 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Derivation;
 with Diagnostics;
+with Evaluator;
 with Flow;
 with Idents;
 with KSA;
@@ -225,6 +226,31 @@ package body Check is
             return False;
       end case;
    end Has_Exclusive;
+
+   --  참조를 담는 타입인가
+   function Has_Refs (T : Type_Id) return Boolean is
+   begin
+      case Kind (T) is
+         when Ty_Ref | Ty_Slice =>
+            return True;
+         when Ty_Array =>
+            return Has_Refs (Get (T).Target);
+         when Ty_Verdict =>
+            return Has_Refs (Get (T).Pass) or else Has_Refs (Get (T).Fail);
+         when Ty_Anon =>
+            return (for some P of Get (T).Params => Has_Refs (P));
+         when Ty_Composite =>
+            declare
+               C : constant Composite_Info := Info (T);
+            begin
+               return (for some F of C.Fields => Has_Refs (F.Ty))
+                 or else (for some V of C.Variants =>
+                            (for some F of V.Fields => Has_Refs (F.Ty)));
+            end;
+         when others =>
+            return False;
+      end case;
+   end Has_Refs;
 
    --  shared 참조의 referent 타입 검사. 복합 타입의 내용이 다 들어온
    --  뒤에야 볼 수 있으므로 그 전에는 미뤄 둔다.
@@ -838,6 +864,8 @@ package body Check is
       end;
    end Finish_Composite;
 
+   procedure Declare_Static (N : Node_Id);
+
    procedure Collect (Unit : Node_Id) is
       U : constant Node := Get (Unit);
    begin
@@ -876,6 +904,8 @@ package body Check is
             R : constant Node := Get (N);
          begin
             case R.Kind is
+               when N_Static =>
+                  Declare_Static (N);
                when N_Fn =>
                   declare
                      S : constant Symbol_Id := New_Fn_Symbol (N, False);
@@ -1248,7 +1278,7 @@ package body Check is
          when N_Name =>
             return R.Sym /= 0
               and then Symbols.Get (Symbol_Id (R.Sym)).Kind
-                       in Sym_Local | Sym_Param
+                       in Sym_Local | Sym_Param | Sym_Static
               and then Symbols.Get (Symbol_Id (R.Sym)).Mutable;
          when N_Unary =>
             return R.Op = P_Star and then Kind (Type_Of (R.A)) = Ty_Ref
@@ -1295,7 +1325,13 @@ package body Check is
                declare
                   S : constant Symbol := Symbols.Get (Symbol_Id (R.Sym));
                begin
-                  if S.Kind not in Sym_Local | Sym_Param then
+                  if S.Kind = Sym_Static and then not S.Mutable then
+                     --  §4.5: 어느 지점에서도 저장할 수 없다
+                     Error (N, "'" & Idents.Image (S.Name)
+                            & "' is a single-assignment static binding");
+                  elsif S.Kind = Sym_Static then
+                     null;
+                  elsif S.Kind not in Sym_Local | Sym_Param then
                      Error (N, "'" & Idents.Image (S.Name)
                             & "' is not an object");
                   elsif Filter_Syms.Contains (Node_Id (R.Sym)) then
@@ -1404,7 +1440,7 @@ package body Check is
          when N_Name =>
             return R.Sym /= 0
               and then Symbols.Get (Symbol_Id (R.Sym)).Kind
-                       in Sym_Local | Sym_Param;
+                       in Sym_Local | Sym_Param | Sym_Static;
          when N_Field =>
             return R.Sym /= 0;
          when N_Unary =>
@@ -3424,6 +3460,13 @@ package body Check is
                      T := Check_Construct (N, Expected);
                   when V_Symbol =>
                      case Symbols.Get (V.Sym).Kind is
+                        when Sym_Static =>
+                           T := Type_Id (Symbols.Get (V.Sym).Ty);
+                           if Symbols.Get (V.Sym).Mutable then
+                              Require_Airside
+                                (N, "an access to a multi-assignment static"
+                                 & " binding");
+                           end if;
                         when Sym_Local | Sym_Param =>
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
                            if Literal_Bindings.Contains (Natural (V.Sym)) then
@@ -3784,6 +3827,58 @@ package body Check is
 
    ---------------------------------------------------------------------
    --  본문 분석 (§10.2 4단계)
+
+   --  static 선언 (§4.5): 초기식은 번역 시점에 평가한다 (§6.11)
+   procedure Declare_Static (N : Node_Id) is
+      R     : constant Node := Get (N);
+      T     : Type_Id;
+      Sym   : Symbol;
+      Cells : Evaluator.Byte_Vectors.Vector;
+      Ok    : Boolean;
+      Why   : Unbounded_String;
+   begin
+      if R.Flags (F_Extern) then
+         Unimplemented (N, "extern static declarations (§4.2.2, §4.5)");
+         return;
+      elsif R.Name = Idents.No_Ident then
+         Unimplemented (N, "static declarations as '?' (§4.5)");
+         return;
+      end if;
+      Fn_Ret := Void;
+      Airside_Depth := 0;
+      if R.A /= No_Node then
+         T := Resolve_Type (R.A);
+         Check_Against (R.B, T);
+      else
+         T := Check_Expr (R.B, No_Type);
+      end if;
+      if Kind (T) = Ty_Error then
+         null;
+      elsif Kind (T) in Ty_Void | Ty_Never then
+         Error (N, "a static binding cannot hold " & Quote (T));
+      elsif Has_Exclusive (T) then
+         Error (N, "the type of a static declaration shall not be or have"
+                & " an exclusive reference type");
+      elsif Has_Refs (T) then
+         Unimplemented (N, "permanent objects that hold references (§4.5)");
+      else
+         Evaluator.Evaluate (R.B, T, Cells, Ok, Why);
+         if not Ok then
+            Unimplemented (R.B, "translation-time evaluation of "
+                           & To_String (Why) & " (§6.11)");
+         end if;
+      end if;
+      Sym.Kind := Sym_Static;
+      Sym.Name := R.Name;
+      Sym.Pos := R.Pos;
+      Sym.Ty := Natural (T);
+      Sym.Decl := Natural (N);
+      Sym.Mutable := R.Flags (F_Mut);
+      Sym.Pub := R.Flags (F_Pub);
+      Nodes (Positive (N)).Sym := Natural (Add (Sym));
+      Nodes (Positive (N)).Ty := Natural (T);
+      Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+   end Declare_Static;
 
    procedure Analyse_Fn (N : Node_Id) is
       Failures_Before : constant Natural := Diagnostics.Failures;
