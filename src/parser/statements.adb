@@ -2,6 +2,7 @@ with Declarations;
 with Expressions;
 with Idents;
 with Parser;
+with Patterns;
 with Tokens;
 
 package body Statements is
@@ -51,22 +52,29 @@ package body Statements is
                L : Node := Fresh (N_Let);
             begin
                Advance;
-               L.Flags (F_Mut) := Skip (K_Mut);
-               if Peek /= T_Ident
-                 or else Peek (1) not in P_Colon | P_Eq | P_Semi
+               if (Peek = T_Ident
+                   and then Peek (1) in P_Colon | P_Eq | P_Semi | K_Else)
+                 or else (Peek = K_Mut and then Peek (1) = T_Ident
+                          and then Peek (2) in P_Colon | P_Eq | P_Semi
+                                             | K_Else)
                then
-                  Unimplemented ("let patterns other than an identifier"
-                                 & " (§4.11)");
+                  --  식별자 패턴
+                  L.Flags (F_Mut) := Skip (K_Mut);
+                  L.Name := Take_Ident;
+               else
+                  L.P := Patterns.Parse_Pattern (Governed => True);
                end if;
-               L.Name := Take_Ident;
                if Skip (P_Colon) then
                   L.A := Declarations.Parse_Type;
                end if;
                if Skip (P_Eq) then
                   L.B := Expressions.Parse_Expression;
                end if;
-               if Peek = K_Else then
-                  Unimplemented ("let with else (§4.3.1)");
+               if Skip (K_Else) then
+                  if Skip (P_Dot) then
+                     L.D := Patterns.Parse_Ident_Pat;
+                  end if;
+                  L.C := Parse_Block;
                end if;
                Expect (P_Semi);
                Items.Append (Add (L));
@@ -105,12 +113,17 @@ package body Statements is
       N : Node := Fresh (N_If);
    begin
       Expect (K_If);
-      if Peek = K_Let then
-         Unimplemented ("if let (§7.3.1)");
-      end if;
-      N.A := Expressions.Parse_Expression;
-      if Peek = P_Arrow then
-         Unimplemented ("payload binding on if (§7.3)");
+      if Skip (K_Let) then
+         --  if_let_head (§7.3.1)
+         N.Flags (F_Let) := True;
+         N.P := Patterns.Parse_Pattern (Governed => True);
+         Expect (P_Eq);
+         N.A := Expressions.Parse_Expression;
+      else
+         N.A := Expressions.Parse_Expression;
+         if Skip (P_Arrow) then
+            N.P := Patterns.Parse_Ident_Pat;
+         end if;
       end if;
 
       declare
@@ -121,8 +134,8 @@ package body Statements is
          Ends_With_Block := not Then_Form;
          if Peek = K_Else then
             Advance;
-            if Peek = P_Dot then
-               Unimplemented ("payload binding on else (§7.3)");
+            if Skip (P_Dot) then
+               N.D := Patterns.Parse_Ident_Pat;
             end if;
             if Peek = P_LBrace then
                N.C := Parse_Block;
@@ -189,13 +202,18 @@ package body Statements is
             begin
                Advance;
                N.Name := Label;
-               if Peek = K_Let then
-                  Unimplemented ("while let (§7.5.1)");
+               if Skip (K_Let) then
+                  N.Flags (F_Let) := True;
+                  N.P := Patterns.Parse_Pattern (Governed => True);
+                  Expect (P_Eq);
+                  N.A := Expressions.Parse_Expression;
+               else
+                  N.A := Expressions.Parse_Expression;
+                  if Skip (P_Arrow) then
+                     N.P := Patterns.Parse_Ident_Pat;
+                  end if;
                end if;
-               N.A := Expressions.Parse_Expression;
-               if Peek = P_Arrow then
-                  Unimplemented ("payload binding on while (§7.5.1)");
-               elsif Peek = K_Then then
+               if Peek = K_Then then
                   Unimplemented ("while with then (§7.5.1)");
                end if;
                N.B := Parse_Block;
@@ -245,7 +263,32 @@ package body Statements is
          when K_Express =>
             Unimplemented ("express (§7.8)");
          when K_Match =>
-            Unimplemented ("match (§7.4)");
+            declare
+               N    : Node := Fresh (N_Match);
+               Alts : Id_Vectors.Vector;
+            begin
+               Advance;
+               N.Name := Label;
+               N.A := Expressions.Parse_Expression;
+               Expect (P_LBrace);
+               while Peek /= P_RBrace loop
+                  declare
+                     Alt : Node := Fresh (N_Alt);
+                  begin
+                     Alt.P := Patterns.Parse_Pattern (Governed => False);
+                     if Skip (K_If) then
+                        Alt.A := Expressions.Parse_Expression;
+                     end if;
+                     Expect (P_Arrow);
+                     Alt.B := Expressions.Parse_Expression;
+                     Expect (P_Semi);
+                     Alts.Append (Add (Alt));
+                  end;
+               end loop;
+               Expect (P_RBrace);
+               N.List := Make_List (Alts);
+               return Add (N);
+            end;
          when K_Const =>
             Unimplemented ("const blocks (§6.11)");
          when K_Xlat | K_Arbit =>

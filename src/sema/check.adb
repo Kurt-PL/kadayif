@@ -1,4 +1,5 @@
 with Ada.Containers.Ordered_Maps;
+with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Vectors;
 with Ada.Containers;
 with Ada.Strings.Fixed;
@@ -45,6 +46,9 @@ package body Check is
    package Ident_Vectors is new Ada.Containers.Vectors
      (Positive, Idents.Ident, Idents."=");
    Heads : Ident_Vectors.Vector;  --  조건식을 검사 중인 while의 label
+
+   --  검사 중인 filter clause의 갈래가 묶은 이름 (§7.4)
+   Filter_Syms : AST.Id_Vectors.Vector;
 
    function Get (N : Node_Id) return Node is (Nodes (Positive (N)));
 
@@ -1294,6 +1298,9 @@ package body Check is
                   if S.Kind not in Sym_Local | Sym_Param then
                      Error (N, "'" & Idents.Image (S.Name)
                             & "' is not an object");
+                  elsif Filter_Syms.Contains (Node_Id (R.Sym)) then
+                     Error (N, "a filter clause shall not store through '"
+                            & Idents.Image (S.Name) & "'");
                   elsif not S.Mutable and then not S.Deferred then
                      --  지연 초기화한 바인딩은 흐름 분석이 경로마다 한
                      --  번인지 본다
@@ -1505,6 +1512,22 @@ package body Check is
                   Error (N, "an exclusive reference to an object reached"
                          & " through " & Quote (Near));
                end if;
+               declare
+                  X : Node_Id := R.A;
+               begin
+                  while Kind (X) = N_Field
+                    and then Kind (Type_Of (Get (X).A)) /= Ty_Ref
+                  loop
+                     X := Get (X).A;
+                  end loop;
+                  if Stores and then Kind (X) = N_Name
+                    and then Filter_Syms.Contains (Node_Id (Get (X).Sym))
+                  then
+                     Error (N, "a filter clause shall not create a"
+                            & " store-permitting reference through a name"
+                            & " its pattern binds");
+                  end if;
+               end;
                if Stores and then not Storable (R.A) then
                   if Through_Mut_Field (R.A) then
                      Require_Airside (N, "a store-permitting reference"
@@ -2419,11 +2442,859 @@ package body Check is
       end;
    end Check_Wild;
 
+   ---------------------------------------------------------------------
+   --  패턴 (§4.11)
+
+   --  생성자(구조체, 변형)의 필드
+   function Ctor_Fields (T : Type_Id; V : Natural)
+                         return Field_Vectors.Vector
+   is
+      R : Field_Vectors.Vector;
+   begin
+      case Kind (T) is
+         when Ty_Verdict =>
+            declare
+               F : Field_Info;
+            begin
+               F.Ty := (if V = 1 then Get (T).Pass else Get (T).Fail);
+               F.Pub := True;
+               R.Append (F);
+            end;
+         when Ty_Anon =>
+            for P of Get (T).Params loop
+               declare
+                  F : Field_Info;
+               begin
+                  F.Ty := P;
+                  F.Pub := True;
+                  R.Append (F);
+               end;
+            end loop;
+         when Ty_Composite =>
+            R := (if V = 0 then Info (T).Fields else Variant (T, V).Fields);
+         when others =>
+            null;
+      end case;
+      return R;
+   end Ctor_Fields;
+
+   function Ctor_Form (T : Type_Id; V : Natural) return Form_Kind is
+     (case Kind (T) is
+        when Ty_Verdict | Ty_Anon => Unnamed_Form,
+        when Ty_Composite =>
+          (if V = 0 then Info (T).Form else Variant (T, V).Form),
+        when others => Unit_Form);
+
+   --  패턴이 묶는 이름들 (or-pattern의 두 쪽을 맞춰 보려고)
+   procedure Bound_Names (P : Node_Id; Into : in out Id_Vectors.Vector) is
+      R : constant Node := (if P = No_Node then (others => <>) else Get (P));
+   begin
+      case R.Kind is
+         when N_Pat_Ident =>
+            Into.Append (Node_Id (R.Name));
+         when N_Pat_Bind =>
+            Into.Append (Node_Id (R.Name));
+            Bound_Names (R.P, Into);
+         when N_Pat_Field =>
+            if R.Flags (F_Bind) then
+               Into.Append (Node_Id (if R.Name2 /= Idents.No_Ident then R.Name2
+                                     else R.Name));
+            end if;
+            Bound_Names (R.P, Into);
+         when N_Pat_Wild =>
+            if R.Name /= Idents.No_Ident then
+               Into.Append (Node_Id (R.Name));
+            end if;
+         when N_Pat_Or =>
+            Bound_Names (R.A, Into);
+         when N_Pat_Composite | N_Pat_Anon =>
+            for I in 1 .. R.List.Count loop
+               Bound_Names (Item (R.List, I), Into);
+            end loop;
+         when others =>
+            null;
+      end case;
+   end Bound_Names;
+
+   --  패턴이 묶은 바인딩의 심볼 (검사한 뒤)
+   procedure Bound_Syms (P : Node_Id; Into : in out Id_Vectors.Vector) is
+      R : constant Node := (if P = No_Node then (others => <>) else Get (P));
+   begin
+      case R.Kind is
+         when N_Pat_Ident =>
+            Into.Append (Node_Id (R.Sym));
+         when N_Pat_Bind | N_Pat_Field =>
+            if R.Kind = N_Pat_Bind or else R.Flags (F_Bind) then
+               Into.Append (Node_Id (R.Sym));
+            end if;
+            Bound_Syms (R.P, Into);
+         when N_Pat_Or =>
+            Bound_Syms (R.A, Into);
+         when N_Pat_Composite | N_Pat_Anon =>
+            for I in 1 .. R.List.Count loop
+               Bound_Syms (Item (R.List, I), Into);
+            end loop;
+         when others =>
+            null;
+      end case;
+   end Bound_Syms;
+
+   --  패턴이 이름을 묶는다. Follow면 or-pattern의 뒤쪽으로서 앞쪽이 묶은
+   --  같은 이름의 바인딩을 가리킨다 (§4.11.3).
+   procedure Bind_Name (P : Node_Id; Name : Idents.Ident; T : Type_Id;
+                        Mut : Boolean; Follow : Boolean) is
+   begin
+      if Follow then
+         declare
+            S : constant Symbol_Id := Names.Lookup (Name);
+         begin
+            if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Local then
+               Error (P, "'" & Idents.Image (Name) & "' is not bound by the"
+                      & " leading pattern");
+               return;
+            elsif Type_Id (Symbols.Get (S).Ty) /= T
+              and then Kind (T) /= Ty_Error
+            then
+               Error (P, "'" & Idents.Image (Name) & "' has type "
+                      & Quote (Type_Id (Symbols.Get (S).Ty))
+                      & " in the leading pattern and " & Quote (T)
+                      & " here");
+            elsif Symbols.Get (S).Mutable /= Mut then
+               Error (P, "'" & Idents.Image (Name) & "' is a "
+                      & (if Mut then "multi" else "single")
+                      & "-assignment binding here but not in the leading"
+                      & " pattern");
+            end if;
+            Nodes (Positive (P)).Sym := Natural (S);
+         end;
+         return;
+      end if;
+      if Names.Clash (Name) /= No_Symbol then
+         Names.Report_Clash (Get (P).Pos, Name);
+      end if;
+      declare
+         Sym : Symbol;
+      begin
+         Sym.Kind := Sym_Local;
+         Sym.Name := Name;
+         Sym.Pos := Get (P).Pos;
+         Sym.Ty := Natural (T);
+         Sym.Decl := Natural (P);
+         Sym.Mutable := Mut;
+         Nodes (Positive (P)).Sym := Natural (Add (Sym));
+         Names.Declare_Local (Name, Symbol_Id (Get (P).Sym));
+      end;
+   end Bind_Name;
+
+   procedure Check_Pattern (P : Node_Id; T0 : Type_Id; Follow : Boolean) is
+      R : constant Node := Get (P);
+      T : Type_Id := T0;
+
+      --  참조 투명성 (§4.11.1)
+      procedure Transparent is
+      begin
+         if Kind (T) = Ty_Ref then
+            if Get (T).Ref_Tribe = Unmanaged then
+               Require_Airside (P, "matching through an unmanaged"
+                                & " reference");
+            end if;
+            T := Get (T).Target;
+            Nodes (Positive (P)).Flags (F_Transparent) := True;
+         end if;
+      end Transparent;
+
+      procedure Literal (L : Node_Id) is
+      begin
+         if Kind (T) = Ty_Error then
+            return;
+         elsif not Is_Int (T) then
+            Error (L, "a literal pattern needs an integer matched type,"
+                   & " found " & Quote (T));
+            return;
+         end if;
+         declare
+            LT : constant Type_Id := Check_Int_Literal (Get (L).A, T);
+         begin
+            Set_Type (Get (L).A, LT);
+            if LT /= T and then Kind (LT) /= Ty_Error then
+               Error (L, "expected " & Quote (T) & ", found " & Quote (LT));
+            end if;
+         end;
+      end Literal;
+   begin
+      case R.Kind is
+         when N_Pat_Ignore =>
+            null;
+
+         when N_Pat_Ident =>
+            Bind_Name (P, R.Name, T, R.Flags (F_Mut), Follow);
+
+         when N_Pat_Bind =>
+            Bind_Name (P, R.Name, T, R.Flags (F_Mut), Follow);
+            Check_Pattern (R.P, T, Follow);
+
+         when N_Pat_Or =>
+            Check_Pattern (R.A, T, Follow);
+            Check_Pattern (R.B, T, Follow => True);
+            declare
+               A, B : Id_Vectors.Vector;
+            begin
+               Bound_Names (R.A, A);
+               Bound_Names (R.B, B);
+               for X of A loop
+                  if not B.Contains (X) then
+                     Error (R.B, "the following pattern does not bind '"
+                            & Idents.Image (Idents.Ident (X)) & "'");
+                  end if;
+               end loop;
+            end;
+
+         when N_Pat_Lit =>
+            Transparent;
+            Literal (P);
+
+         when N_Pat_Range =>
+            Transparent;
+            Literal (R.A);
+            Literal (R.B);
+            if Is_Int (T)
+              and then (Int_Value (Get (R.A).A) > Int_Value (Get (R.B).A)
+                        or else (not R.Flags (F_Closed)
+                                 and then Int_Value (Get (R.A).A)
+                                          = Int_Value (Get (R.B).A)))
+            then
+               Error (P, "this range pattern matches no value");
+            end if;
+
+         when N_Pat_Wild =>
+            Unimplemented (P, "wild patterns (§4.11.1)");
+
+         when N_Pat_Anon =>
+            Transparent;
+            if Kind (T) = Ty_Error then
+               null;
+            elsif Kind (T) /= Ty_Anon then
+               Error (P, "an anonymous struct pattern needs an anonymous"
+                      & " struct type, found " & Quote (T));
+            elsif R.List.Count /= Natural (Get (T).Params.Length) then
+               Error (P, "the pattern lists" & R.List.Count'Image
+                      & " fields, the type has"
+                      & Get (T).Params.Length'Image);
+            else
+               for I in 1 .. R.List.Count loop
+                  Check_Pattern (Item (R.List, I), Get (T).Params (I),
+                                 Follow);
+               end loop;
+            end if;
+
+         when N_Pat_Composite =>
+            Transparent;
+            declare
+               V       : Value_Target := Resolve_Value (P);
+               Variant : Natural := 0;
+            begin
+               if Kind (T) = Ty_Error then
+                  return;
+               end if;
+               case V.Kind is
+                  when V_None =>
+                     Set_Type (P, Error_Type);
+                     return;
+                  when V_Type =>
+                     if V.Ty /= T then
+                        Error (P, "the path of a composite pattern shall"
+                               & " denote the matched type " & Quote (T)
+                               & " or a variant of it");
+                        return;
+                     end if;
+                  when V_Variant =>
+                     if V.Ty = No_Type and then Kind (T) = Ty_Verdict then
+                        V.Ty := T;
+                     end if;
+                     if V.Ty /= T then
+                        Error (P, "the path of a composite pattern shall"
+                               & " denote the matched type " & Quote (T)
+                               & " or a variant of it");
+                        return;
+                     end if;
+                     Variant := V.Variant;
+                  when others =>
+                     Error (P, "expected a type or a variant");
+                     return;
+               end case;
+               Nodes (Positive (P)).Sym := Variant;
+               if not R.Flags (F_Braces) then
+                  null;  --  경로만: 그 타입이나 변형의 모든 값
+               elsif Is_Variant (T) and then Variant = 0 then
+                  Error (P, "a variant type has no fields to destructure");
+               else
+                  declare
+                     Fields : constant Field_Vectors.Vector :=
+                       Ctor_Fields (T, Variant);
+                     Form   : constant Form_Kind := Ctor_Form (T, Variant);
+                     Seen   : array (1 .. Natural (Fields.Length) + 1)
+                       of Boolean := [others => False];
+                  begin
+                     if R.Flags (F_Named) then
+                        if Form /= Named_Form then
+                           Error (P, "named-field destructuring of a type"
+                                  & " or variant not in named-field form");
+                           return;
+                        end if;
+                        for I in 1 .. R.List.Count loop
+                           declare
+                              F     : constant Node_Id := Item (R.List, I);
+                              FR    : constant Node := Get (F);
+                              Index : Natural := 0;
+                           begin
+                              for J in 1 .. Natural (Fields.Length) loop
+                                 if Fields (J).Name = FR.Name then
+                                    Index := J;
+                                 end if;
+                              end loop;
+                              if Index = 0 then
+                                 Error (F, "no field '"
+                                        & Idents.Image (FR.Name) & "'");
+                              elsif Seen (Index) then
+                                 Error (F, "field '" & Idents.Image (FR.Name)
+                                        & "' is named twice");
+                              else
+                                 Seen (Index) := True;
+                                 Nodes (Positive (F)).C := Node_Id (Index);
+                                 Set_Type (F, Fields (Index).Ty);
+                                 if FR.Flags (F_Bind) then
+                                    Bind_Name
+                                      (F, (if FR.Name2 /= Idents.No_Ident
+                                           then FR.Name2 else FR.Name),
+                                       Fields (Index).Ty,
+                                       FR.Flags (F_Mut), Follow);
+                                 elsif FR.Flags (F_Mut)
+                                   or else FR.Name2 /= Idents.No_Ident
+                                 then
+                                    Error (F, "this field pattern binds no"
+                                           & " name");
+                                 end if;
+                                 if FR.P /= No_Node then
+                                    Check_Pattern (FR.P, Fields (Index).Ty,
+                                                   Follow);
+                                 end if;
+                              end if;
+                           end;
+                        end loop;
+                        if not R.Flags (F_Ellipsis) then
+                           for J in 1 .. Natural (Fields.Length) loop
+                              if not Seen (J) and then not Fields (J).Pad then
+                                 Error (P, "field '"
+                                        & Idents.Image (Fields (J).Name)
+                                        & "' is not named and the pattern"
+                                        & " does not end with '...'");
+                              end if;
+                           end loop;
+                        end if;
+                     else
+                        if Form = Named_Form and then R.List.Count > 0 then
+                           Error (P, "a type or variant in named-field form"
+                                  & " is destructured by field names");
+                           return;
+                        elsif R.List.Count /= Natural (Fields.Length) then
+                           Error (P, "the pattern lists" & R.List.Count'Image
+                                  & " fields, the type or variant has"
+                                  & Fields.Length'Image);
+                           return;
+                        end if;
+                        for I in 1 .. R.List.Count loop
+                           Check_Pattern (Item (R.List, I), Fields (I).Ty,
+                                          Follow);
+                        end loop;
+                     end if;
+                  end;
+               end if;
+            end;
+
+         when others =>
+            Error (P, "expected a pattern");
+      end case;
+      Set_Type (P, T);
+   end Check_Pattern;
+
+   ---------------------------------------------------------------------
+   --  망라성과 쓸모 (§4.11.4, §7.4.1): 행렬 위의 쓸모 판정
+
+   type Pat_Kind is (Pk_Any, Pk_Ctor, Pk_Ints, Pk_Alt);
+   type Pat_Rec is record
+      Kind   : Pat_Kind := Pk_Any;
+      Ctor   : Natural := 0;
+      Args   : Id_Vectors.Vector;
+      Lo, Hi : Big_Integer := 0;
+      A, B   : Natural := 0;
+   end record;
+   package Pat_Vectors is new Ada.Containers.Vectors (Positive, Pat_Rec);
+   Pats : Pat_Vectors.Vector;
+
+   function New_Pat (R : Pat_Rec) return Node_Id is
+   begin
+      Pats.Append (R);
+      return Node_Id (Pats.Last_Index);
+   end New_Pat;
+
+   Any_Pat : Node_Id := No_Node;
+
+   function Base_Type (T : Type_Id) return Type_Id is
+     (if T /= No_Type and then Kind (T) = Ty_Ref then Get (T).Target else T);
+
+   function Int_Min (T : Type_Id) return Big_Integer is
+     (if Get (T).Signed then -(To_Big_Integer (2) ** (8 * Get (T).Cells - 1))
+      else To_Big_Integer (0));
+   function Int_Max (T : Type_Id) return Big_Integer is
+     (if Get (T).Signed then To_Big_Integer (2) ** (8 * Get (T).Cells - 1) - 1
+      else To_Big_Integer (2) ** (8 * Get (T).Cells) - 1);
+
+   --  타입의 생성자 수 (0이면 생성자로 나누지 않는다). 변형 타입에
+   --  암묵의 wild 변형이 있으면 그것이 마지막 생성자다.
+   function Ctor_Count (T : Type_Id) return Natural is
+   begin
+      case Kind (T) is
+         when Ty_Verdict =>
+            return 2;
+         when Ty_Anon =>
+            return 1;
+         when Ty_Composite =>
+            if not Is_Variant (T) then
+               return 1;
+            end if;
+            declare
+               C : constant Composite_Info := Info (T);
+               D : constant Type_Id := KSA.Disc_Type (T);
+            begin
+               if (for some V of C.Variants => V.Wild) or else D = Void then
+                  return Natural (C.Variants.Length);
+               elsif To_Big_Integer (Natural (C.Variants.Length))
+                       >= To_Big_Integer (2) ** (8 * Get (D).Cells)
+               then
+                  return Natural (C.Variants.Length);
+               end if;
+               return Natural (C.Variants.Length) + 1;
+            end;
+         when others =>
+            return 0;
+      end case;
+   end Ctor_Count;
+
+   function Arg_Types (T : Type_Id; C : Natural) return Type_Vectors.Vector is
+      R : Type_Vectors.Vector;
+   begin
+      if Kind (T) = Ty_Composite and then Is_Variant (T)
+        and then C > Natural (Info (T).Variants.Length)
+      then
+         return R;  --  암묵의 wild 변형: 필드가 없다
+      end if;
+      for F of Ctor_Fields (T, (if Is_Variant (T) or else Kind (T) = Ty_Verdict
+                                then C else 0))
+      loop
+         R.Append (F.Ty);
+      end loop;
+      return R;
+   end Arg_Types;
+
+   --  AST 패턴을 쓸모 판정의 패턴으로
+   function To_Pat (P : Node_Id) return Node_Id is
+      R : constant Node := Get (P);
+      T : constant Type_Id := Type_Id (R.Ty);
+   begin
+      case R.Kind is
+         when N_Pat_Ident | N_Pat_Ignore | N_Pat_Wild =>
+            return Any_Pat;
+         when N_Pat_Bind =>
+            return To_Pat (R.P);
+         when N_Pat_Or =>
+            return New_Pat ((Kind => Pk_Alt, A => Natural (To_Pat (R.A)),
+                             B => Natural (To_Pat (R.B)), others => <>));
+         when N_Pat_Lit =>
+            declare
+               V : constant Big_Integer := Int_Value (R.A);
+            begin
+               return New_Pat ((Kind => Pk_Ints, Lo => V, Hi => V,
+                                others => <>));
+            end;
+         when N_Pat_Range =>
+            declare
+               Lo : constant Big_Integer := Int_Value (Get (R.A).A);
+               Hi : constant Big_Integer := Int_Value (Get (R.B).A);
+            begin
+               return New_Pat ((Kind => Pk_Ints, Lo => Lo,
+                                Hi => (if R.Flags (F_Closed) then Hi
+                                       else Hi - 1),
+                                others => <>));
+            end;
+         when N_Pat_Anon | N_Pat_Composite =>
+            declare
+               C    : constant Natural :=
+                 (if R.Kind = N_Pat_Composite and then R.Sym /= 0 then R.Sym
+                  else 1);
+               Rec  : Pat_Rec := (Kind => Pk_Ctor, Ctor => C, others => <>);
+               N    : constant Natural := Natural (Arg_Types (T, C).Length);
+            begin
+               if R.Kind = N_Pat_Composite and then Is_Variant (T)
+                 and then R.Sym = 0
+               then
+                  return Any_Pat;  --  경로가 타입 자체
+               end if;
+               for I in 1 .. N loop
+                  Rec.Args.Append (Any_Pat);
+               end loop;
+               if R.Flags (F_Named) then
+                  for I in 1 .. R.List.Count loop
+                     declare
+                        F : constant Node := Get (Item (R.List, I));
+                     begin
+                        if Natural (F.C) in 1 .. N and then F.P /= No_Node
+                        then
+                           Rec.Args.Replace_Element
+                             (Natural (F.C), To_Pat (F.P));
+                        end if;
+                     end;
+                  end loop;
+               elsif R.Flags (F_Braces) or else R.Kind = N_Pat_Anon then
+                  for I in 1 .. Natural'Min (N, R.List.Count) loop
+                     Rec.Args.Replace_Element (I, To_Pat (Item (R.List, I)));
+                  end loop;
+               end if;
+               return New_Pat (Rec);
+            end;
+         when others =>
+            return Any_Pat;
+      end case;
+   end To_Pat;
+
+   package Row_Vectors is new Ada.Containers.Vectors
+     (Positive, Id_Vectors.Vector, Id_Vectors."=");
+
+   function P (X : Node_Id) return Pat_Rec is (Pats (Positive (X)));
+
+   function Tail (V : Id_Vectors.Vector) return Id_Vectors.Vector is
+      R : Id_Vectors.Vector;
+   begin
+      for I in 2 .. Natural (V.Length) loop
+         R.Append (V (I));
+      end loop;
+      return R;
+   end Tail;
+
+   function Tail (V : Type_Vectors.Vector) return Type_Vectors.Vector is
+      R : Type_Vectors.Vector;
+   begin
+      for I in 2 .. Natural (V.Length) loop
+         R.Append (V (I));
+      end loop;
+      return R;
+   end Tail;
+
+   --  행의 머리 or-pattern을 펼친다
+   function Expand (M : Row_Vectors.Vector) return Row_Vectors.Vector is
+      R : Row_Vectors.Vector;
+      Work : Row_Vectors.Vector := M;
+   begin
+      while not Work.Is_Empty loop
+         declare
+            Row : constant Id_Vectors.Vector := Work.First_Element;
+         begin
+            Work.Delete_First;
+            if not Row.Is_Empty and then P (Row (1)).Kind = Pk_Alt then
+               declare
+                  A : Id_Vectors.Vector := Row;
+                  B : Id_Vectors.Vector := Row;
+               begin
+                  A.Replace_Element (1, Node_Id (P (Row (1)).A));
+                  B.Replace_Element (1, Node_Id (P (Row (1)).B));
+                  Work.Prepend (B);
+                  Work.Prepend (A);
+               end;
+            else
+               R.Append (Row);
+            end if;
+         end;
+      end loop;
+      return R;
+   end Expand;
+
+   --  생성자 C로 특수화
+   function Specialize (M : Row_Vectors.Vector; C : Natural; Arity : Natural)
+                        return Row_Vectors.Vector
+   is
+      R : Row_Vectors.Vector;
+   begin
+      for Row of Expand (M) loop
+         declare
+            H : constant Pat_Rec := P (Row (1));
+            New_Row : Id_Vectors.Vector;
+         begin
+            if H.Kind = Pk_Any then
+               for I in 1 .. Arity loop
+                  New_Row.Append (Any_Pat);
+               end loop;
+               New_Row.Append_Vector (Tail (Row));
+               R.Append (New_Row);
+            elsif H.Kind = Pk_Ctor and then H.Ctor = C then
+               New_Row := H.Args;
+               New_Row.Append_Vector (Tail (Row));
+               R.Append (New_Row);
+            end if;
+         end;
+      end loop;
+      return R;
+   end Specialize;
+
+   --  정수 구간 [Lo, Hi]로 특수화 (머리가 그 구간을 덮는 행만)
+   function Specialize_Ints (M : Row_Vectors.Vector; Lo, Hi : Big_Integer)
+                             return Row_Vectors.Vector
+   is
+      R : Row_Vectors.Vector;
+   begin
+      for Row of Expand (M) loop
+         declare
+            H : constant Pat_Rec := P (Row (1));
+         begin
+            if H.Kind = Pk_Any
+              or else (H.Kind = Pk_Ints and then H.Lo <= Lo
+                       and then Hi <= H.Hi)
+            then
+               R.Append (Tail (Row));
+            end if;
+         end;
+      end loop;
+      return R;
+   end Specialize_Ints;
+
+   function Default (M : Row_Vectors.Vector) return Row_Vectors.Vector is
+      R : Row_Vectors.Vector;
+   begin
+      for Row of Expand (M) loop
+         if P (Row (1)).Kind = Pk_Any then
+            R.Append (Tail (Row));
+         end if;
+      end loop;
+      return R;
+   end Default;
+
+   package Big_Sets is new Ada.Containers.Ordered_Sets (Big_Integer);
+
+   --  Q가 M의 어느 행도 덮지 않는 값을 덮는가 (Maranget의 U)
+   function Useful (M : Row_Vectors.Vector; Q : Id_Vectors.Vector;
+                    Ts : Type_Vectors.Vector) return Boolean
+   is
+   begin
+      if Q.Is_Empty then
+         return M.Is_Empty;
+      end if;
+      declare
+         H   : constant Pat_Rec := P (Q (1));
+         T   : constant Type_Id := Base_Type (Ts (1));
+         Rest_Q : constant Id_Vectors.Vector := Tail (Q);
+         Rest_T : constant Type_Vectors.Vector := Tail (Ts);
+         Rows : constant Row_Vectors.Vector := Expand (M);
+      begin
+         case H.Kind is
+            when Pk_Alt =>
+               declare
+                  A : Id_Vectors.Vector := Q;
+                  B : Id_Vectors.Vector := Q;
+               begin
+                  A.Replace_Element (1, Node_Id (H.A));
+                  B.Replace_Element (1, Node_Id (H.B));
+                  return Useful (M, A, Ts) or else Useful (M, B, Ts);
+               end;
+            when Pk_Ctor =>
+               declare
+                  Args : Type_Vectors.Vector := Arg_Types (T, H.Ctor);
+                  Q2   : Id_Vectors.Vector := H.Args;
+               begin
+                  Args.Append_Vector (Rest_T);
+                  Q2.Append_Vector (Rest_Q);
+                  return Useful (Specialize (Rows, H.Ctor,
+                                             Natural (H.Args.Length)),
+                                 Q2, Args);
+               end;
+            when Pk_Ints | Pk_Any =>
+               if Is_Int (T) then
+                  --  구간의 경계로 나눈 기본 구간마다
+                  declare
+                     Lo : constant Big_Integer :=
+                       (if H.Kind = Pk_Ints then H.Lo else Int_Min (T));
+                     Hi : constant Big_Integer :=
+                       (if H.Kind = Pk_Ints then H.Hi else Int_Max (T));
+                     Cuts : Big_Sets.Set;
+                  begin
+                     Cuts.Include (Lo);
+                     for Row of Rows loop
+                        declare
+                           X : constant Pat_Rec := P (Row (1));
+                        begin
+                           if X.Kind = Pk_Ints then
+                              if X.Lo > Lo and then X.Lo <= Hi then
+                                 Cuts.Include (X.Lo);
+                              end if;
+                              if X.Hi + 1 > Lo and then X.Hi + 1 <= Hi then
+                                 Cuts.Include (X.Hi + 1);
+                              end if;
+                           end if;
+                        end;
+                     end loop;
+                     declare
+                        Points : Big_Sets.Set := Cuts;
+                        Prev   : Big_Integer := Points.First_Element;
+                     begin
+                        Points.Delete_First;
+                        Points.Include (Hi + 1);
+                        for Next of Points loop
+                           if Useful (Specialize_Ints (Rows, Prev, Next - 1),
+                                      Rest_Q, Rest_T)
+                           then
+                              return True;
+                           end if;
+                           Prev := Next;
+                        end loop;
+                     end;
+                     return False;
+                  end;
+               elsif Ctor_Count (T) = 0 then
+                  return Useful (Default (Rows), Rest_Q, Rest_T);
+               else
+                  --  머리 열의 생성자가 모두 나오면 생성자마다, 아니면
+                  --  기본 행렬로
+                  declare
+                     Present : array (1 .. Ctor_Count (T)) of Boolean :=
+                       [others => False];
+                  begin
+                     for Row of Rows loop
+                        if P (Row (1)).Kind = Pk_Ctor
+                          and then P (Row (1)).Ctor in Present'Range
+                        then
+                           Present (P (Row (1)).Ctor) := True;
+                        end if;
+                     end loop;
+                     if (for all X of Present => X) then
+                        for C in Present'Range loop
+                           declare
+                              Args : Type_Vectors.Vector :=
+                                Arg_Types (T, C);
+                              Q2   : Id_Vectors.Vector;
+                              N    : constant Natural :=
+                                Natural (Args.Length);
+                           begin
+                              for I in 1 .. N loop
+                                 Q2.Append (Any_Pat);
+                              end loop;
+                              Q2.Append_Vector (Rest_Q);
+                              Args.Append_Vector (Rest_T);
+                              if Useful (Specialize (Rows, C, N), Q2, Args)
+                              then
+                                 return True;
+                              end if;
+                           end;
+                        end loop;
+                        return False;
+                     end if;
+                     return Useful (Default (Rows), Rest_Q, Rest_T);
+                  end;
+               end if;
+         end case;
+      end;
+   end Useful;
+
+   --  Ps(패턴 노드들)를 앞에서부터 쌓아 각 패턴이 쓸모 있는지와 모두가
+   --  망라하는지 본다
+   procedure Check_Coverage
+     (Ps : Id_Vectors.Vector; Covers : Id_Vectors.Vector; T : Type_Id;
+      Useless : out Id_Vectors.Vector; Exhaustive : out Boolean)
+   is
+      M  : Row_Vectors.Vector;
+      Ts : constant Type_Vectors.Vector := Type_Vectors.To_Vector (T, 1);
+   begin
+      Pats.Clear;
+      Any_Pat := New_Pat ((Kind => Pk_Any, others => <>));
+      Useless.Clear;
+      for I in 1 .. Natural (Ps.Length) loop
+         declare
+            Q : constant Id_Vectors.Vector :=
+              Id_Vectors.To_Vector (To_Pat (Ps (I)), 1);
+         begin
+            if not Useful (M, Q, Ts) then
+               Useless.Append (Ps (I));
+            end if;
+            if Covers.Contains (Ps (I)) then
+               M.Append (Q);
+            end if;
+         end;
+      end loop;
+      Exhaustive := not Useful (M, Id_Vectors.To_Vector (Any_Pat, 1), Ts);
+   end Check_Coverage;
+
+   function Irrefutable (P : Node_Id; T : Type_Id) return Boolean is
+      Useless    : Id_Vectors.Vector;
+      Exhaustive : Boolean;
+   begin
+      Check_Coverage (Id_Vectors.To_Vector (P, 1),
+                      Id_Vectors.To_Vector (P, 1), T, Useless, Exhaustive);
+      return Exhaustive;
+   end Irrefutable;
+
+   --  패턴이 식별자 하나가 아닌 let (§4.3)
+   procedure Check_Let_Pattern (N : Node_Id) is
+      R  : constant Node := Get (N);
+      F0 : constant Natural := Diagnostics.Failures;
+      T  : Type_Id;
+   begin
+      if R.B = No_Node then
+         Unimplemented (N, "deferred initialization through a pattern"
+                        & " (§4.3, §5.12)");
+         return;
+      elsif R.A /= No_Node then
+         T := Resolve_Type (R.A);
+         Check_Against (R.B, T);
+      else
+         T := Check_Expr (R.B, No_Type);
+      end if;
+      --  else 갈래는 패턴의 바인딩을 보지 못한다
+      if R.C /= No_Node then
+         Names.Push_Scope;
+         if R.D /= No_Node then
+            Check_Pattern (R.D, T, Follow => False);
+         end if;
+         declare
+            Ignored : constant Type_Id := Check_Expr (R.C, No_Type);
+         begin
+            if not Diverges (R.C) then
+               Error (R.C, "the else branch of a let shall be a jump or a"
+                      & " diverging expression");
+            end if;
+         end;
+         Names.Pop_Scope;
+      end if;
+      Check_Pattern (R.P, T, Follow => False);
+      Set_Type (N, T);
+      if Kind (T) /= Ty_Error and then Diagnostics.Failures = F0 then
+         if Irrefutable (R.P, T) then
+            if R.C /= No_Node then
+               Error (R.C, "an irrefutable let shall have no else clause");
+            end if;
+         elsif R.C = No_Node then
+            Error (N, "a let with a refutable pattern needs an else"
+                   & " clause");
+         end if;
+      end if;
+   end Check_Let_Pattern;
+
    procedure Check_Let (N : Node_Id) is
       R    : constant Node := Get (N);
       T    : Type_Id;
       Sym  : Symbol;
    begin
+      if R.P /= No_Node then
+         Check_Let_Pattern (N);
+         return;
+      elsif R.C /= No_Node then
+         Error (R.C, "an irrefutable let shall have no else clause");
+      end if;
       if R.B = No_Node then
          --  지연 초기화 (§4.3)
          if R.A = No_Node then
@@ -2681,43 +3552,152 @@ package body Check is
             Airside_Depth := Airside_Depth - 1;
 
          when N_If =>
-            Check_Condition (R.A);
-            if Kind (R.B) = N_Block then
-               T := Check_Expr (R.B, No_Type);
-               if R.C /= No_Node then
-                  T := Check_Expr (R.C, No_Type);
-               end if;
-               T := Void;
-            else
-               declare
-                  TB : constant Type_Id := Check_Expr (R.B, Expected);
-                  TC : constant Type_Id :=
-                    Check_Expr (R.C, (if Kind (TB) = Ty_Never then Expected
-                                      else TB));
+            declare
+               Scrut : Type_Id;
+
+               --  갈래 하나를 그 패턴의 바인딩과 함께 검사한다
+               function Arm (E : Node_Id; Pat : Node_Id; Success : Boolean;
+                             Want : Type_Id) return Type_Id
+               is
+                  Result : Type_Id := Void;
                begin
-                  T := (if Kind (TB) = Ty_Never then TC else TB);
-                  if TB /= TC and then Kind (TB) not in Ty_Never | Ty_Error
-                    and then Kind (TC) not in Ty_Never | Ty_Error
-                  then
-                     Error (R.C, "expected " & Quote (TB) & ", found "
-                            & Quote (TC));
+                  Names.Push_Scope;
+                  if Pat /= No_Node then
+                     Check_Pattern
+                       (Pat,
+                        (if Kind (Scrut) = Ty_Error then Error_Type
+                         elsif R.Flags (F_Let) then Scrut
+                         else Payload (Scrut, Success)),
+                        Follow => False);
                   end if;
-               end;
-            end if;
+                  if E /= No_Node then
+                     Result := Check_Expr (E, Want);
+                  end if;
+                  Names.Pop_Scope;
+                  return Result;
+               end Arm;
+            begin
+               if R.Flags (F_Let) then
+                  Scrut := Check_Expr (R.A, No_Type);
+               else
+                  Check_Condition (R.A);
+                  Scrut := Type_Of (R.A);
+                  if Kind (Scrut) /= Ty_Error and then not Is_Contract (Scrut)
+                  then
+                     Scrut := Error_Type;
+                  end if;
+               end if;
+               if Kind (R.B) = N_Block then
+                  T := Arm (R.B, R.P, True, No_Type);
+                  T := Arm (R.C, R.D, False, No_Type);
+                  T := Void;
+               else
+                  declare
+                     TB : constant Type_Id := Arm (R.B, R.P, True, Expected);
+                     TC : constant Type_Id :=
+                       Arm (R.C, R.D, False,
+                            (if Kind (TB) = Ty_Never then Expected else TB));
+                  begin
+                     T := (if Kind (TB) = Ty_Never then TC else TB);
+                     if TB /= TC and then Kind (TB) not in Ty_Never | Ty_Error
+                       and then Kind (TC) not in Ty_Never | Ty_Error
+                     then
+                        Error (R.C, "expected " & Quote (TB) & ", found "
+                               & Quote (TC));
+                     end if;
+                  end;
+               end if;
+            end;
 
          when N_While | N_Loop =>
+            Names.Push_Scope;
             if R.Kind = N_While then
                --  조건식은 이 루프의 본문이 아니다 (§7.7)
                Heads.Append (R.Name);
-               Check_Condition (R.A);
-               Heads.Delete_Last;
+               if R.Flags (F_Let) then
+                  T := Check_Expr (R.A, No_Type);
+                  Heads.Delete_Last;
+                  Check_Pattern (R.P, T, Follow => False);
+               else
+                  Check_Condition (R.A);
+                  Heads.Delete_Last;
+                  if R.P /= No_Node then
+                     T := Type_Of (R.A);
+                     Check_Pattern
+                       (R.P, (if Is_Contract (T) then Payload (T, True)
+                              else Error_Type), Follow => False);
+                  end if;
+               end if;
             end if;
             Loops.Append (Loop_Entry'(N, R.Name));
             T := Check_Expr ((if R.Kind = N_While then R.B else R.A),
                              No_Type);
             Loops.Delete_Last;
+            Names.Pop_Scope;
             T := (if R.Kind = N_Loop and then Get (N).Sym = 0 then Never
                   else Void);
+
+         when N_Match =>
+            declare
+               F0      : constant Natural := Diagnostics.Failures;
+               ST      : constant Type_Id := Check_Expr (R.A, No_Type);
+               Ps      : Id_Vectors.Vector;
+               Covers  : Id_Vectors.Vector;
+               Result  : Type_Id := No_Type;
+               Useless : Id_Vectors.Vector;
+               Exhaustive : Boolean;
+            begin
+               for I in 1 .. R.List.Count loop
+                  declare
+                     Alt : constant Node_Id := Item (R.List, I);
+                     AR  : constant Node := Get (Alt);
+                     BT  : Type_Id;
+                  begin
+                     Names.Push_Scope;
+                     Check_Pattern (AR.P, ST, Follow => False);
+                     if AR.A /= No_Node then
+                        declare
+                           Syms : AST.Id_Vectors.Vector;
+                        begin
+                           Bound_Syms (AR.P, Syms);
+                           Filter_Syms.Append_Vector (Syms);
+                           Check_Condition (AR.A);
+                           Filter_Syms.Set_Length
+                             (Filter_Syms.Length - Syms.Length);
+                        end;
+                     else
+                        Covers.Append (AR.P);
+                     end if;
+                     BT := Check_Expr
+                       (AR.B, (if Result /= No_Type then Result
+                               else Expected));
+                     Names.Pop_Scope;
+                     Set_Type (Alt, BT);
+                     if Kind (BT) in Ty_Never | Ty_Error then
+                        null;
+                     elsif Result = No_Type then
+                        Result := BT;
+                     elsif BT /= Result then
+                        Error (AR.B, "expected " & Quote (Result)
+                               & ", found " & Quote (BT));
+                     end if;
+                     Ps.Append (AR.P);
+                  end;
+               end loop;
+               if Kind (ST) /= Ty_Error and then Diagnostics.Failures = F0
+               then
+                  Check_Coverage (Ps, Covers, ST, Useless, Exhaustive);
+                  for U of Useless loop
+                     Error (U, "this alternative matches no value that the"
+                            & " preceding alternatives do not cover");
+                  end loop;
+                  if not Exhaustive then
+                     Error (N, "this match is not exhaustive");
+                  end if;
+               end if;
+               T := (if Result /= No_Type then Result
+                     elsif R.List.Count > 0 then Never else Void);
+            end;
 
          when N_Break | N_Continue =>
             declare
@@ -2778,6 +3758,13 @@ package body Check is
                           and then Diverges (R.C));
             when N_While =>
                return Diverges (R.A);
+            when N_Match =>
+               --  맞출 식이 발산하거나, 모든 갈래가 발산한다 (망라성은
+               --  따로 검사한다)
+               return Diverges (R.A)
+                 or else (R.List.Count > 0
+                          and then (for all I in 1 .. R.List.Count =>
+                                      Diverges (Get (Item (R.List, I)).B)));
             when N_Call =>
                return Kind (Type_Id (R.Ty)) = Ty_Never
                  or else (for some I in 1 .. R.List.Count =>

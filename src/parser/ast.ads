@@ -60,7 +60,24 @@ package AST is
       N_Anon_Type,   --  List: 필드 타입
 
       --  문
-      N_Let,         --  Name, A: 타입, B: 초기식
+      N_Let,         --  Name(식별자 패턴) 또는 P(그 밖의 패턴), A: 타입,
+                     --  B: 초기식, C: else 블록, D: else의 ident_pat
+
+      --  패턴 (§4.11). F_Bind면 let이 다스린다.
+      N_Pat_Lit,       --  A: 리터럴
+      N_Pat_Ident,     --  Name, F_Mut
+      N_Pat_Ignore,    --  ?
+      N_Pat_Wild,      --  Name(있으면)
+      N_Pat_Composite, --  A: N_Path, List: 패턴 또는 N_Pat_Field,
+      --  (N_Pat_Composite) F_Braces, F_Named, F_Ellipsis
+      N_Pat_Field,     --  Name: 필드, Name2: 바인딩 이름, F_Mut, P: @ 뒤,
+      --  (N_Pat_Field) C: 필드 색인 (검사가 채운다), Sym: 바인딩
+      N_Pat_Anon,      --  List: 패턴
+      N_Pat_Range,     --  A, B: 리터럴 패턴, F_Closed면 ..=
+      N_Pat_Bind,      --  Name, F_Mut, P: @ 뒤
+      N_Pat_Or,        --  A, B
+      N_Match,         --  A: 맞출 식, List: N_Alt
+      N_Alt,           --  P: 패턴, A: filter clause, B: 식
 
       --  식
       N_Name,        --  A: N_Path
@@ -82,8 +99,10 @@ package AST is
       N_Unwritten,   --  unwritten (§6.2.7)
       N_Block,       --  List: 블록 항목, Name: 레이블
       N_Airside,     --  A: N_Block
-      N_If,          --  A: 조건, B: 참 갈래, C: 거짓 갈래
-      N_While,       --  A: 조건, B: 본문, Name: 레이블
+      N_If,          --  A: 조건, B: 참 갈래, C: 거짓 갈래, P: 패턴(F_Let)
+                     --  또는 -> 뒤의 ident_pat, D: else의 ident_pat
+      N_While,       --  A: 조건, B: 본문, Name: 레이블, P: 패턴(F_Let)
+                     --  또는 -> 뒤의 ident_pat
       N_Loop,        --  A: 본문, Name: 레이블
       N_Return,      --  A: 값
       N_Break,       --  A: 값, Name: 레이블
@@ -95,7 +114,8 @@ package AST is
      (F_Pub, F_Extern, F_Airside, F_Variadic, F_Mut,
       F_Volatile, F_Atomic, F_Xlat, F_Reinterpret,
       F_Unit, F_Named, F_Pad, F_Wild, F_Inverted, F_Braces,
-      F_Static, F_Return, F_Self, F_Ellipsis);
+      F_Static, F_Return, F_Self, F_Ellipsis, F_Bind, F_Closed, F_Let,
+      F_Transparent);
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 
@@ -106,6 +126,8 @@ package AST is
       A     : Node_Id := No_Node;
       B     : Node_Id := No_Node;
       C     : Node_Id := No_Node;
+      P     : Node_Id := No_Node;  --  패턴
+      D     : Node_Id := No_Node;  --  else의 ident_pat
       List  : List_Id;
       Name  : Idents.Ident := Idents.No_Ident;
       Name2 : Idents.Ident := Idents.No_Ident;

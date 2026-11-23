@@ -145,6 +145,7 @@ package body Emit is
    String_Count : Natural := 1;
    Node_Temps   : Slot_Maps.Map;  --  집합체를 만드는 식의 임시 자리
    Arg_Copies   : Slot_Maps.Map;  --  주소로 넘기는 집합체 인자의 복사본
+   Scrut_Slots  : Slot_Maps.Map;  --  패턴에 맞출 값(또는 그 주소)의 자리
    Result_Slot  : Natural := 0;   --  x8로 받은 반환 자리의 주소를 둘 곳
 
    function Allocate_Slot (Size, Align : Natural) return Natural is
@@ -216,7 +217,28 @@ package body Emit is
                when Type_Node =>
                   return;
                when N_Let =>
-                  Bind_Slot (R.Sym, Type_Of (N));
+                  if R.P = No_Node then
+                     Bind_Slot (R.Sym, Type_Of (N));
+                  else
+                     Scrut_Slots.Include (N, Allocate_Slot (8, 8));
+                  end if;
+               when N_Pat_Ident | N_Pat_Bind | N_Pat_Field =>
+                  if R.Sym /= 0
+                    and then (R.Kind /= N_Pat_Field or else R.Flags (F_Bind))
+                    and then Symbols.Get (Symbol_Id (R.Sym)).Decl = Natural (N)
+                  then
+                     Bind_Slot (R.Sym,
+                                Type_Id (Symbols.Get (Symbol_Id (R.Sym)).Ty));
+                  end if;
+               when N_Match =>
+                  Scrut_Slots.Include (N, Allocate_Slot (8, 8));
+                  if Is_Aggregate (Type_Of (N)) then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  end if;
+               when N_While =>
+                  if R.P /= No_Node then
+                     Scrut_Slots.Include (N, Allocate_Slot (8, 8));
+                  end if;
                when N_Construct | N_Anon | N_Wild_Construct | N_Call =>
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include
@@ -234,6 +256,11 @@ package body Emit is
                   if Kind (R.B) /= N_Block and then Is_Aggregate (Type_Of (N))
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  end if;
+                  if R.Flags (F_Let) or else R.P /= No_Node
+                    or else R.D /= No_Node
+                  then
+                     Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
                when N_Unary =>
                   if R.Op = P_Bang and then Is_Aggregate (Type_Of (N)) then
@@ -266,6 +293,8 @@ package body Emit is
             Allocate_Frame (R.A);
             Allocate_Frame (R.B);
             Allocate_Frame (R.C);
+            Allocate_Frame (R.P);
+            Allocate_Frame (R.D);
             for I in 1 .. R.List.Count loop
                Allocate_Frame (Item (R.List, I));
             end loop;
@@ -818,6 +847,350 @@ package body Emit is
          end if;
       end Extract_Discriminant;
 
+      ------------------------------------------------------------------
+      --  패턴 매칭 (§4.11, §7.3, §7.4)
+
+      --  바인딩 Sym의 자리에 부분을 복사한다. Addr면 R은 그 부분의 주소,
+      --  아니면 R이 그 값이다.
+      procedure Bind_Portion (Sym : Natural; T : Type_Id; R : Temp;
+                              Addr : Boolean; At_N : Node_Id) is
+      begin
+         if Sym = 0 then
+            return;
+         end if;
+         declare
+            Slot : constant Natural := Symbols.Get (Symbol_Id (Sym)).Slot;
+         begin
+            case Class_Of (T) is
+               when Nothing =>
+                  null;
+               when Scalar_Class =>
+                  if Addr then
+                     Check_Temp (At_N, R + 1);
+                     M.Load_Field (R + 1, R, 0, Shape (At_N, T));
+                     M.Store_Frame (R + 1, Slot, Shape (At_N, T));
+                  else
+                     M.Store_Frame (R, Slot, Shape (At_N, T));
+                  end if;
+               when Aggregate_Class =>
+                  Check_Temp (At_N, R + 1);
+                  M.Frame_Address (R + 1, Slot);
+                  M.Copy_Memory (R + 1, R, KSA.Size (T));
+            end case;
+         end;
+      end Bind_Portion;
+
+      --  variant 값이 변형 V인지 보고, 아니면 Fail로
+      procedure Test_Variant (T : Type_Id; V : Positive; R : Temp;
+                              Addr : Boolean; Fail : Label; At_N : Node_Id)
+      is
+         D     : Temp := R;
+         Count : constant Natural :=
+           (if Kind (T) = Ty_Verdict then 2
+            else Natural (Info (T).Variants.Length));
+         Wild  : constant Boolean :=
+           (if Kind (T) = Ty_Verdict then V = 2
+            else Types.Variant (T, V).Wild);
+      begin
+         if Addr then
+            if Kind (T) /= Ty_Verdict and then KSA.Disc_Type (T) = Void then
+               return;  --  변형이 하나뿐이다
+            end if;
+            Check_Temp (At_N, R + 2);
+            M.Load_Field (R + 1, R, 0, Shape (At_N, KSA.Disc_Type (T)));
+            D := R + 1;
+         else
+            Check_Temp (At_N, R + 1);
+         end if;
+         if Wild then
+            --  다른 어느 변형의 값과도 같지 않아야 한다
+            for W in 1 .. Count loop
+               if W /= V then
+                  M.Load_Immediate (D + 1, Bits (Variant_Value (T, W)));
+                  M.Compare_And_Branch (D, D + 1, Eq, Fail);
+               end if;
+            end loop;
+         else
+            M.Load_Immediate (D + 1, Bits (Variant_Value (T, V)));
+            M.Compare_And_Branch (D, D + 1, Ne, Fail);
+         end if;
+      end Test_Variant;
+
+      function Field_Type (T : Type_Id; V : Natural; Index : Positive)
+                           return Type_Id is
+        (case Kind (T) is
+           when Ty_Verdict =>
+             (if V = 1 then Types.Get (T).Pass else Types.Get (T).Fail),
+           when Ty_Anon => Types.Get (T).Params (Index),
+           when others =>
+             (if V = 0 then Types.Field (T, Index).Ty
+              else Types.Variant (T, V).Fields (Index).Ty));
+
+      function Field_Offset (T : Type_Id; V : Natural; Index : Positive)
+                             return Natural is
+        (if V = 0 then KSA.Field_Offset (T, Index)
+         else KSA.Variant_Field_Offset (T, V, Index));
+
+      --  패턴 P를 타입 T의 부분(R, Addr)에 맞춘다. 맞지 않으면 Fail로,
+      --  맞는 동안 바인딩을 채운다.
+      procedure Match_Pattern (P : Node_Id; T : Type_Id; R : Temp;
+                               Addr : Boolean; Fail : Label) is
+         Rec : constant Node := Get (P);
+         MT  : Type_Id := T;
+         X   : Temp := R;
+         A   : Boolean := Addr;
+      begin
+         if Rec.Flags (F_Transparent) and then Kind (T) = Ty_Ref then
+            --  참조 투명성: referent의 주소
+            if Addr then
+               Check_Temp (P, R + 1);
+               M.Load_Field (R + 1, R, 0, Word);
+               X := R + 1;
+            end if;
+            A := True;
+            MT := Type_Of (P);
+         end if;
+         case Rec.Kind is
+            when N_Pat_Ignore =>
+               null;
+            when N_Pat_Ident =>
+               Bind_Portion (Rec.Sym, MT, X, A, P);
+            when N_Pat_Bind =>
+               Bind_Portion (Rec.Sym, MT, X, A, P);
+               Match_Pattern (Rec.P, MT, X, A, Fail);
+            when N_Pat_Lit | N_Pat_Range =>
+               declare
+                  V      : constant Temp := (if A then X + 1 else X);
+                  Signed : constant Boolean := Is_Signed (MT);
+               begin
+                  Check_Temp (P, V + 1);
+                  if A then
+                     M.Load_Field (V, X, 0, Shape (P, MT));
+                  end if;
+                  if Rec.Kind = N_Pat_Lit then
+                     Literal (Rec.A, V + 1);
+                     M.Compare_And_Branch (V, V + 1, Ne, Fail);
+                  else
+                     Literal (Get (Rec.A).A, V + 1);
+                     M.Compare_And_Branch
+                       (V, V + 1, Comparison (P_Lt, Signed), Fail);
+                     Literal (Get (Rec.B).A, V + 1);
+                     M.Compare_And_Branch
+                       (V, V + 1,
+                        Comparison ((if Rec.Flags (F_Closed) then P_Gt
+                                     else P_Ge), Signed), Fail);
+                  end if;
+               end;
+            when N_Pat_Or =>
+               declare
+                  Other : constant Label := M.New_Label;
+                  Ok    : constant Label := M.New_Label;
+               begin
+                  Match_Pattern (Rec.A, T, R, Addr, Other);
+                  M.Jump (Ok);
+                  M.Place (Other);
+                  Match_Pattern (Rec.B, T, R, Addr, Fail);
+                  M.Place (Ok);
+               end;
+            when N_Pat_Anon | N_Pat_Composite =>
+               declare
+                  V : constant Natural :=
+                    (if Rec.Kind = N_Pat_Composite then Rec.Sym else 0);
+               begin
+                  if V /= 0 then
+                     Test_Variant (MT, V, X, A, Fail, P);
+                  end if;
+                  if not A then
+                     return;  --  값으로 든 variant: 필드가 없다
+                  end if;
+                  for I in 1 .. Rec.List.Count loop
+                     declare
+                        It    : constant Node_Id := Item (Rec.List, I);
+                        Index : constant Positive :=
+                          (if Rec.Flags (F_Named) then Natural (Get (It).C)
+                           else I);
+                        FT    : constant Type_Id := Field_Type (MT, V, Index);
+                        Off   : constant Natural :=
+                          Field_Offset (MT, V, Index);
+                     begin
+                        Check_Temp (P, X + 1);
+                        M.Add_Immediate (X + 1, X, Off);
+                        if Rec.Flags (F_Named) then
+                           if Get (It).Flags (F_Bind) then
+                              Bind_Portion (Get (It).Sym, FT, X + 1, True,
+                                            It);
+                           end if;
+                           if Get (It).P /= No_Node then
+                              Match_Pattern (Get (It).P, FT, X + 1, True,
+                                             Fail);
+                           end if;
+                        else
+                           Match_Pattern (It, FT, X + 1, True, Fail);
+                        end if;
+                     end;
+                  end loop;
+               end;
+            when others =>
+               Unimplemented (P, "this pattern");
+         end case;
+      end Match_Pattern;
+
+      --  맞출 값을 자리에 둔다: 스칼라면 그 값, 집합체면 그 주소
+      procedure Save_Scrutinee (E : Node_Id; Slot : Natural; R : Temp) is
+         T : constant Type_Id := Type_Of (E);
+      begin
+         case Class_Of (T) is
+            when Nothing =>
+               Effect (E);
+            when Scalar_Class =>
+               Value (E, R);
+               M.Store_Frame (R, Slot, Shape (E, T));
+            when Aggregate_Class =>
+               Value (E, R);
+               M.Store_Frame (R, Slot, Word);
+         end case;
+      end Save_Scrutinee;
+
+      procedure Load_Scrutinee (T : Type_Id; Slot : Natural; R : Temp;
+                                At_N : Node_Id) is
+      begin
+         case Class_Of (T) is
+            when Nothing =>
+               null;
+            when Scalar_Class =>
+               M.Load_Frame (R, Slot, Shape (At_N, T));
+            when Aggregate_Class =>
+               M.Load_Frame (R, Slot, Word);
+         end case;
+      end Load_Scrutinee;
+
+      --  갈래의 값을 R에 (집합체면 N의 자리에 복사)
+      procedure Arm_Value (N, E : Node_Id; R : Temp; Want : Boolean) is
+         T : constant Type_Id := Type_Of (N);
+      begin
+         if E = No_Node then
+            return;
+         elsif not Want then
+            Effect (E);
+            return;
+         end if;
+         Value (E, R);
+         if Is_Aggregate (T) and then Kind (Type_Of (E)) /= Ty_Never then
+            Check_Temp (N, R + 1);
+            M.Frame_Address (R + 1, Node_Temps (N));
+            M.Copy_Memory (R + 1, R, KSA.Size (T));
+         end if;
+      end Arm_Value;
+
+      procedure Finish_Value (N : Node_Id; R : Temp; Want : Boolean) is
+      begin
+         if Want and then Is_Aggregate (Type_Of (N)) then
+            M.Frame_Address (R, Node_Temps (N));
+         end if;
+      end Finish_Value;
+
+      procedure Gen_Match (N : Node_Id; R : Temp; Want : Boolean) is
+         Rec    : constant Node := Get (N);
+         ST     : constant Type_Id := Type_Of (Rec.A);
+         Slot   : constant Natural := Scrut_Slots (N);
+         Done_L : constant Label := M.New_Label;
+      begin
+         Save_Scrutinee (Rec.A, Slot, R);
+         for I in 1 .. Rec.List.Count loop
+            declare
+               Alt    : constant Node := Get (Item (Rec.List, I));
+               Next_L : constant Label := M.New_Label;
+            begin
+               Load_Scrutinee (ST, Slot, R, N);
+               Match_Pattern (Alt.P, ST, R, Is_Aggregate (ST), Next_L);
+               if Alt.A /= No_Node then
+                  Branch (Alt.A, Next_L, When_Pass => False, R => R);
+               end if;
+               Arm_Value (N, Alt.B, R, Want);
+               M.Jump (Done_L);
+               M.Place (Next_L);
+            end;
+         end loop;
+         M.Place (Done_L);
+         Finish_Value (N, R, Want);
+      end Gen_Match;
+
+      --  contract의 한쪽 변형의 페이로드를 바인딩 Pat에
+      procedure Bind_Payload (Pat : Node_Id; ST : Type_Id; Success : Boolean;
+                              Slot : Natural; R : Temp) is
+         V  : constant Positive := Side_Variant (ST, Success);
+         PT : constant Type_Id := Payload_Type (ST, V);
+      begin
+         if Pat = No_Node or else not Is_Aggregate (ST) then
+            return;
+         end if;
+         Load_Scrutinee (ST, Slot, R, Pat);
+         Check_Temp (Pat, R + 1);
+         M.Add_Immediate (R + 1, R, KSA.Variant_Field_Offset (ST, V, 1));
+         Bind_Portion (Get (Pat).Sym, PT, R + 1, True, Pat);
+      end Bind_Payload;
+
+      --  if let, 또는 -> v나 else.e가 붙은 if (§7.3)
+      procedure Gen_If_Pattern (N : Node_Id; R : Temp; Want : Boolean) is
+         Rec    : constant Node := Get (N);
+         ST     : constant Type_Id := Type_Of (Rec.A);
+         Slot   : constant Natural := Scrut_Slots (N);
+         Else_L : constant Label := M.New_Label;
+         Done_L : constant Label := M.New_Label;
+      begin
+         Save_Scrutinee (Rec.A, Slot, R);
+         Load_Scrutinee (ST, Slot, R, N);
+         if Rec.Flags (F_Let) then
+            Match_Pattern (Rec.P, ST, R, Is_Aggregate (ST), Else_L);
+         else
+            Test_Variant (ST, Side_Variant (ST, True), R, Is_Aggregate (ST),
+                          Else_L, N);
+            Bind_Payload (Rec.P, ST, True, Slot, R);
+         end if;
+         Arm_Value (N, Rec.B, R, Want);
+         M.Jump (Done_L);
+         M.Place (Else_L);
+         if Rec.D /= No_Node then
+            if Rec.Flags (F_Let) then
+               Load_Scrutinee (ST, Slot, R, N);
+               Bind_Portion (Get (Rec.D).Sym, ST, R, Is_Aggregate (ST),
+                             Rec.D);
+            else
+               Bind_Payload (Rec.D, ST, False, Slot, R);
+            end if;
+         end if;
+         Arm_Value (N, Rec.C, R, Want);
+         M.Place (Done_L);
+         Finish_Value (N, R, Want);
+      end Gen_If_Pattern;
+
+      function Pattern_If (N : Node_Id) return Boolean is
+        (Get (N).Flags (F_Let) or else Get (N).P /= No_Node
+         or else Get (N).D /= No_Node);
+
+      --  패턴이 있는 let (§4.3)
+      procedure Gen_Let_Pattern (N : Node_Id) is
+         Rec    : constant Node := Get (N);
+         T      : constant Type_Id := Type_Of (N);
+         Slot   : constant Natural := Scrut_Slots (N);
+         Else_L : constant Label := M.New_Label;
+         Done_L : constant Label := M.New_Label;
+      begin
+         Save_Scrutinee (Rec.B, Slot, 0);
+         Load_Scrutinee (T, Slot, 0, N);
+         Match_Pattern (Rec.P, T, 0, Is_Aggregate (T), Else_L);
+         M.Jump (Done_L);
+         M.Place (Else_L);
+         if Rec.C /= No_Node then
+            if Rec.D /= No_Node then
+               Load_Scrutinee (T, Slot, 0, N);
+               Bind_Portion (Get (Rec.D).Sym, T, 0, Is_Aggregate (T), Rec.D);
+            end if;
+            Effect (Rec.C);
+         end if;
+         M.Place (Done_L);
+      end Gen_Let_Pattern;
+
       procedure Value (N : Node_Id; R : Temp) is
          Rec : constant Node := Get (N);
          T   : constant Type_Id := Type_Of (N);
@@ -976,7 +1349,14 @@ package body Emit is
                   end if;
                end;
 
+            when N_Match =>
+               Gen_Match (N, R, Want => True);
+
             when N_If =>
+               if Pattern_If (N) then
+                  Gen_If_Pattern (N, R, Want => True);
+                  return;
+               end if;
                declare
                   Else_L : constant Label := M.New_Label;
                   Done_L : constant Label := M.New_Label;
@@ -1122,6 +1502,8 @@ package body Emit is
                   begin
                      if Kind (Item_N) /= N_Let then
                         Effect (Item_N);
+                     elsif Get (Item_N).P /= No_Node then
+                        Gen_Let_Pattern (Item_N);
                      elsif Get (Item_N).B = No_Node
                        or else Kind (Get (Item_N).B) = N_Unwritten
                      then
@@ -1144,7 +1526,14 @@ package body Emit is
             when N_Airside =>
                Effect (Rec.A);
 
+            when N_Match =>
+               Gen_Match (N, 0, Want => False);
+
             when N_If =>
+               if Pattern_If (N) then
+                  Gen_If_Pattern (N, 0, Want => False);
+                  return;
+               end if;
                declare
                   Else_L : constant Label := M.New_Label;
                   Done_L : constant Label := M.New_Label;
@@ -1167,7 +1556,24 @@ package body Emit is
                begin
                   Loops.Append (L);
                   M.Place (L.Continue_L);
-                  if Rec.Kind = N_While then
+                  if Rec.Kind = N_While and then Rec.P /= No_Node then
+                     declare
+                        ST   : constant Type_Id := Type_Of (Rec.A);
+                        Slot : constant Natural := Scrut_Slots (N);
+                     begin
+                        Save_Scrutinee (Rec.A, Slot, 0);
+                        Load_Scrutinee (ST, Slot, 0, N);
+                        if Rec.Flags (F_Let) then
+                           Match_Pattern (Rec.P, ST, 0, Is_Aggregate (ST),
+                                          L.Exit_L);
+                        else
+                           Test_Variant (ST, Side_Variant (ST, True), 0,
+                                         Is_Aggregate (ST), L.Exit_L, N);
+                           Bind_Payload (Rec.P, ST, True, Slot, 0);
+                        end if;
+                     end;
+                     Effect (Rec.B);
+                  elsif Rec.Kind = N_While then
                      Branch (Rec.A, L.Exit_L, When_Pass => False);
                      Effect (Rec.B);
                   else
@@ -1262,6 +1668,7 @@ package body Emit is
          Frame_Top := 0;
          Node_Temps.Clear;
          Arg_Copies.Clear;
+         Scrut_Slots.Clear;
          for I in 1 .. Count loop
             declare
                P : constant Node_Id := Item (Rec.List, I);

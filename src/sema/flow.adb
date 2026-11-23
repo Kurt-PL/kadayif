@@ -153,6 +153,54 @@ package body Flow is
       end if;
    end Inspect;
 
+   --  패턴이 들이는 바인딩 (or-pattern은 앞쪽만: 뒤쪽은 같은 바인딩)
+   procedure Pattern_Syms (P : Node_Id; Into : in out Symbol_Sets.Set) is
+      R : constant Node := (if P = No_Node then (others => <>) else Get (P));
+   begin
+      case R.Kind is
+         when N_Pat_Ident =>
+            if R.Sym /= 0 then
+               Into.Include (R.Sym);
+            end if;
+         when N_Pat_Bind | N_Pat_Field =>
+            if R.Sym /= 0
+              and then (R.Kind = N_Pat_Bind or else R.Flags (F_Bind))
+            then
+               Into.Include (R.Sym);
+            end if;
+            Pattern_Syms (R.P, Into);
+         when N_Pat_Or =>
+            Pattern_Syms (R.A, Into);
+         when N_Pat_Composite | N_Pat_Anon =>
+            for I in 1 .. R.List.Count loop
+               Pattern_Syms (Item (R.List, I), Into);
+            end loop;
+         when others =>
+            null;
+      end case;
+   end Pattern_Syms;
+
+   --  패턴이 복사할 수 없는 부분을 묶는가: 그러면 매칭이 그것을 옮긴다
+   function Takes (P : Node_Id) return Boolean is
+      Syms : Symbol_Sets.Set;
+   begin
+      Pattern_Syms (P, Syms);
+      return (for some X of Syms =>
+                not Is_Copyable (Type_Id (Symbols.Get
+                                           (Symbols.Symbol_Id (X)).Ty)));
+   end Takes;
+
+   --  패턴의 바인딩을 초기화한다
+   procedure Bind (P : Node_Id; S : in out State) is
+      Syms : Symbol_Sets.Set;
+   begin
+      Pattern_Syms (P, Syms);
+      for X of Syms loop
+         S.Assigned.Exclude (X);
+         Store_Whole (S, X, P);
+      end loop;
+   end Bind;
+
    procedure Walk_List (L : List_Id; S : in out State) is
    begin
       for I in 1 .. L.Count loop
@@ -187,8 +235,13 @@ package body Flow is
          Loops.Append (Ctx);
          Exit_St := Dead_State;
          if R.Kind = N_While then
-            Inspect (R.A, Body_St);
+            if R.P /= No_Node and then Takes (R.P) then
+               Walk (R.A, Body_St);
+            else
+               Inspect (R.A, Body_St);
+            end if;
             Exit_St := Body_St;
+            Bind (R.P, Body_St);
             Walk (R.B, Body_St);
          else
             Walk (R.A, Body_St);
@@ -240,6 +293,24 @@ package body Flow is
                end if;
 
             when N_Let =>
+               if R.P /= No_Node then
+                  --  패턴: 가져가는 부분이 있을 때만 옮긴다
+                  if Takes (R.P) then
+                     Walk (R.B, S);
+                  else
+                     Inspect (R.B, S);
+                  end if;
+                  if R.C /= No_Node then
+                     declare
+                        Else_St : State := S;
+                     begin
+                        Bind (R.D, Else_St);
+                        Walk (R.C, Else_St);
+                     end;
+                  end if;
+                  Bind (R.P, S);
+                  return;
+               end if;
                Walk (R.B, S);
                if R.Sym /= 0 and then not S.Dead then
                   if R.B = No_Node then
@@ -363,13 +434,48 @@ package body Flow is
                Walk (R.A, S);
 
             when N_If =>
-               Inspect (R.A, S);
+               if R.P /= No_Node and then Takes (R.P) then
+                  Walk (R.A, S);
+               else
+                  Inspect (R.A, S);
+               end if;
                declare
                   Else_St : State := S;
                begin
+                  Bind (R.P, S);
                   Walk (R.B, S);
+                  Bind (R.D, Else_St);
                   Walk (R.C, Else_St);
                   S := Merge (S, Else_St);
+               end;
+
+            when N_Match =>
+               if (for some I in 1 .. R.List.Count =>
+                     Takes (Get (Item (R.List, I)).P))
+               then
+                  Walk (R.A, S);
+               else
+                  Inspect (R.A, S);
+               end if;
+               declare
+                  Cur    : State := S;
+                  Result : State := Dead_State;
+               begin
+                  for I in 1 .. R.List.Count loop
+                     declare
+                        Alt : constant Node := Get (Item (R.List, I));
+                        St  : State := Cur;
+                     begin
+                        Bind (Alt.P, St);
+                        if Alt.A /= No_Node then
+                           Inspect (Alt.A, St);
+                           Cur := Merge (Cur, St);
+                        end if;
+                        Walk (Alt.B, St);
+                        Result := Merge (Result, St);
+                     end;
+                  end loop;
+                  S := Result;
                end;
 
             when N_While | N_Loop =>

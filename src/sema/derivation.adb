@@ -483,6 +483,7 @@ package body Derivation is
 
    function Lower (N : Node_Id) return Natural;
    procedure Lower_Stmt (N : Node_Id);
+   function Lower_Branching (N : Node_Id) return Natural;
 
    function Is_Binding (N : Node_Id) return Boolean is
      (Get (N).Sym /= 0
@@ -647,6 +648,126 @@ package body Derivation is
       return Index;
    end Item_Step;
 
+   --  contract의 성공 쪽 변형
+   function Success_Variant (T : Type_Id) return Positive is
+   begin
+      if Kind (T) = Ty_Verdict then
+         return 1;
+      end if;
+      declare
+         C : constant Composite_Info := Info (T);
+      begin
+         for I in C.Variants.First_Index .. C.Variants.Last_Index loop
+            if C.Variants (I).Wild = C.Inverted then
+               return I;
+            end if;
+         end loop;
+      end;
+      return 1;
+   end Success_Variant;
+
+   --  바인딩 Sym에 값 V(타입 T)를 넣는다
+   procedure Bind_Value (Sym : Natural; V : Natural; T : Type_Id;
+                         At_Node : Node_Id) is
+   begin
+      if Sym = 0 then
+         return;
+      end if;
+      Emit ((Op => Op_Store, Node => At_Node,
+             P => (Root_Place, Object_Of (Sym), 0, Empty_Path), Src => V,
+             Ty => T, others => <>));
+   end Bind_Value;
+
+   function Project (V : Natural; S : Natural; T : Type_Id;
+                     At_Node : Node_Id) return Natural is
+   begin
+      if V = 0 or else not Holds_Refs (T) then
+         return 0;
+      end if;
+      declare
+         Dst : constant Natural := New_Reg;
+      begin
+         Emit ((Op => Op_Project, Node => At_Node, Dst => Dst, Src => V,
+                P => (Value_Place, 0, V, Natural_Vectors.To_Vector (S, 1)),
+                Ty => T, others => <>));
+         return Dst;
+      end;
+   end Project;
+
+   --  패턴을 값 V(타입 T)에 적용한다: 바인딩을 채우고, 참조 투명성은
+   --  참조를 거쳐 적재한다 (§4.11.1)
+   procedure Lower_Pattern (P : Node_Id; V0 : Natural; T0 : Type_Id) is
+      R : constant Node := (if P = No_Node then (others => <>) else Get (P));
+      V : Natural := V0;
+      T : Type_Id := T0;
+   begin
+      if P = No_Node then
+         return;
+      end if;
+      if R.Flags (F_Transparent) and then Kind (T0) = Ty_Ref then
+         T := Type_Of (P);
+         V := (if V0 = 0 then 0
+               else Load_Place ((Through_Place, 0, V0, Empty_Path), T, P));
+      end if;
+      case R.Kind is
+         when N_Pat_Ident =>
+            Bind_Value (R.Sym, V, T, P);
+         when N_Pat_Bind =>
+            Bind_Value (R.Sym, V, T, P);
+            Lower_Pattern (R.P, V, T);
+         when N_Pat_Or =>
+            declare
+               Other : constant Natural := New_Label;
+               Done  : constant Natural := New_Label;
+            begin
+               Emit ((Op => Op_Branch, Node => P, Target => Other,
+                      others => <>));
+               Lower_Pattern (R.A, V, T);
+               Emit ((Op => Op_Jump, Node => P, Target => Done,
+                      others => <>));
+               Place_Label (Other);
+               Lower_Pattern (R.B, V, T);
+               Place_Label (Done);
+            end;
+         when N_Pat_Anon =>
+            for I in 1 .. R.List.Count loop
+               declare
+                  FT : constant Type_Id := Step_Type (T, I);
+               begin
+                  Lower_Pattern (Item (R.List, I), Project (V, I, FT, P), FT);
+               end;
+            end loop;
+         when N_Pat_Composite =>
+            declare
+               Base : constant Natural :=
+                 (if Kind (T) = Ty_Verdict or else R.Sym /= 0
+                  then 1000 * R.Sym else 0);
+            begin
+               for I in 1 .. R.List.Count loop
+                  declare
+                     It    : constant Node_Id := Item (R.List, I);
+                     Index : constant Positive :=
+                       (if R.Flags (F_Named) then Natural (Get (It).C) else I);
+                     FT    : constant Type_Id := Step_Type (T, Base + Index);
+                     FV    : constant Natural :=
+                       Project (V, Base + Index, FT, P);
+                  begin
+                     if R.Flags (F_Named) then
+                        if Get (It).Flags (F_Bind) then
+                           Bind_Value (Get (It).Sym, FV, FT, It);
+                        end if;
+                        Lower_Pattern (Get (It).P, FV, FT);
+                     else
+                        Lower_Pattern (It, FV, FT);
+                     end if;
+                  end;
+               end loop;
+            end;
+         when others =>
+            null;
+      end case;
+   end Lower_Pattern;
+
    function Lower_Value (N : Node_Id) return Natural is
       R : constant Node := Get (N);
       T : constant Type_Id := Type_Of (N);
@@ -796,44 +917,105 @@ package body Derivation is
                end;
             end;
 
-         when N_If =>
-            if Kind (R.B) = N_Block then
-               Lower_Stmt (N);
-               return 0;
-            end if;
-            declare
-               Else_L : constant Natural := New_Label;
-               Done_L : constant Natural := New_Label;
-               Dst    : constant Natural :=
-                 (if Holds_Refs (T) then New_Reg else 0);
-               C      : constant Natural := Lower (R.A);
-
-               procedure Arm (E : Node_Id) is
-                  V : constant Natural := Lower (E);
-               begin
-                  if Dst /= 0 and then V /= 0 then
-                     Emit ((Op => Op_Move, Node => E, Dst => Dst, Src => V,
-                            others => <>));
-                  end if;
-               end Arm;
-            begin
-               pragma Unreferenced (C);
-               Emit ((Op => Op_Branch, Node => N, Target => Else_L,
-                      others => <>));
-               Arm (R.B);
-               Emit ((Op => Op_Jump, Node => N, Target => Done_L,
-                      others => <>));
-               Place_Label (Else_L);
-               Arm (R.C);
-               Place_Label (Done_L);
-               return Dst;
-            end;
+         when N_If | N_Match =>
+            return Lower_Branching (N);
 
          when others =>
             Lower_Stmt (N);
             return 0;
       end case;
    end Lower_Value;
+
+   --  if, if let, match: 갈래마다 패턴의 바인딩을 채운다. 값을 내면
+   --  그 레지스터를, 아니면 0을 돌려준다.
+   function Lower_Branching (N : Node_Id) return Natural is
+      R      : constant Node := Get (N);
+      T      : constant Type_Id := Type_Of (N);
+      Dst    : constant Natural := (if Holds_Refs (T) then New_Reg else 0);
+      Done_L : constant Natural := New_Label;
+      ST     : constant Type_Id := Type_Of (R.A);
+      V      : constant Natural := Lower (R.A);
+
+      procedure Arm (E : Node_Id) is
+         X : Natural;
+      begin
+         if E = No_Node then
+            return;
+         end if;
+         X := Lower (E);
+         if Dst /= 0 and then X /= 0 then
+            Emit ((Op => Op_Move, Node => E, Dst => Dst, Src => X,
+                   others => <>));
+         end if;
+      end Arm;
+   begin
+      if R.Kind = N_Match then
+         for I in 1 .. R.List.Count loop
+            declare
+               Alt    : constant Node := Get (Item (R.List, I));
+               Next_L : constant Natural := New_Label;
+            begin
+               if I < R.List.Count or else Alt.A /= No_Node then
+                  Emit ((Op => Op_Branch, Node => N, Target => Next_L,
+                         others => <>));
+               end if;
+               Lower_Pattern (Alt.P, V, ST);
+               if Alt.A /= No_Node then
+                  declare
+                     Ignored : constant Natural := Lower (Alt.A);
+                  begin
+                     Emit ((Op => Op_Branch, Node => N, Target => Next_L,
+                            others => <>));
+                  end;
+               end if;
+               Arm (Alt.B);
+               Emit ((Op => Op_Jump, Node => N, Target => Done_L,
+                      others => <>));
+               Place_Label (Next_L);
+            end;
+         end loop;
+      else
+         declare
+            Else_L : constant Natural := New_Label;
+         begin
+            Emit ((Op => Op_Branch, Node => N, Target => Else_L,
+                   others => <>));
+            if R.Flags (F_Let) then
+               Lower_Pattern (R.P, V, ST);
+            elsif R.P /= No_Node and then Is_Contract (ST) then
+               declare
+                  S : constant Positive := Success_Variant (ST);
+                  PT : constant Type_Id := Step_Type (ST, 1000 * S + 1);
+               begin
+                  Bind_Value (Get (R.P).Sym,
+                              Project (V, 1000 * S + 1, PT, N), PT, R.P);
+               end;
+            end if;
+            Arm (R.B);
+            Emit ((Op => Op_Jump, Node => N, Target => Done_L,
+                   others => <>));
+            Place_Label (Else_L);
+            if R.D /= No_Node then
+               if R.Flags (F_Let) then
+                  Bind_Value (Get (R.D).Sym, V, ST, R.D);
+               elsif Is_Contract (ST) then
+                  declare
+                     S  : constant Positive :=
+                       (if Kind (ST) = Ty_Verdict then 2
+                        else 3 - Success_Variant (ST));
+                     PT : constant Type_Id := Step_Type (ST, 1000 * S + 1);
+                  begin
+                     Bind_Value (Get (R.D).Sym,
+                                 Project (V, 1000 * S + 1, PT, N), PT, R.D);
+                  end;
+               end if;
+            end if;
+            Arm (R.C);
+         end;
+      end if;
+      Place_Label (Done_L);
+      return Dst;
+   end Lower_Branching;
 
    function Lower (N : Node_Id) return Natural is
       V : constant Natural := Lower_Value (N);
@@ -862,6 +1044,31 @@ package body Derivation is
             Pop_Scope;
 
          when N_Let =>
+            if R.P /= No_Node then
+               declare
+                  V      : constant Natural := Lower (R.B);
+                  T      : constant Type_Id := Type_Of (N);
+                  Else_L : constant Natural := New_Label;
+                  Done_L : constant Natural := New_Label;
+               begin
+                  if R.C /= No_Node then
+                     Emit ((Op => Op_Branch, Node => N, Target => Else_L,
+                            others => <>));
+                  end if;
+                  Lower_Pattern (R.P, V, T);
+                  if R.C /= No_Node then
+                     Emit ((Op => Op_Jump, Node => N, Target => Done_L,
+                            others => <>));
+                     Place_Label (Else_L);
+                     if R.D /= No_Node then
+                        Bind_Value (Get (R.D).Sym, V, T, R.D);
+                     end if;
+                     Lower_Stmt (R.C);
+                     Place_Label (Done_L);
+                  end if;
+               end;
+               return;
+            end if;
             declare
                Obj   : constant Positive := Object_Of (R.Sym);
                Saved : constant Natural := Let_Object;
@@ -881,22 +1088,11 @@ package body Derivation is
          when N_Airside =>
             Lower_Stmt (R.A);
 
-         when N_If =>
+         when N_If | N_Match =>
             declare
-               Else_L  : constant Natural := New_Label;
-               Done_L  : constant Natural := New_Label;
-               Ignored : constant Natural := Lower (R.A);
+               Ignored : constant Natural := Lower_Branching (N);
             begin
-               Emit ((Op => Op_Branch, Node => N, Target => Else_L,
-                      others => <>));
-               Lower_Stmt (R.B);
-               Emit ((Op => Op_Jump, Node => N, Target => Done_L,
-                      others => <>));
-               Place_Label (Else_L);
-               if R.C /= No_Node then
-                  Lower_Stmt (R.C);
-               end if;
-               Place_Label (Done_L);
+               null;
             end;
 
          when N_While | N_Loop =>
@@ -908,10 +1104,24 @@ package body Derivation is
                Loops.Append (Loop_Entry'(N, Head, Exits));
                if R.Kind = N_While then
                   declare
-                     Ignored : constant Natural := Lower (R.A);
+                     V  : constant Natural := Lower (R.A);
+                     ST : constant Type_Id := Type_Of (R.A);
                   begin
                      Emit ((Op => Op_Branch, Node => N, Target => Exits,
                             others => <>));
+                     if R.Flags (F_Let) then
+                        Lower_Pattern (R.P, V, ST);
+                     elsif R.P /= No_Node and then Is_Contract (ST) then
+                        declare
+                           S  : constant Positive := Success_Variant (ST);
+                           PT : constant Type_Id :=
+                             Step_Type (ST, 1000 * S + 1);
+                        begin
+                           Bind_Value (Get (R.P).Sym,
+                                       Project (V, 1000 * S + 1, PT, N), PT,
+                                       R.P);
+                        end;
+                     end if;
                   end;
                   Lower_Stmt (R.B);
                else

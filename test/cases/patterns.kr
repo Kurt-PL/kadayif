@@ -1,0 +1,106 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+struct point { x: si4, y: si4 }
+enum shape { circle { si4 }, rect { si4, si4 }, other = wild }
+enum colour { red, green, blue } with copyable;
+
+fn area(s: shape) -> si4 {
+    return match s {
+        let shape::circle.{ r } -> r * r * 3~si4;
+        let shape::rect.{ w, h } -> w * h;
+        shape::other -> 0~si4;
+    };
+}
+
+fn code(c: colour) -> si4 {
+    return match c {
+        colour::red -> 1~si4;
+        colour::green | colour::blue -> 2~si4;
+        ? -> 0~si4;
+    };
+}
+
+fn bucket(v: ui1) -> si4 {
+    return match v {
+        0..10 -> 1~si4;
+        10..=99 -> 2~si4;
+        let n if n == 200~ui1 -> 4~si4;
+        ? -> 3~si4;
+    };
+}
+
+fn destr(p: point) -> si4 {
+    let point.{ .x, .y } = p;
+    let point.{ px = .x, ... } = p;
+    return x * 100~si4 + y * 10~si4 + px;
+}
+
+fn refut(v: verdict[si4, ui1]) -> si4 {
+    // else.bad는 맞지 않은 값 전체를 묶는다 (§4.3)
+    let verdict::Pass.{ n } = v else.bad {
+        return match bad { let verdict::Fail.{ e } -> e as si4; ? -> -1~si4; };
+    };
+    return n;
+}
+
+fn iflet(v: verdict[si4, ui1]) -> si4 {
+    if let verdict::Pass.{ n } = v { return n; } else.bad { return (bad as ?) as si4 - 1~si4; }
+}
+
+fn arrow(v: verdict[si4, ui1]) -> si4 {
+    if v -> n { return n; } else.e { return e as si4 + 1000~si4; }
+}
+
+fn through(p: &point) -> si4 {
+    return match p {
+        point.{ .x @ 0, ... } -> 0~si4;
+        let point.{ .x, .y } -> x + y;
+    };
+}
+
+fn anon(t: .{ si4, si4 }) -> si4 {
+    let .{ a, b } = t;
+    return a - b;
+}
+
+fn countdown(n: si4) -> si4 {
+    let mut v: verdict[si4, void] = verdict::Pass.{ n };
+    let mut total: si4 = 0~si4;
+    while let verdict::Pass.{ k } = v {
+        total += k;
+        v = if k > 1~si4 then verdict::Pass.{ k - 1~si4 } else verdict::Fail.{ void };
+    }
+    return total;
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(area(shape::circle.{ 2~si4 }) as saddr);             // 12
+    show(area(shape::rect.{ 3~si4, 4~si4 }) as saddr);        // 12
+    show(area(shape::other) as saddr);                        // 0
+    show(code(colour::red) as saddr);                         // 1
+    show(code(colour::blue) as saddr);                        // 2
+    show(bucket(5) as saddr);                                 // 1
+    show(bucket(50) as saddr);                                // 2
+    show(bucket(150) as saddr);                               // 3
+    show(bucket(200) as saddr);                               // 4
+    show(destr(point.{ .x = 1~si4, .y = 2~si4 }) as saddr);   // 121
+    show(refut(verdict::Pass.{ 7~si4 }) as saddr);            // 7
+    show(refut(verdict::Fail.{ 9~ui1 }) as saddr);            // 9
+    show(iflet(verdict::Pass.{ 5~si4 }) as saddr);            // 5
+    show(iflet(verdict::Fail.{ 6~ui1 }) as saddr);            // 6
+    show(arrow(verdict::Pass.{ 8~si4 }) as saddr);            // 8
+    show(arrow(verdict::Fail.{ 2~ui1 }) as saddr);            // 1002
+    let p = point.{ .x = 0~si4, .y = 5~si4 };
+    let q = point.{ .x = 3~si4, .y = 5~si4 };
+    show(through(&p) as saddr);                               // 0
+    show(through(&q) as saddr);                               // 8
+    show(anon(.{ 10~si4, 4~si4 }) as saddr);                  // 6
+    show(countdown(4~si4) as saddr);                          // 10
+    return 0;
+}

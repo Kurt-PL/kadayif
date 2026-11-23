@@ -1,0 +1,9 @@
+error - this match is not exhaustive at test/cases/patterns_err.kr on 6:12
+error - this alternative matches no value that the preceding alternatives do not cover at test/cases/patterns_err.kr on 17:9
+error - a let with a refutable pattern needs an else clause at test/cases/patterns_err.kr on 23:5
+error - an irrefutable let shall have no else clause at test/cases/patterns_err.kr on 29:36
+error - field 'y' is not named and the pattern does not end with '...' at test/cases/patterns_err.kr on 35:9
+error - the following pattern does not bind 'a' at test/cases/patterns_err.kr on 42:35
+error - the path of a composite pattern shall denote the matched type 'point' or a variant of it at test/cases/patterns_err.kr on 49:9
+error - this range pattern matches no value at test/cases/patterns_err.kr on 57:9
+error - a filter clause shall not create a store-permitting reference through a name its pattern binds at test/cases/patterns_err.kr on 66:27
