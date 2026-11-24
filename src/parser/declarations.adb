@@ -733,7 +733,47 @@ package body Declarations is
                begin
                   Advance;
                   if Peek = P_LParen then
-                     Unimplemented ("generic implantations (§9.1)");
+                     --  impl_generic_params: generic_clause를 괄호로
+                     declare
+                        G      : Node := Fresh (N_Generic);
+                        Params : Id_Vectors.Vector;
+                     begin
+                        Advance;
+                        loop
+                           declare
+                              GP     : Node := Fresh (N_Gen_Param);
+                              Bounds : Id_Vectors.Vector;
+                           begin
+                              GP.Name := Take_Ident;
+                              if Skip (P_Colon) then
+                                 loop
+                                    declare
+                                       B : Node := Fresh (N_Bound);
+                                    begin
+                                       if Peek in K_Numeric | K_Integer
+                                                | K_Primitive | K_Copyable
+                                       then
+                                          B.Name :=
+                                            Idents.Intern (Current_Text);
+                                          Advance;
+                                       else
+                                          B.A := Parse_Path (In_Type => True);
+                                       end if;
+                                       Bounds.Append (Add (B));
+                                    end;
+                                    exit when not Skip (P_Plus);
+                                 end loop;
+                              end if;
+                              GP.List := Make_List (Bounds);
+                              Params.Append (Add (GP));
+                           end;
+                           exit when not Skip (P_Comma)
+                             or else Peek = P_RParen;
+                        end loop;
+                        Expect (P_RParen);
+                        G.List := Make_List (Params);
+                        N.P := Add (G);
+                     end;
                   end if;
                   N.A := Parse_Type;
                   if Skip (K_As) then

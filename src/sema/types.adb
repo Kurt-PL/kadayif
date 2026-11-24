@@ -379,6 +379,10 @@ package body Types is
       return Make (R);
    end Type_Param;
 
+   function Template_Of (T : Type_Id) return Type_Id is
+     (if Kind (T) = Ty_Composite and then Info (T).Template /= 0
+      then Composite_Type (Info (T).Template) else T);
+
    function Is_Open (T : Type_Id) return Boolean is
       R : Type_Rec;
    begin

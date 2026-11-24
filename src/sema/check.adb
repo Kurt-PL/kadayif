@@ -37,6 +37,11 @@ package body Check is
 
    --  impl 블록 안에서 selftype이 가리키는 타입 (§9.2)
    Current_Selftype : Type_Id := No_Type;
+   Impl_Generics    : Type_Vectors.Vector;
+
+   --  제네릭 impl 블록의 implanted subroutine → 그 블록의 (열린) 대상 타입
+   package Target_Maps is new Ada.Containers.Ordered_Maps (Natural, Type_Id);
+   Impl_Targets : Target_Maps.Map;
 
    --  inherent impl 블록이 타입마다 들인 implanted subroutine (§9.1)
    package Item_Maps is new Ada.Containers.Ordered_Maps
@@ -1431,6 +1436,7 @@ package body Check is
       Deferred_Referents.Clear;
 
       --  protocol의 bound와 항목 (§9.3): impl 블록보다 먼저
+      Impl_Generics.Clear;
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Protocol then
             Declare_Protocol (Item (U.List, I));
@@ -1451,12 +1457,26 @@ package body Check is
                      Declare_Protocol_Impl (N);
                      goto Next_Item;
                   end if;
-                  --  inherent impl 블록 (§9.1)
+                  --  inherent impl 블록 (§9.1). impl(...)이 있으면 그
+                  --  매개변수는 각 implanted subroutine의 타입 매개변수다.
+                  Impl_Generics := Make_Generics (R.P, N);
+                  Push_Generics (Impl_Generics);
                   declare
-                     T : constant Type_Id := Resolve_Type (R.A);
+                     T0 : constant Type_Id := Resolve_Type (R.A);
+                     T  : constant Type_Id :=
+                       (if Impl_Generics.Is_Empty then T0
+                        else Template_Of (T0));
                   begin
-                     Nodes (Positive (N)).Ty := Natural (T);
-                     Current_Selftype := T;
+                     if not Impl_Generics.Is_Empty
+                       and then (Kind (T0) /= Ty_Composite or else T = T0)
+                       and then Kind (T0) /= Ty_Error
+                     then
+                        Unimplemented (N, "generic implantations on types"
+                                       & " other than an instantiation"
+                                       & " (§9.1)");
+                     end if;
+                     Nodes (Positive (N)).Ty := Natural (T0);
+                     Current_Selftype := T0;
                      for J in 1 .. R.List.Count loop
                         declare
                            F   : constant Node_Id := Item (R.List, J);
@@ -1479,7 +1499,10 @@ package body Check is
                               declare
                                  Sym : Symbol := Symbols.Get (S);
                                  Img : String := Image (T);
+                                 FT  : Type_Rec := Get (Type_Id (Sym.Ty));
                               begin
+                                 FT.Generics.Prepend_Vector (Impl_Generics);
+                                 Sym.Ty := Natural (Make (FT));
                                  for C of Img loop
                                     if C not in 'a' .. 'z' | 'A' .. 'Z'
                                                 | '0' .. '9' | '_'
@@ -1494,11 +1517,15 @@ package body Check is
                               end;
                               Nodes (Positive (F)).Sym := Natural (S);
                               Impl_Items.Insert (Key, S);
+                              if not Impl_Generics.Is_Empty then
+                                 Impl_Targets.Include (Natural (S), T0);
+                              end if;
                            end if;
                         end;
                      end loop;
                      Current_Selftype := No_Type;
                   end;
+                  Pop_Generics (Impl_Generics);
                when N_Fn =>
                   declare
                      S : constant Symbol_Id := New_Fn_Symbol (N, False);
@@ -2046,6 +2073,23 @@ package body Check is
          end if;
       else
          Args.Append (No_Type, Ps.Length);
+         --  Type[args]::item: 타입의 인자에서 impl의 매개변수를 정한다
+         if Path /= No_Node and then Get (Path).List.Count >= 2
+           and then Impl_Targets.Contains (Natural (S))
+           and then Get (Item (Get (Path).List, 1)).List.Count > 0
+         then
+            declare
+               First : constant Node := Get (Item (Get (Path).List, 1));
+               TA    : Type_Vectors.Vector;
+               Tgt   : constant Type_Id := Impl_Targets (Natural (S));
+            begin
+               for I in 1 .. First.List.Count loop
+                  TA.Append (Resolve_Type (Item (First.List, I)));
+               end loop;
+               Unify (Tgt, Make_Instance (N, Template_Of (Tgt), TA), Ps,
+                      Args);
+            end;
+         end if;
          --  합성으로 타입이 정해지는 인자부터
          for I in 1 .. Params loop
             if Is_Open (Fn.Params (I))
@@ -2144,16 +2188,48 @@ package body Check is
       end;
    end Protocol_Method;
 
+   --  (e impl P)의 P가 선언한 메서드 (§6.3.3)
+   function Qualified_Method (Q : Node_Id; Name : Idents.Ident;
+                              Report : Boolean := True) return Symbol_Id
+   is
+      Path : constant Node := Get (Get (Q).B);
+      P    : constant Symbol_Id :=
+        (if Path.List.Count = 1
+         then Names.Lookup (Get (Item (Path.List, 1)).Name) else No_Symbol);
+      Key  : constant Long_Long_Integer := Item_Key (0, Name);
+   begin
+      if P = No_Symbol or else Symbols.Get (P).Kind /= Sym_Protocol
+        or else not Protocols.Contains (Natural (P))
+      then
+         if Report then
+            Error (Q, "the path after 'impl' shall denote a protocol");
+         end if;
+         return No_Symbol;
+      elsif not Protocols (Natural (P)).Methods.Contains (Key) then
+         if Report then
+            Error (Q, "'" & Idents.Image (Symbols.Get (P).Name)
+                   & "' declares no method '" & Idents.Image (Name) & "'");
+         end if;
+         return No_Symbol;
+      end if;
+      return Protocols (Natural (P)).Methods (Key);
+   end Qualified_Method;
+
    --  메서드 호출 e.m(args) (§6.3.3): 메서드의 서브루틴을 부르는 호출로
    --  바꾸고, 받는 쪽은 자동 참조로 맞춘다 (§6.3.6)
    function Check_Method_Call (N : Node_Id) return Type_Id is
       R     : constant Node := Get (N);
       F     : constant Node := Get (R.A);
-      Recv  : constant Node_Id := F.A;
+      --  (e impl P).m(args): P가 선언한 m만 본다 (§9.2.1)
+      Qual  : constant Boolean := Kind (F.A) = N_Qualified;
+      Recv  : constant Node_Id := (if Qual then Get (F.A).A else F.A);
       RT    : constant Type_Id := Check_Expr (Recv, No_Type);
       Base  : constant Type_Id :=
         (if Kind (RT) = Ty_Ref then Get (RT).Target else RT);
-      Key   : constant Long_Long_Integer := Item_Key (Base, F.Name);
+      Key   : constant Long_Long_Integer :=
+        (if Impl_Items.Contains (Item_Key (Base, F.Name))
+         then Item_Key (Base, F.Name)
+         else Item_Key (Template_Of (Base), F.Name));
    begin
       --  실패하면 피호출 식은 오류 타입으로 남긴다
       Set_Type (R.A, Error_Type);
@@ -2162,7 +2238,8 @@ package body Check is
       end if;
       declare
          S      : constant Symbol_Id :=
-           (if Impl_Items.Contains (Key) then Impl_Items (Key)
+           (if Qual then Qualified_Method (F.A, F.Name)
+            elsif Impl_Items.Contains (Key) then Impl_Items (Key)
             else Protocol_Method (Base, F.Name, R.A));
       begin
          if S = No_Symbol then
@@ -2171,7 +2248,8 @@ package body Check is
       end;
       declare
          S      : constant Symbol_Id :=
-           (if Impl_Items.Contains (Key) then Impl_Items (Key)
+           (if Qual then Qualified_Method (F.A, F.Name, Report => False)
+            elsif Impl_Items.Contains (Key) then Impl_Items (Key)
             else Protocol_Method (Base, F.Name, R.A));
          Decl   : constant Node := Get (Node_Id (Symbols.Get (S).Decl));
          FT     : constant Type_Id := Type_Id (Symbols.Get (S).Ty);

@@ -131,8 +131,19 @@ package body Expressions is
             declare
                E : constant Node_Id := Parse_Expression;
             begin
-               if Peek = K_Impl then
-                  Unimplemented ("qualified method invocation (§6.3.3)");
+               if Skip (K_Impl) then
+                  declare
+                     Q : Node := Fresh (N_Qualified);
+                  begin
+                     Q.Pos := Nodes (Positive (E)).Pos;
+                     Q.A := E;
+                     Q.B := Declarations.Parse_Path (In_Type => True);
+                     Expect (P_RParen);
+                     if Peek /= P_Dot then
+                        Fail ("expected '.' after a qualified receiver");
+                     end if;
+                     return Add (Q);
+                  end;
                end if;
                Expect (P_RParen);
                return E;

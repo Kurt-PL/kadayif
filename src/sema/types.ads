@@ -162,6 +162,9 @@ package Types is
    function Instantiate (Template : Type_Id; Args : Type_Vectors.Vector)
                          return Type_Id;
 
+   --  복합 타입의 인스턴스면 그 틀, 아니면 T
+   function Template_Of (T : Type_Id) return Type_Id;
+
    --  열린 타입인가: 타입 매개변수가 나타난다
    function Is_Open (T : Type_Id) return Boolean;
 

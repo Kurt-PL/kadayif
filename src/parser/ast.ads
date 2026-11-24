@@ -60,8 +60,12 @@ package AST is
       N_Anon_Type,   --  List: 필드 타입
 
       --  impl_block (§9.1): A: 대상 타입, B: as 절의 protocol 경로,
-      --  List: N_Fn
+      --  P: impl(...)의 매개변수(N_Generic), List: N_Fn
       N_Impl,
+
+      --  (e impl P): qualified method invocation의 받는 쪽 (§6.3.3).
+      --  A: 식, B: protocol 경로
+      N_Qualified,
 
       --  protocol_decl (§9.3): Name, A: bound(N_Gen_Param), List: N_Fn
       --  (본문이 없으면 원형)

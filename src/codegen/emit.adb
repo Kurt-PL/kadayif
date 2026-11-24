@@ -485,12 +485,23 @@ package body Emit is
         (Positive, Instance);
       Instances : Instance_Vectors.Vector;
 
+      function Sub_All (V : Types.Type_Vectors.Vector)
+                        return Types.Type_Vectors.Vector is
+         R : Types.Type_Vectors.Vector := V;
+      begin
+         for A of R loop
+            A := Sub (A);
+         end loop;
+         return R;
+      end Sub_All;
+
       function Request (Callee : Symbol_Id; Args : Types.Type_Vectors.Vector)
                         return String
       is
          Name : Unbounded_String :=
            To_Unbounded_String
-             ("kg_" & Idents.Image (Symbols.Get (Callee).Name));
+             ("kg_" & Idents.Image (Symbols.Get (Callee).Name) & "_"
+              & Img (Natural (Callee)));
       begin
          for A of Args loop
             declare
@@ -517,7 +528,13 @@ package body Emit is
       procedure Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
          Rec    : constant Node := Get (N);
          Callee : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
-         Fn     : constant Type_Rec := Types.Get (Type_Of (Rec.A));
+         Raw    : constant Type_Rec := Types.Get (Type_Of (Rec.A));
+         --  제네릭 서브루틴이면 그 인스턴스의 타입 (§4.10)
+         Fn     : constant Type_Rec :=
+           (if Raw.Generics.Is_Empty then Raw
+            else Types.Get (Types.Substitute
+                              (Type_Of (Rec.A), Raw.Generics,
+                               Sub_All (Check.Instance_Args (N)))));
          Count  : constant Natural := Rec.List.Count;
          Args   : Calling.Arg_Array (1 .. Count);
          Locs   : Calling.Location_Array (1 .. Count);
@@ -1880,7 +1897,19 @@ package body Emit is
          elsif Kind (Item (U.List, I)) = N_Impl then
             --  implanted subroutine (§9.1)
             for J in 1 .. Get (Item (U.List, I)).List.Count loop
-               Function_Body (Item (Get (Item (U.List, I)).List, J));
+               declare
+                  F : constant Node_Id :=
+                    Item (Get (Item (U.List, I)).List, J);
+               begin
+                  --  제네릭 impl의 서브루틴은 인스턴스로만 만든다
+                  if Get (F).Sym /= 0
+                    and then Types.Get (Type_Id (Symbols.Get
+                               (Symbol_Id (Get (F).Sym)).Ty)).Generics
+                               .Is_Empty
+                  then
+                     Function_Body (F);
+                  end if;
+               end;
             end loop;
          end if;
       end loop;
