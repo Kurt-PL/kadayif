@@ -40,13 +40,16 @@ package body Emit is
    function Raw_Type (N : Node_Id) return Type_Id is
      (Sub (Type_Id (Get (N).Ty)));
 
-   --  &T가 &dyn P로 decay하는 식 (§9.6): 그 값은 넓은 참조다
+   --  &T가 &dyn P로 (§9.6), &[T; N]이 &[T]로 (§8.2.5) decay하는 식: 그
+   --  값은 넓은 참조다
    Raw_Node : Node_Id := No_Node;
 
    function Is_Dyn_Decay (N : Node_Id) return Boolean is
      (Check.Decayed (N) /= 0
-      and then Types.Is_Dyn_Ref (Type_Id (Check.Decayed (N)))
-      and then not Types.Is_Dyn_Ref (Raw_Type (N)));
+      and then ((Types.Is_Dyn_Ref (Type_Id (Check.Decayed (N)))
+                 and then not Types.Is_Dyn_Ref (Raw_Type (N)))
+                or else (Kind (Type_Id (Check.Decayed (N))) = Ty_Slice
+                         and then Kind (Raw_Type (N)) = Ty_Ref)));
 
    function Type_Of (N : Node_Id) return Type_Id is
      (if N /= Raw_Node and then Is_Dyn_Decay (N)
@@ -329,7 +332,8 @@ package body Emit is
             end case;
 
             if Is_Dyn_Decay (N) then
-               Dyn_Temps.Include (N, Allocate_Slot (24, 8));
+               Dyn_Temps.Include
+                 (N, Allocate_Slot (KSA.Size (Type_Of (N)), 8));
             end if;
             if R.Kind = N_Call and then Is_Dyn_Call (N) then
                Dyn_Slots.Include (N, Allocate_Slot (24, 8));
@@ -1045,7 +1049,8 @@ package body Emit is
            (R, Interfaces.Unsigned_64'Value (To_String (V)));
       end Literal;
 
-      procedure String_Literal (N : Node_Id; R : Temp) is
+      --  문자열 리터럴이 만드는 permanent object를 내고 그 레이블을 준다
+      function String_Data (N : Node_Id) return String is
          Name : constant String := Data_Label ("kstr" & Img (String_Count));
       begin
          String_Count := String_Count + 1;
@@ -1054,7 +1059,12 @@ package body Emit is
          for C of To_String (Get (N).Text) loop
             Sections.Append (Obj, Sections.Const, Character'Pos (C));
          end loop;
-         M.Data_Address (R, Name);
+         return Name;
+      end String_Data;
+
+      procedure String_Literal (N : Node_Id; R : Temp) is
+      begin
+         M.Data_Address (R, String_Data (N));
       end String_Literal;
 
       --  구성식의 항목 가운데 unwritten이 있는가
@@ -1647,11 +1657,10 @@ package body Emit is
          Check_Temp (N, R);
          if N /= Raw_Node and then Is_Dyn_Decay (N) then
             --  &T → &dyn P: ptr, tyd, prd를 만든다 (§9.6)
+            --  &[T; N] → &[T]: ptr, len을 만든다 (§8.2.5)
             declare
                Saved  : constant Node_Id := Raw_Node;
                Target : constant Type_Id := Types.Get (Raw_Type (N)).Target;
-               P      : constant Natural :=
-                 Types.Get (Types.Get (T).Target).Index;
             begin
                Raw_Node := N;
                Value (N, R);
@@ -1659,10 +1668,18 @@ package body Emit is
                Check_Temp (N, R + 1);
                M.Frame_Address (R + 1, Dyn_Temps (N));
                M.Store_Field (R, R + 1, 0, Word);
-               M.Data_Address (R, Type_Desc (Target));
-               M.Store_Field (R, R + 1, 8, Word);
-               M.Data_Address (R, Proto_Desc (Target, P));
-               M.Store_Field (R, R + 1, 16, Word);
+               if Kind (T) = Ty_Slice then
+                  M.Load_Immediate
+                    (R, Interfaces.Unsigned_64 (Types.Get (Target).Length));
+                  M.Store_Field (R, R + 1, 8, Word);
+               else
+                  M.Data_Address (R, Type_Desc (Target));
+                  M.Store_Field (R, R + 1, 8, Word);
+                  M.Data_Address
+                    (R, Proto_Desc
+                          (Target, Types.Get (Types.Get (T).Target).Index));
+                  M.Store_Field (R, R + 1, 16, Word);
+               end if;
                M.Move (R, R + 1);
             end;
             return;
@@ -1808,7 +1825,13 @@ package body Emit is
                     (if Kind (Base_T) = Ty_Ref then Types.Get (Base_T).Target
                      else Base_T);
                begin
-                  if Kind (Target) = Ty_Array then
+                  if Kind (Base_T) = Ty_Slice then
+                     --  slice 참조의 .ptr, .len (§8.2.5)
+                     Value (Rec.A, R);
+                     M.Load_Field
+                       (R, R, (if Idents.Image (Rec.Name) = "len" then 8
+                               else 0), Word);
+                  elsif Kind (Target) = Ty_Array then
                      if Idents.Image (Rec.Name) = "len" then
                         M.Load_Immediate
                           (R, Interfaces.Unsigned_64
@@ -2227,31 +2250,54 @@ package body Emit is
          M.End_Function;
       end Function_Body;
 
-      --  permanent object: 다중 대입이면 __data, 아니면 __const (§4.5)
+      --  permanent object: 다중 대입이면 __data, 주소를 담으면 로더가
+      --  rebase하는 읽기 전용 데이터, 아니면 __const (§4.5)
       procedure Static_Data (N : Node_Id) is
          Rec   : constant Node := Get (N);
          T     : constant Type_Id := Type_Of (N);
-         Where : constant Sections.Section_Kind :=
-           (if Rec.Flags (F_Mut) then Sections.Data else Sections.Const);
          Cells : Evaluator.Byte_Vectors.Vector;
+         Addrs : Evaluator.Address_Vectors.Vector;
          Good  : Boolean;
          Why   : Unbounded_String;
       begin
-         Evaluator.Evaluate (Rec.B, T, Cells, Good, Why);
+         Evaluator.Evaluate (Rec.B, T, Cells, Addrs, Good, Why);
          if not Good then
             Unimplemented (N, "translation-time evaluation of "
                            & To_String (Why) & " (§6.11)");
          end if;
-         while Sections.Size (Obj, Where) mod Natural'Max (1, KSA.Align (T))
-           /= 0
-         loop
-            Sections.Append (Obj, Where, 0);
-         end loop;
-         Sections.Define (Obj, Static_Label (Rec.Sym), Where,
-                          Sections.Size (Obj, Where), False);
-         for B of Cells loop
-            Sections.Append (Obj, Where, B);
-         end loop;
+         declare
+            Where : constant Sections.Section_Kind :=
+              (if Rec.Flags (F_Mut) then Sections.Data
+               elsif not Addrs.Is_Empty then Sections.Ptr_Data
+               else Sections.Const);
+            Start : Natural;
+         begin
+            while Sections.Size (Obj, Where)
+                    mod Natural'Max (1, KSA.Align (T)) /= 0
+            loop
+               Sections.Append (Obj, Where, 0);
+            end loop;
+            Start := Sections.Size (Obj, Where);
+            Sections.Define (Obj, Static_Label (Rec.Sym), Where, Start,
+                             False);
+            for B of Cells loop
+               Sections.Append (Obj, Where, B);
+            end loop;
+            for A of Addrs loop
+               declare
+                  Target : constant String :=
+                    (case A.Kind is
+                        when Evaluator.To_String => String_Data (A.Node),
+                        when Evaluator.To_Static => Static_Label (A.Sym));
+               begin
+                  Obj.Relocs.Append
+                    (Sections.Relocation'
+                       (Section => Where, Offset => Start + A.Offset,
+                        Kind => Sections.Abs64,
+                        Target => Sections.Lookup (Obj, Target)));
+               end;
+            end loop;
+         end;
       end Static_Data;
 
       U : constant Node := Get (Unit);

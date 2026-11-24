@@ -1701,9 +1701,17 @@ package body Check is
 
    --  decay: 대상 타입이 같고 airside 없이 허용되는 캐스트 (§8.2.3)
    function Decays (From, To : Type_Id) return Boolean is
-     (Kind (From) = Ty_Ref and then Kind (To) = Ty_Ref
-      and then Get (From).Target = Get (To).Target
-      and then Ref_Conversion (From, To) in Same | Landside);
+     ((Kind (From) = Ty_Ref and then Kind (To) = Ty_Ref
+       and then Get (From).Target = Get (To).Target
+       and then Ref_Conversion (From, To) in Same | Landside)
+      --  &[T; N]은 대응하는 slice 참조로 (§8.2.5), 그 앞에 참조 사이의
+      --  decay가 올 수 있다 (§6.8)
+      or else (Kind (From) = Ty_Ref and then Kind (To) = Ty_Slice
+               and then Kind (Get (From).Target) = Ty_Array
+               and then Get (Get (From).Target).Target = Get (To).Target
+               and then Ref_Conversion
+                          (From, Ref (Get (From).Target, Get (To).Ref_Tribe,
+                                      Get (To).Mods)) in Same | Landside));
 
    --  &T는 같은 tribe와 수식자의 &dyn P로 decay한다: T에 P의
    --  implantation이 witnessed될 때 (§9.6)
@@ -3311,10 +3319,10 @@ package body Check is
             Nodes (Positive (N)).Sym := Index;
             return Field_Of (Base, Index).Ty;
          end;
-      elsif Kind (Base) = Ty_Array and then Name = "ptr" then
+      elsif Kind (Base) in Ty_Array | Ty_Slice and then Name = "ptr" then
          --  투영 (§8.2.5). 공유 참조를 거치면 mut이 붙지 않는다.
          return Ref (Get (Base).Target, Unmanaged);
-      elsif Kind (Base) = Ty_Array and then Name = "len" then
+      elsif Kind (Base) in Ty_Array | Ty_Slice and then Name = "len" then
          return Uaddr;
       end if;
       Unimplemented (N, "field expressions on " & Quote (Base) & " (§6.3.2)");
@@ -4959,8 +4967,6 @@ package body Check is
       elsif Has_Exclusive (T) then
          Error (N, "the type of a static declaration shall not be or have"
                 & " an exclusive reference type");
-      elsif Has_Refs (T) then
-         Unimplemented (N, "permanent objects that hold references (§4.5)");
       else
          Evaluator.Evaluate (R.B, T, Cells, Ok, Why);
          if not Ok then

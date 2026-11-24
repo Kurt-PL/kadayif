@@ -1,0 +1,23 @@
+static answer: si4 = 42~si4;
+static mut current: &si4 = &answer;
+
+// 지역 객체를 가리키는 참조는 permanent object에 남을 수 없다
+fn leak() {
+    let x: si4 = 1~si4;
+    airside { current = &x; }
+}
+
+// 매개변수도 마찬가지 (routes가 static으로 보내지 않는다)
+fn leak_param(p: &si4) {
+    airside { current = p; }
+}
+
+// static으로 보내면 된다
+fn keep(p: &si4) routes(p -> static) {
+    airside { current = p; }
+}
+
+// 아직 평가하지 못하는 참조 식: static 안의 필드
+struct pair { a: si4, b: si4 }
+static both: pair = pair.{ .a = 1~si4, .b = 2~si4 };
+static second: &si4 = &both.b;

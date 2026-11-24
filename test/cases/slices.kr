@@ -1,0 +1,23 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+// &[T; N]은 &[T]로 decay한다 (§8.2.5)
+fn length(s: &[ui1]) -> uaddr { return s.len; }
+fn first(s: &[ui1]) -> ui1 { airside { return *s.ptr; } }
+
+static word: &[ui1] = "kurt\0";
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(length("hello") as saddr);         // 5
+    show(first("xyz") as saddr);            // 120
+    let s: &[ui1] = "ab";
+    show(s.len as saddr);                   // 2
+    show(word.len as saddr);                // 5
+    airside { io::printf("%s\n\0".ptr, word.ptr); }   // kurt
+    return 0;
+}

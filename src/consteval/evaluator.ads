@@ -14,6 +14,25 @@ package Evaluator is
    package Byte_Vectors is new Ada.Containers.Vectors
      (Natural, Interfaces.Unsigned_8, Interfaces."=");
 
+   --  결과 안에 놓을 주소 (§4.5): 문자열 리터럴이 만드는 permanent object나
+   --  static 바인딩이 다스리는 permanent object
+   type Address_Kind is (To_String, To_Static);
+   type Address is record
+      Offset : Natural;          --  결과 안의 셀 오프셋
+      Kind   : Address_Kind;
+      Node   : AST.Node_Id;      --  To_String: 리터럴
+      Sym    : Natural;          --  To_Static: static의 심볼
+   end record;
+   package Address_Vectors is new Ada.Containers.Vectors (Positive, Address);
+
+   procedure Evaluate
+     (N     : AST.Node_Id;
+      T     : Types.Type_Id;
+      Cells : out Byte_Vectors.Vector;
+      Addrs : out Address_Vectors.Vector;
+      Ok    : out Boolean;
+      Why   : out Ada.Strings.Unbounded.Unbounded_String);
+
    procedure Evaluate
      (N     : AST.Node_Id;
       T     : Types.Type_Id;

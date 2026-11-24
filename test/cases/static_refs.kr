@@ -1,0 +1,29 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+struct entry { name: &[ui1; 4], value: &si4 }
+
+static answer: si4 = 42~si4;
+static other: si4 = 7~si4;
+static greeting = "hi!\0";
+static first: entry = entry.{ .name = "abc\0", .value = &answer };
+static mut current: &si4 = &answer;
+static raw: %si4 = %answer;
+
+fn pick(e: &entry) -> si4 { return *e.value; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(pick(&first) as saddr);                    // 42
+    airside {
+        io::printf("%s %s\n\0".ptr, greeting, first.name);   // hi! abc
+        show(*current as saddr);                    // 42
+        current = &other;
+        show(*current as saddr);                    // 7
+    }
+    return 0;
+}

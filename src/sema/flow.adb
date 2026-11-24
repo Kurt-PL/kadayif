@@ -168,7 +168,9 @@ package body Flow is
    procedure Inspect (N : Node_Id; S : in out State) is
       Base : constant Natural := Root (N);
    begin
-      if Base = 0 then
+      if Base = 0 and then Static_Base (N) then
+         null;  --  permanent object를 들여다볼 뿐이다
+      elsif Base = 0 then
          Walk (N, S);
       else
          Require_Valid (S, Base, N);
@@ -311,7 +313,7 @@ package body Flow is
                   Static_Load (N);
                elsif Root (N) /= 0 then
                   Load (N, S);
-               elsif Kind (Type_Of (R.A)) = Ty_Ref then
+               elsif Kind (Type_Of (R.A)) in Ty_Ref | Ty_Slice then
                   --  참조 투명성: 참조를 옮기지 않는다
                   Inspect (R.A, S);
                else
@@ -382,7 +384,7 @@ package body Flow is
                case R.Op is
                   when P_Percent =>
                      --  비관리 참조를 만드는 것은 적재가 아니다
-                     if Root (R.A) = 0 then
+                     if Root (R.A) = 0 and then not Static_Base (R.A) then
                         if Get (R.A).Kind = N_Unary then
                            Walk (Get (R.A).A, S);
                         else
@@ -407,6 +409,8 @@ package body Flow is
                      --  객체에는 만들 수 없다
                      if Root (R.A) /= 0 then
                         Require_Valid (S, Root (R.A), R.A);
+                     elsif Static_Base (R.A) then
+                        null;  --  permanent object를 가리킬 뿐이다
                      elsif Get (R.A).Kind = N_Unary
                        and then Get (R.A).Op = P_Star
                      then

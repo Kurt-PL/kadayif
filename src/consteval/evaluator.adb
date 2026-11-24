@@ -1,5 +1,6 @@
 with Ada.Numerics.Big_Numbers.Big_Integers;
 with Check;
+with Symbols; use type Symbols.Symbol_Kind;
 with KSA;
 with Tokens;
 
@@ -13,6 +14,7 @@ package body Evaluator is
 
    Unsupported : exception;
    Reason      : Unbounded_String;
+   Found       : Address_Vectors.Vector;
 
    function Get (N : Node_Id) return Node is (Nodes (Positive (N)));
    function Type_Of (N : Node_Id) return Type_Id is (Type_Id (Get (N).Ty));
@@ -151,10 +153,45 @@ package body Evaluator is
       end if;
    end Eval_Construct;
 
+   --  참조 값: 문자열 리터럴이나 static 바인딩을 가리키는 참조 식
+   procedure Eval_Address (E : Node_Id; Offset : Natural) is
+      R : constant Node := Get (E);
+   begin
+      if Check.Decayed (E) /= 0 then
+         Give_Up ("this conversion of a reference");
+      end if;
+      case R.Kind is
+         when N_String_Lit =>
+            Found.Append (Address'(Offset, To_String, E, 0));
+         when N_Unary =>
+            if R.Op in P_Amp | P_Percent
+              and then Get (R.A).Kind = N_Name and then Get (R.A).Sym /= 0
+              and then Symbols.Get (Symbols.Symbol_Id (Get (R.A).Sym)).Kind
+                       = Symbols.Sym_Static
+            then
+               Found.Append
+                 (Address'(Offset, To_Static, No_Node, Get (R.A).Sym));
+            else
+               Give_Up ("this reference expression");
+            end if;
+         when others =>
+            Give_Up ("this reference expression");
+      end case;
+   end Eval_Address;
+
    procedure Eval (E : Node_Id; T : Type_Id; Offset : Natural;
                    Cells : in out Byte_Vectors.Vector) is
       R : constant Node := Get (E);
    begin
+      if Kind (T) = Ty_Slice and then Check.Decayed (E) /= 0
+        and then R.Kind = N_String_Lit
+      then
+         --  &[ui1; N] → &[ui1]: ptr, len (§8.2.5)
+         Found.Append (Address'(Offset, To_String, E, 0));
+         Put_Int (Cells, Offset + 8, 8,
+                  To_Big_Integer (Get (Get (Type_Of (E)).Target).Length));
+         return;
+      end if;
       case R.Kind is
          when N_Unwritten =>
             null;
@@ -171,6 +208,8 @@ package body Evaluator is
                   Put_Int (Cells, Offset, KSA.Size (T), Int_Expr (E));
                when Ty_Void =>
                   null;
+               when Ty_Ref =>
+                  Eval_Address (E, Offset);
                when Ty_Composite | Ty_Verdict =>
                   if KSA.Size (T) = KSA.Size (KSA.Disc_Type (T)) then
                      --  판별자뿐인 variant의 리터럴은 없다
@@ -188,13 +227,29 @@ package body Evaluator is
       T     : Types.Type_Id;
       Cells : out Byte_Vectors.Vector;
       Ok    : out Boolean;
+      Why   : out Ada.Strings.Unbounded.Unbounded_String)
+   is
+      Addrs : Address_Vectors.Vector;
+   begin
+      Evaluate (N, T, Cells, Addrs, Ok, Why);
+   end Evaluate;
+
+   procedure Evaluate
+     (N     : AST.Node_Id;
+      T     : Types.Type_Id;
+      Cells : out Byte_Vectors.Vector;
+      Addrs : out Address_Vectors.Vector;
+      Ok    : out Boolean;
       Why   : out Ada.Strings.Unbounded.Unbounded_String) is
    begin
+      Found.Clear;
+      Addrs.Clear;
       Cells.Clear;
       Cells.Append (0, Ada.Containers.Count_Type (KSA.Size (T)));
       Ok := True;
       Why := Null_Unbounded_String;
       Eval (N, T, 0, Cells);
+      Addrs := Found;
    exception
       when Unsupported =>
          Ok := False;

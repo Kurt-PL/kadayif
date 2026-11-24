@@ -293,7 +293,18 @@ package body MachO.Executable is
          Data_Pages   : constant Natural := Data_Seg / VM_Page;
          Seg_Size     : constant Natural :=
            (if Has_Data then 22 + 2 * Data_Pages else 0);
-         Imports_Off  : constant Natural := Align (Seg_Info + Seg_Size, 4);
+         --  __DATA 안의 포인터 (참조를 담는 permanent object)
+         RW_Fix       : constant Boolean :=
+           (for some R of Obj.Relocs =>
+              R.Kind = Abs64 and then R.Section = Sections.Data);
+         RW_Index     : constant Natural := (if Has_Data then 3 else 2);
+         RW_Info      : constant Natural := Align (Seg_Info + Seg_Size, 8);
+         RW_Pages     : constant Natural := RW_Seg / VM_Page;
+         RW_Size      : constant Natural :=
+           (if RW_Fix then 22 + 2 * RW_Pages else 0);
+         Imports_Off  : constant Natural :=
+           (if RW_Fix then Align (RW_Info + RW_Size, 4)
+            else Align (Seg_Info + Seg_Size, 4));
          Symbols_Off  : constant Natural := Imports_Off + 4 * N_Imp;
 
          function Import_Name (K : Positive) return String is
@@ -376,7 +387,8 @@ package body MachO.Executable is
                  (A.Offset < B.Offset);
                package Fixup_Sort is new Fixup_Vectors.Generic_Sorting
                  (Before);
-               Fixups : Fixup_Vectors.Vector;
+               Fixups    : Fixup_Vectors.Vector;
+               RW_Fixups : Fixup_Vectors.Vector;
 
                function Undefined_Index (K : Positive) return Natural is
                  (Natural (Locals.Length) + 1 + Natural (Externals.Length)
@@ -412,13 +424,17 @@ package body MachO.Executable is
                   Fixups.Append (Fixup'(8 * (K - 1), True, K - 1));
                end loop;
                for R of Obj.Relocs loop
-                  if R.Kind = Abs64 then
+                  if R.Kind = Abs64 and then R.Section = Ptr_Data then
                      Fixups.Append
                        (Fixup'(PD_Off - Data_Off + R.Offset, False,
                                Addr_Of (R.Target)));
+                  elsif R.Kind = Abs64 and then R.Section = Sections.Data then
+                     RW_Fixups.Append
+                       (Fixup'(R.Offset, False, Addr_Of (R.Target)));
                   end if;
                end loop;
                Fixup_Sort.Sort (Fixups);
+               Fixup_Sort.Sort (RW_Fixups);
 
                --  문자열 표의 크기를 먼저 정한다
                declare
@@ -680,9 +696,38 @@ package body MachO.Executable is
                end if;
                if Has_RW then
                   Pad_To (RW_Off);
-                  for B of Obj.Contents (Sections.Data) loop
-                     Buf.Append (B);
-                  end loop;
+                  declare
+                     Seg : array (0 .. RW_Len - 1) of Unsigned_8;
+                  begin
+                     for I in 0 .. RW_Len - 1 loop
+                        Seg (I) := Obj.Contents (Sections.Data) (I);
+                     end loop;
+                     for I in RW_Fixups.First_Index .. RW_Fixups.Last_Index
+                     loop
+                        declare
+                           F    : constant Fixup := RW_Fixups (I);
+                           Next : Natural := 0;
+                           V    : Unsigned_64;
+                        begin
+                           if I < RW_Fixups.Last_Index
+                             and then RW_Fixups (I + 1).Offset / VM_Page
+                                      = F.Offset / VM_Page
+                           then
+                              Next := (RW_Fixups (I + 1).Offset - F.Offset)
+                                / 4;
+                           end if;
+                           V := Shift_Left (Unsigned_64 (Next), 51)
+                             or (Base + Unsigned_64 (F.Value));
+                           for B in 0 .. 7 loop
+                              Seg (F.Offset + B) :=
+                                Unsigned_8 (Shift_Right (V, 8 * B) and 16#FF#);
+                           end loop;
+                        end;
+                     end loop;
+                     for B of Seg loop
+                        Buf.Append (B);
+                     end loop;
+                  end;
                end if;
                Pad_To (LE_Off);
 
@@ -700,6 +745,7 @@ package body MachO.Executable is
                U32 (N_Segs);
                for S in 0 .. N_Segs - 1 loop
                   U32 ((if Has_Data and then S = 2 then Seg_Info - 32
+                        elsif RW_Fix and then S = RW_Index then RW_Info - 32
                         else 0));
                end loop;
                if Has_Data then
@@ -715,6 +761,28 @@ package body MachO.Executable is
                         Start : Natural := 16#FFFF#;
                      begin
                         for F of Fixups loop
+                           if F.Offset / VM_Page = P then
+                              Start := F.Offset mod VM_Page;
+                              exit;
+                           end if;
+                        end loop;
+                        U16 (Start);
+                     end;
+                  end loop;
+               end if;
+               if RW_Fix then
+                  Pad_To (LE_Off + RW_Info);
+                  U32 (RW_Size);
+                  U16 (VM_Page);
+                  U16 (2);                            --  DYLD_CHAINED_PTR_64
+                  U64 (RW_Off);
+                  U32 (Natural'(0));
+                  U16 (RW_Pages);
+                  for P in 0 .. RW_Pages - 1 loop
+                     declare
+                        Start : Natural := 16#FFFF#;
+                     begin
+                        for F of RW_Fixups loop
                            if F.Offset / VM_Page = P then
                               Start := F.Offset mod VM_Page;
                               exit;
