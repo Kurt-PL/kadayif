@@ -1100,6 +1100,11 @@ package body Check is
             begin
                if Word = "copyable" then
                   C.Copyable := True;
+               elsif Word = "destruct" then
+                  if not C.Generics.Is_Empty then
+                     Unimplemented (WN, "destructors of generic types (§8.8)");
+                  end if;
+                  C.Destruct := Natural (WR.A);
                elsif Word = "variadic" then
                   Unimplemented (WN, "with variadic (§5.11.5)");
                elsif Word = "inv" then
@@ -1134,6 +1139,11 @@ package body Check is
                end if;
             end;
          end loop;
+      end if;
+
+      if C.Copyable and then C.Destruct /= 0 then
+         Error (R.C, "a with clause shall not combine copyable with"
+                & " destruct");
       end if;
 
       --  판별자 타입 (§5.11.2)
@@ -3834,6 +3844,13 @@ package body Check is
                if Kind (T) = Ty_Error then
                   return;
                end if;
+               if Kind (T) = Ty_Composite and then Info (T).Destruct /= 0
+                 and then (R.List.Count > 0 or else R.Flags (F_Braces))
+               then
+                  Error (P, "a destructuring pattern shall not be applied to"
+                         & " a value of " & Quote (T) & ", which declares"
+                         & " with destruct");
+               end if;
                case V.Kind is
                   when V_None =>
                      Set_Type (P, Error_Type);
@@ -5077,6 +5094,25 @@ package body Check is
          end if;
          if Kind (Item (U.List, I)) = N_Fn then
             Analyse_Fn (Item (U.List, I));
+         end if;
+         if Kind (Item (U.List, I)) in N_Struct | N_Enum | N_Contract
+           and then Get (Item (U.List, I)).Sym /= 0
+         then
+            --  소멸자: $mut selftype을 받는 서브루틴 (§8.8)
+            declare
+               T : constant Type_Id := Type_Id (Symbols.Get
+                     (Symbol_Id (Get (Item (U.List, I)).Sym)).Ty);
+               F : constant Natural :=
+                 (if Kind (T) = Ty_Composite then Info (T).Destruct else 0);
+            begin
+               if F /= 0 then
+                  Current_Selftype := T;
+                  Nodes (F).Sym := Natural (New_Fn_Symbol (Node_Id (F),
+                                                           False));
+                  Analyse_Fn (Node_Id (F));
+                  Current_Selftype := No_Type;
+               end if;
+            end;
          end if;
       end loop;
    end Analyse;

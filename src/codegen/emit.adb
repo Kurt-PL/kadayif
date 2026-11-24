@@ -1,4 +1,5 @@
 with Ada.Containers.Ordered_Maps;
+with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Vectors;
 with Ada.Numerics.Big_Numbers.Big_Integers;
 with Ada.Strings.Fixed;
@@ -12,6 +13,7 @@ with Evaluator;
 with KSA;
 with Listing;
 with MachO;
+with Source_Map;
 with Symbols;
 with Targets;
 with Tokens;
@@ -62,7 +64,8 @@ package body Emit is
 
    procedure Unimplemented (N : Node_Id; What : String) is
    begin
-      Diagnostics.Unimplemented (Get (N).Pos, What);
+      Diagnostics.Unimplemented
+        ((if N = No_Node then Source_Map.No_Pos else Get (N).Pos), What);
       raise Stop;
    end Unimplemented;
 
@@ -91,6 +94,40 @@ package body Emit is
 
    function Is_Aggregate (T : Type_Id) return Boolean is
      (Class_Of (T) = Aggregate_Class);
+
+   --  T의 값을 소멸하는 데 할 일이 있는가: with destruct이거나 그런
+   --  구성 객체를 둔다 (§8.8.1)
+   function Needs_Destroy (T : Type_Id) return Boolean is
+   begin
+      case Kind (T) is
+         when Ty_Composite =>
+            if Info (T).Destruct /= 0 then
+               return True;
+            end if;
+            for F of Info (T).Fields loop
+               if Needs_Destroy (F.Ty) then
+                  return True;
+               end if;
+            end loop;
+            for V of Info (T).Variants loop
+               for F of V.Fields loop
+                  if Needs_Destroy (F.Ty) then
+                     return True;
+                  end if;
+               end loop;
+            end loop;
+            return False;
+         when Ty_Anon =>
+            return (for some P of Types.Get (T).Params => Needs_Destroy (P));
+         when Ty_Verdict =>
+            return Needs_Destroy (Types.Get (T).Pass)
+              or else Needs_Destroy (Types.Get (T).Fail);
+         when Ty_Array =>
+            return Needs_Destroy (Types.Get (T).Target);
+         when others =>
+            return False;
+      end case;
+   end Needs_Destroy;
 
    --  객체 식: 바인딩, 필드, 역참조 (투영은 값이다)
    function Object_Expr (N : Node_Id) return Boolean is
@@ -160,10 +197,13 @@ package body Emit is
    type Loop_Labels is record
       Node               : Node_Id;
       Continue_L, Exit_L : Label;
+      Depth              : Natural;   --  들어올 때 Live의 길이
    end record;
    package Loop_Vectors is new Ada.Containers.Vectors (Positive, Loop_Labels);
    package Nat_Vectors is new Ada.Containers.Vectors (Positive, Natural);
    package Slot_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Natural);
+   package Nat_Maps is new Ada.Containers.Ordered_Maps (Natural, Natural);
+   package Node_Sets is new Ada.Containers.Ordered_Sets (Node_Id);
 
    Loops        : Loop_Vectors.Vector;
    Frame_Top    : Natural := 0;
@@ -175,6 +215,13 @@ package body Emit is
    Dyn_Slots    : Slot_Maps.Map;  --  dyn 호출: 넓은 참조, self, 결과 (8씩)
    Dyn_Args     : Slot_Maps.Map;  --  dyn 호출의 인자
    Result_Slot  : Natural := 0;   --  x8로 받은 반환 자리의 주소를 둘 곳
+   Flag_Slots   : Nat_Maps.Map;   --  심볼 → 초기화 플래그의 자리
+   Live         : Nat_Vectors.Vector;  --  범위 안의 플래그 있는 심볼
+   Params_Live  : Nat_Vectors.Vector;  --  플래그 있는 매개변수
+   Consumed     : Node_Sets.Set;  --  옮겨 가는 문맥이 허락한 식
+   Drop_Temps   : Slot_Maps.Map;  --  버리는 스칼라 값을 소멸할 자리
+   Ret_Slot     : Natural := 0;   --  소멸하는 동안 반환값을 둘 곳
+   Destroy_Types : Types.Type_Vectors.Vector;
 
    function Allocate_Slot (Size, Align : Natural) return Natural is
    begin
@@ -273,6 +320,9 @@ package body Emit is
                when N_Let =>
                   if R.P = No_Node then
                      Bind_Slot (R.Sym, Type_Of (N));
+                     if Needs_Destroy (Type_Of (N)) then
+                        Flag_Slots.Include (R.Sym, Allocate_Slot (8, 8));
+                     end if;
                   else
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
@@ -281,6 +331,13 @@ package body Emit is
                     and then (R.Kind /= N_Pat_Field or else R.Flags (F_Bind))
                     and then Symbols.Get (Symbol_Id (R.Sym)).Decl = Natural (N)
                   then
+                     if Needs_Destroy
+                          (Sub (Type_Id (Symbols.Get
+                                           (Symbol_Id (R.Sym)).Ty)))
+                     then
+                        Unimplemented (N, "pattern bindings of values whose"
+                                       & " types have destructors (§8.8)");
+                     end if;
                      Bind_Slot (R.Sym,
                                 Sub (Type_Id (Symbols.Get
                                                 (Symbol_Id (R.Sym)).Ty)));
@@ -295,6 +352,11 @@ package body Emit is
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
                when N_Construct | N_Anon | N_Wild_Construct | N_Call =>
+                  if Needs_Destroy (Type_Of (N))
+                    and then not Is_Aggregate (Type_Of (N))
+                  then
+                     Drop_Temps.Include (N, Allocate_Slot (8, 8));
+                  end if;
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include
                        (N, Allocate_Slot
@@ -403,6 +465,141 @@ package body Emit is
            when others                   => Bit_Xor);
 
       --  E의 값을 Dst + Offset에 둔다 (스칼라는 저장, 집합체는 복사)
+      ------------------------------------------------------------------
+      --  소멸 (§2.2.6, §8.8)
+      --
+      --  소멸자가 있는 타입의 자동 객체와 매개변수마다 초기화 여부를 담는
+      --  플래그를 프레임에 둔다. 범위를 떠날 때(break, continue, return
+      --  포함) 선언의 역순으로, 서브루틴 본문을 떠날 때 매개변수를 위치의
+      --  역순으로, 플래그가 선 객체를 소멸한다. 전이는 원천의 플래그를
+      --  내린다. 이 밖의 문맥에서 그런 값을 옮기는 것은 미구현이다.
+
+      function Destroy_Label (T : Type_Id) return String is
+        ("kdd_" & Img (Natural (T)));
+
+      function Destructor_Label (T : Type_Id) return String is
+        ("kdb_" & Img (Natural (T)));
+
+      --  T의 값을 소멸하는 진입점 (x0: 객체의 주소)
+      function Destroy_Entry (T : Type_Id) return String is
+      begin
+         if not Destroy_Types.Contains (T) then
+            Destroy_Types.Append (T);
+         end if;
+         return Asm_Symbol (Destroy_Label (T));
+      end Destroy_Entry;
+
+      --  Addr가 담은 주소의 T 값을 소멸한다. Temp 0 .. Live - 1을 지킨다.
+      procedure Destroy_Object (T : Type_Id; Addr : Temp; Live_Temps : Temp)
+      is
+      begin
+         for K in 0 .. Integer (Live_Temps) - 1 loop
+            M.Save_Temp (Temp (K));
+         end loop;
+         M.Move_To_Argument (0, Addr);
+         M.Call (Destroy_Entry (T));
+         for K in reverse 0 .. Integer (Live_Temps) - 1 loop
+            M.Restore_Temp (Temp (K));
+         end loop;
+      end Destroy_Object;
+
+      function Sym_Type (Sym : Natural) return Type_Id is
+        (Sub (Type_Id (Symbols.Get (Symbol_Id (Sym)).Ty)));
+
+      procedure Set_Flag (Sym : Natural; On : Boolean; R : Temp) is
+      begin
+         M.Load_Immediate (R, (if On then 1 else 0));
+         M.Store_Frame (R, Flag_Slots (Sym), Word);
+      end Set_Flag;
+
+      --  플래그가 섰으면 내리고 소멸한다. Temp R, R + 1을 쓰고 그 아래는
+      --  지킨다.
+      procedure Destroy_If_Live (Sym : Natural; R : Temp) is
+         Skip : constant Label := M.New_Label;
+      begin
+         M.Load_Frame (R, Flag_Slots (Sym), Word);
+         M.Load_Immediate (R + 1, 0);
+         M.Compare_And_Branch (R, R + 1, Eq, Skip);
+         Set_Flag (Sym, False, R);
+         M.Frame_Address (R, Symbols.Get (Symbol_Id (Sym)).Slot);
+         Destroy_Object (Sym_Type (Sym), R, R);
+         M.Place (Skip);
+      end Destroy_If_Live;
+
+      procedure Destroy_Down_To (Depth : Natural; R : Temp) is
+      begin
+         for I in reverse Depth + 1 .. Natural (Live.Length) loop
+            Destroy_If_Live (Live (I), R);
+         end loop;
+      end Destroy_Down_To;
+
+      procedure Destroy_Params (R : Temp) is
+      begin
+         for I in reverse 1 .. Natural (Params_Live.Length) loop
+            Destroy_If_Live (Params_Live (I), R);
+         end loop;
+      end Destroy_Params;
+
+      function Owns_Flag (E : Node_Id) return Boolean is
+        (Kind (E) = N_Name and then Get (E).Sym /= 0
+         and then Flag_Slots.Contains (Get (E).Sym));
+
+      --  값을 옮겨 가는 문맥 (초기식, 인자, 반환값, 대입, 필드): 소멸자가
+      --  있는 타입이면 옮길 수 있는 식인지 본다
+      procedure Consume (E : Node_Id) is
+      begin
+         if Needs_Destroy (Type_Of (E)) then
+            case Kind (E) is
+               when N_Call | N_Construct | N_Anon | N_Unwritten =>
+                  null;
+               when N_Name =>
+                  if not Owns_Flag (E) then
+                     Unimplemented (E, "transfers of values whose types have"
+                                    & " destructors from this object (§8.8)");
+                  end if;
+               when N_Unary =>
+                  if Get (E).Op /= P_Star then
+                     Unimplemented (E, "transfers of values whose types have"
+                                    & " destructors from this expression"
+                                    & " (§8.8)");
+                  end if;
+               when others =>
+                  Unimplemented (E, "transfers of values whose types have"
+                                 & " destructors from this expression (§8.8)");
+            end case;
+            Consumed.Include (E);
+         end if;
+      end Consume;
+
+      --  옮긴 뒤: 원천이 자동 객체면 무효가 된다 (§8.7)
+      procedure Release (E : Node_Id; R : Temp) is
+      begin
+         if Owns_Flag (E) and then Needs_Destroy (Type_Of (E)) then
+            Set_Flag (Get (E).Sym, False, R);
+         end if;
+      end Release;
+
+      --  가장 가까운 역참조가 비관리 참조를 거치는가: 그런 저장은 아무것도
+      --  소멸하지 않는다 (§8.7)
+      function Through_Unmanaged (E : Node_Id) return Boolean is
+         R : constant Node := Get (E);
+      begin
+         case R.Kind is
+            when N_Field =>
+               if Kind (Type_Of (R.A)) = Ty_Ref then
+                  return Types.Get (Type_Of (R.A)).Ref_Tribe
+                    = Types.Unmanaged;
+               end if;
+               return Through_Unmanaged (R.A);
+            when N_Unary =>
+               return R.Op = P_Star
+                 and then Types.Get (Type_Of (R.A)).Ref_Tribe
+                          = Types.Unmanaged;
+            when others =>
+               return False;
+         end case;
+      end Through_Unmanaged;
+
       procedure Store_Value
         (E : Node_Id; Dst : Temp; Offset : Natural; R : Temp)
       is
@@ -412,6 +609,7 @@ package body Emit is
             --  unwritten의 값은 정하지 않았다: 쓰지 않는다 (§6.2.7)
             return;
          end if;
+         Consume (E);
          case Class_Of (T) is
             when Nothing =>
                Effect (E);
@@ -425,6 +623,7 @@ package body Emit is
                M.Add_Immediate (R + 1, Dst, Offset);
                M.Copy_Memory (R + 1, R, KSA.Size (T));
          end case;
+         Release (E, R);
       end Store_Value;
 
       --  객체 식의 주소. 집합체 값이면 그 값이 있는 곳의 주소.
@@ -690,7 +889,9 @@ package body Emit is
                           Sections.Size (Obj, Sections.Ptr_Data), False);
          Put_Word64 (Sections.Ptr_Data, KSA.Size (R.T));
          Put_Word64 (Sections.Ptr_Data, KSA.Align (R.T));
-         Put_Pointer (Sections.Ptr_Data, Asm_Symbol ("kd_noop"));
+         Put_Pointer (Sections.Ptr_Data,
+                      (if Needs_Destroy (R.T) then Destroy_Entry (R.T)
+                       else Asm_Symbol ("kd_noop")));
          Put_Pointer (Sections.Ptr_Data, Data_Label ("kd_empty"));
       end Emit_Type_Desc;
 
@@ -876,6 +1077,101 @@ package body Emit is
          end if;
       end Dyn_Invoke;
 
+      --  T의 값을 소멸하는 진입점: 소멸자를 부른 뒤 구성 객체를 정한
+      --  순서대로 소멸한다 (§8.8.1)
+      procedure Emit_Destroy (T : Type_Id) is
+         Slot : Natural;
+
+         procedure Part (FT : Type_Id; Off : Natural) is
+         begin
+            if Needs_Destroy (FT) then
+               M.Load_Frame (0, Slot, Word);
+               if Off /= 0 then
+                  M.Add_Immediate (0, 0, Off);
+               end if;
+               M.Move_To_Argument (0, 0);
+               M.Call (Destroy_Entry (FT));
+            end if;
+         end Part;
+
+         function Payload (V : Positive) return Types.Type_Vectors.Vector is
+            R : Types.Type_Vectors.Vector;
+         begin
+            if Kind (T) = Ty_Verdict then
+               R.Append (if V = 1 then Types.Get (T).Pass
+                         else Types.Get (T).Fail);
+            else
+               for F of Types.Variant (T, V).Fields loop
+                  R.Append (F.Ty);
+               end loop;
+            end if;
+            return R;
+         end Payload;
+      begin
+         Frame_Top := 0;
+         Slot := Allocate_Slot (8, 8);
+         M.Begin_Function (Asm_Symbol (Destroy_Label (T)), Global => False,
+                           Frame_Size => 16);
+         M.Move_From_Argument (0, 0);
+         M.Store_Frame (0, Slot, Word);
+         if Kind (T) = Ty_Composite and then Info (T).Destruct /= 0 then
+            M.Move_To_Argument (0, 0);
+            M.Call (Asm_Symbol (Destructor_Label (T)));
+         end if;
+         if Kind (T) = Ty_Anon then
+            for I in reverse 1 .. Natural (Types.Get (T).Params.Length) loop
+               Part (Types.Get (T).Params (I), KSA.Field_Offset (T, I));
+            end loop;
+         elsif Kind (T) = Ty_Array then
+            for I in reverse 0 .. Types.Get (T).Length - 1 loop
+               Part (Types.Get (T).Target,
+                     I * KSA.Size (Types.Get (T).Target));
+            end loop;
+         elsif Is_Variant (T) then
+            declare
+               Count : constant Natural :=
+                 (if Kind (T) = Ty_Verdict then 2
+                  else Natural (Info (T).Variants.Length));
+               Disc  : constant Type_Id := KSA.Disc_Type (T);
+            begin
+               for V in 1 .. Count loop
+                  declare
+                     P    : constant Types.Type_Vectors.Vector := Payload (V);
+                     Skip : constant Label := M.New_Label;
+                     Wild : constant Boolean :=
+                       Kind (T) /= Ty_Verdict
+                       and then Types.Variant (T, V).Wild;
+                  begin
+                     if (for some F of P => Needs_Destroy (F)) then
+                        if Disc /= Void then
+                           M.Load_Frame (1, Slot, Word);
+                           M.Load_Field
+                             (1, 1, 0, Shape (No_Node, Disc));
+                           for W in 1 .. Count loop
+                              if (if Wild then W /= V else W = V) then
+                                 M.Load_Immediate
+                                   (2, Bits (Variant_Value (T, W)));
+                                 M.Compare_And_Branch
+                                   (1, 2, (if Wild then Eq else Ne), Skip);
+                              end if;
+                           end loop;
+                        end if;
+                        for F in reverse 1 .. Natural (P.Length) loop
+                           Part (P (F), KSA.Variant_Field_Offset (T, V, F));
+                        end loop;
+                        M.Place (Skip);
+                     end if;
+                  end;
+               end loop;
+            end;
+         elsif Kind (T) = Ty_Composite then
+            for I in reverse 1 .. Natural (Info (T).Fields.Length) loop
+               Part (Types.Field (T, I).Ty, KSA.Field_Offset (T, I));
+            end loop;
+         end if;
+         M.End_Function;
+      end Emit_Destroy;
+
       procedure Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
          Rec    : constant Node := Get (N);
          Callee : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
@@ -969,7 +1265,9 @@ package body Emit is
          if Count < M.Max_Temps then
             --  인자마다 Temp 하나, 남는 하나는 옮길 때 쓴다
             for I in 1 .. Count loop
+               Consume (Item (Rec.List, I));
                Value (Item (Rec.List, I), Temp (I - 1));
+               Release (Item (Rec.List, I), Temp (I));
             end loop;
             M.Reserve_Outgoing (Stack);
             for I in 1 .. Count loop
@@ -979,7 +1277,9 @@ package body Emit is
             --  Temp가 모자라면 평가하는 대로 스택에 밀어 두었다가 옮긴다.
             --  인자 I는 sp + Stack + 16 * (Count - I)에 있다.
             for I in 1 .. Count loop
+               Consume (Item (Rec.List, I));
                Value (Item (Rec.List, I), 0);
+               Release (Item (Rec.List, I), 1);
                M.Save_Temp (0);
             end loop;
             M.Reserve_Outgoing (Stack);
@@ -1498,6 +1798,10 @@ package body Emit is
       procedure Save_Scrutinee (E : Node_Id; Slot : Natural; R : Temp) is
          T : constant Type_Id := Type_Of (E);
       begin
+         if Needs_Destroy (T) and then Object_Expr (E) then
+            --  객체를 맞출 뿐 옮기지 않는다 (가져가는 바인딩은 미구현)
+            Consumed.Include (E);
+         end if;
          case Class_Of (T) is
             when Nothing =>
                Effect (E);
@@ -1655,6 +1959,10 @@ package body Emit is
          T   : constant Type_Id := Type_Of (N);
       begin
          Check_Temp (N, R);
+         if Needs_Destroy (T) and then not Consumed.Contains (N) then
+            Unimplemented (N, "this use of a value whose type has a"
+                           & " destructor (§8.8)");
+         end if;
          if N /= Raw_Node and then Is_Dyn_Decay (N) then
             --  &T → &dyn P: ptr, tyd, prd를 만든다 (§9.6)
             --  &[T; N] → &[T]: ptr, len을 만든다 (§8.2.5)
@@ -1940,6 +2248,33 @@ package body Emit is
          Place : constant Node := Get (Rec.A);
          T     : constant Type_Id := Type_Of (Rec.A);
       begin
+         if Needs_Destroy (T) then
+            --  저장은 있던 값을 먼저 소멸한다. 비관리 참조를 거친 저장은
+            --  아무것도 소멸하지 않는다 (§8.7).
+            if Kind (Rec.B) = N_Unwritten or else Rec.Op /= P_Eq then
+               Unimplemented (N, "this assignment to an object whose type has"
+                              & " a destructor (§8.8)");
+            end if;
+            Check_Temp (N, 3);
+            Address (Rec.A, 0);
+            Consume (Rec.B);
+            Value (Rec.B, 1);
+            Release (Rec.B, 2);
+            if Owns_Flag (Rec.A) then
+               Destroy_If_Live (Place.Sym, 2);
+            elsif not Through_Unmanaged (Rec.A) then
+               Destroy_Object (T, 0, 2);
+            end if;
+            if Is_Aggregate (T) then
+               M.Copy_Memory (0, 1, KSA.Size (T));
+            else
+               M.Store_Field (1, 0, 0, Shape (Rec.A, T));
+            end if;
+            if Owns_Flag (Rec.A) then
+               Set_Flag (Place.Sym, True, 2);
+            end if;
+            return;
+         end if;
          if Kind (Rec.B) = N_Unwritten then
             --  객체는 정하되 쓰지 않는다 (§6.2.7)
             if (Place.Kind /= N_Name or else Is_Static (Rec.A))
@@ -1990,6 +2325,27 @@ package body Emit is
       procedure Effect (N : Node_Id) is
          Rec : constant Node := Get (N);
       begin
+         if Rec.Kind in N_Call | N_Construct | N_Anon | N_Name
+           and then Needs_Destroy (Type_Of (N))
+         then
+            --  버리는 값: 그 임시 객체를 곧 소멸한다 (§2.2.6)
+            if Rec.Kind = N_Name then
+               if not Owns_Flag (N) then
+                  Unimplemented (N, "transfers of values whose types have"
+                                 & " destructors from this object (§8.8)");
+               end if;
+               Destroy_If_Live (Rec.Sym, 0);
+            else
+               Consumed.Include (N);
+               Value (N, 0);
+               if not Is_Aggregate (Type_Of (N)) then
+                  M.Store_Frame (0, Drop_Temps (N), Shape (N, Type_Of (N)));
+                  M.Frame_Address (0, Drop_Temps (N));
+               end if;
+               Destroy_Object (Type_Of (N), 0, 0);
+            end if;
+            return;
+         end if;
          case Rec.Kind is
             when N_Assign =>
                Assign (N);
@@ -1998,33 +2354,52 @@ package body Emit is
                Invoke (N, 0, Want_Result => False);
 
             when N_Block =>
-               for I in 1 .. Rec.List.Count loop
-                  declare
-                     Item_N : constant Node_Id := Item (Rec.List, I);
-                     T      : constant Type_Id := Type_Of (Item_N);
-                  begin
-                     if Kind (Item_N) /= N_Let then
-                        Effect (Item_N);
-                     elsif Get (Item_N).P /= No_Node then
-                        Gen_Let_Pattern (Item_N);
-                     elsif Get (Item_N).B = No_Node
-                       or else Kind (Get (Item_N).B) = N_Unwritten
-                     then
-                        --  지연 초기화, 또는 쓰지 않는 unwritten
-                        null;
-                     elsif Is_Aggregate (T) then
-                        Value (Get (Item_N).B, 0);
-                        M.Frame_Address (1, Slot_Of (Item_N));
-                        M.Copy_Memory (1, 0, KSA.Size (T));
-                     elsif Class_Of (T) = Scalar_Class then
-                        Value (Get (Item_N).B, 0);
-                        M.Store_Frame
-                          (0, Slot_Of (Item_N), Shape (Item_N, T));
-                     else
-                        Effect (Get (Item_N).B);
-                     end if;
-                  end;
-               end loop;
+               declare
+                  Mark : constant Natural := Natural (Live.Length);
+               begin
+                  for I in 1 .. Rec.List.Count loop
+                     declare
+                        Item_N : constant Node_Id := Item (Rec.List, I);
+                        T      : constant Type_Id := Type_Of (Item_N);
+                        B      : constant Node_Id :=
+                          (if Kind (Item_N) = N_Let then Get (Item_N).B
+                           else No_Node);
+                     begin
+                        if Kind (Item_N) /= N_Let then
+                           Effect (Item_N);
+                        elsif Get (Item_N).P /= No_Node then
+                           Gen_Let_Pattern (Item_N);
+                        elsif B = No_Node or else Kind (B) = N_Unwritten then
+                           --  지연 초기화, 또는 쓰지 않는 unwritten
+                           null;
+                        elsif Is_Aggregate (T) then
+                           Consume (B);
+                           Value (B, 0);
+                           M.Frame_Address (1, Slot_Of (Item_N));
+                           M.Copy_Memory (1, 0, KSA.Size (T));
+                           Release (B, 0);
+                        elsif Class_Of (T) = Scalar_Class then
+                           Consume (B);
+                           Value (B, 0);
+                           M.Store_Frame
+                             (0, Slot_Of (Item_N), Shape (Item_N, T));
+                           Release (B, 0);
+                        else
+                           Effect (B);
+                        end if;
+                        if Kind (Item_N) = N_Let
+                          and then Flag_Slots.Contains (Get (Item_N).Sym)
+                        then
+                           --  초기식(unwritten 포함)이 있으면 초기화됐다
+                           Set_Flag (Get (Item_N).Sym, B /= No_Node, 0);
+                           Live.Append (Get (Item_N).Sym);
+                        end if;
+                     end;
+                  end loop;
+                  --  범위를 떠난다: 선언의 역순으로 (§2.2.6)
+                  Destroy_Down_To (Mark, 0);
+                  Live.Set_Length (Ada.Containers.Count_Type (Mark));
+               end;
 
             when N_Airside =>
                Effect (Rec.A);
@@ -2055,7 +2430,8 @@ package body Emit is
 
             when N_While | N_Loop =>
                declare
-                  L : constant Loop_Labels := (N, M.New_Label, M.New_Label);
+                  L : constant Loop_Labels :=
+                    (N, M.New_Label, M.New_Label, Natural (Live.Length));
                begin
                   Loops.Append (L);
                   M.Place (L.Continue_L);
@@ -2088,40 +2464,70 @@ package body Emit is
                end;
 
             when N_Break =>
+               Destroy_Down_To (Find_Loop (Node_Id (Rec.Sym)).Depth, 0);
                M.Jump (Find_Loop (Node_Id (Rec.Sym)).Exit_L);
             when N_Continue =>
+               Destroy_Down_To (Find_Loop (Node_Id (Rec.Sym)).Depth, 0);
                M.Jump (Find_Loop (Node_Id (Rec.Sym)).Continue_L);
 
             when N_Return =>
-               if Rec.A /= No_Node then
-                  declare
-                     T        : constant Type_Id := Type_Of (Rec.A);
-                     Regs     : Natural;
-                     Indirect : Boolean;
-                  begin
-                     Convention.Return_Location
-                       (KSA.Size (T), Is_Aggregate (T), Regs, Indirect);
-                     if Is_Aggregate (T) then
-                        Value (Rec.A, 0);
-                        if Indirect then
-                           M.Load_Frame (1, Result_Slot, Word);
-                           M.Copy_Memory (1, 0, KSA.Size (T));
+               declare
+                  Drops : constant Boolean :=
+                    not Live.Is_Empty or else not Params_Live.Is_Empty;
+               begin
+                  if Rec.A /= No_Node then
+                     declare
+                        T        : constant Type_Id := Type_Of (Rec.A);
+                        Regs     : Natural;
+                        Indirect : Boolean;
+                     begin
+                        Convention.Return_Location
+                          (KSA.Size (T), Is_Aggregate (T), Regs, Indirect);
+                        Consume (Rec.A);
+                        if Is_Aggregate (T) then
+                           Value (Rec.A, 0);
+                           Release (Rec.A, 1);
+                           if Indirect then
+                              M.Load_Frame (1, Result_Slot, Word);
+                              M.Copy_Memory (1, 0, KSA.Size (T));
+                           elsif Drops then
+                              --  소멸하는 동안 둘 곳으로 (§2.2.6)
+                              M.Frame_Address (1, Ret_Slot);
+                              M.Copy_Memory (1, 0, KSA.Size (T));
+                           end if;
+                        elsif Class_Of (T) = Scalar_Class then
+                           Value (Rec.A, 0);
+                           Release (Rec.A, 1);
+                           if Drops then
+                              M.Store_Frame (0, Ret_Slot, Word);
+                           end if;
                         else
+                           Effect (Rec.A);
+                        end if;
+                        Destroy_Down_To (0, 0);
+                        Destroy_Params (0);
+                        if Is_Aggregate (T) and then not Indirect then
+                           if Drops then
+                              M.Frame_Address (0, Ret_Slot);
+                           end if;
                            for K in 0 .. Regs - 1 loop
                               M.Load_Bytes
                                 (1, 0, 8 * K,
                                  Natural'Min (8, KSA.Size (T) - 8 * K));
                               M.Move_To_Argument (K, 1);
                            end loop;
+                        elsif Class_Of (T) = Scalar_Class then
+                           if Drops then
+                              M.Load_Frame (0, Ret_Slot, Word);
+                           end if;
+                           M.Move_To_Result (0);
                         end if;
-                     elsif Class_Of (T) = Scalar_Class then
-                        Value (Rec.A, 0);
-                        M.Move_To_Result (0);
-                     else
-                        Effect (Rec.A);
-                     end if;
-                  end;
-               end if;
+                     end;
+                  else
+                     Destroy_Down_To (0, 0);
+                     Destroy_Params (0);
+                  end if;
+               end;
                M.Jump_To_Return;
 
             when N_Int_Lit | N_Char_Lit | N_String_Lit | N_Name =>
@@ -2175,12 +2581,21 @@ package body Emit is
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
          Dyn_Args.Clear;
+         Flag_Slots.Clear;
+         Live.Clear;
+         Params_Live.Clear;
+         Consumed.Clear;
+         Drop_Temps.Clear;
          for I in 1 .. Count loop
             declare
                P : constant Node_Id := Item (Rec.List, I);
                T : constant Type_Id := Type_Of (P);
             begin
                Bind_Slot (Get (P).Sym, T);
+               if Needs_Destroy (T) then
+                  Flag_Slots.Include (Get (P).Sym, Allocate_Slot (8, 8));
+                  Params_Live.Append (Get (P).Sym);
+               end if;
                Args (I) := (Size      => KSA.Size (T),
                             Variadic  => False,
                             Aggregate => Is_Aggregate (T));
@@ -2193,6 +2608,9 @@ package body Emit is
             Result_Slot := Allocate_Slot (8, 8);
          end if;
          Allocate_Frame (Rec.B);
+         if not Flag_Slots.Is_Empty then
+            Ret_Slot := Allocate_Slot (16, 8);
+         end if;
          Convention.Lay_Out (Args, Locs, Stack);
 
          M.Begin_Function
@@ -2246,7 +2664,12 @@ package body Emit is
                end if;
             end;
          end loop;
+         for S of Params_Live loop
+            Set_Flag (S, True, 0);
+         end loop;
          Effect (Rec.B);
+         --  본문을 떠난다: 매개변수를 위치의 역순으로 (§2.2.6)
+         Destroy_Params (0);
          M.End_Function;
       end Function_Body;
 
@@ -2336,7 +2759,7 @@ package body Emit is
          end if;
       end loop;
       declare
-         Next, Next_T, Next_P, Next_K : Positive := 1;
+         Next, Next_T, Next_P, Next_K, Next_D : Positive := 1;
       begin
          loop
             while Next <= Instances.Last_Index loop
@@ -2365,10 +2788,24 @@ package body Emit is
                Emit_Thunk (Thunks (Next_K));
                Next_K := Next_K + 1;
             end loop;
+            while Next_D <= Destroy_Types.Last_Index loop
+               declare
+                  T : constant Type_Id := Destroy_Types (Next_D);
+               begin
+                  Emit_Destroy (T);
+                  if Kind (T) = Ty_Composite and then Info (T).Destruct /= 0
+                  then
+                     Function_Body (Node_Id (Info (T).Destruct),
+                                    Destructor_Label (T));
+                  end if;
+               end;
+               Next_D := Next_D + 1;
+            end loop;
             exit when Next > Instances.Last_Index
               and then Next_P > Proto_Descs.Last_Index
               and then Next_T > Type_Descs.Last_Index
-              and then Next_K > Thunks.Last_Index;
+              and then Next_K > Thunks.Last_Index
+              and then Next_D > Destroy_Types.Last_Index;
          end loop;
       end;
       OK := True;

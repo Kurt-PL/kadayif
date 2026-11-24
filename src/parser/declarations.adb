@@ -493,7 +493,28 @@ package body Declarations is
             end if;
             Expect (P_RParen);
          elsif Is_Context_Word ("destruct") then
-            Unimplemented ("destructors (§8.8)");
+            --  블록은 fn destruct($mut self) 본문이다 (§8.8)
+            I.Name := Take_Ident;
+            declare
+               F    : Node := Fresh (N_Fn);
+               P    : Node := Fresh (N_Param);
+               R    : Node := Fresh (N_Ref_Type);
+               Path : Node := Fresh (N_Path);
+               Seg  : Node := Fresh (N_Segment);
+            begin
+               F.Name := Idents.Intern ("destruct");
+               P.Name := Idents.Intern ("self");
+               P.Flags (F_Self) := True;
+               Seg.Name := Idents.Intern ("selftype");
+               Path.List := Make_List (Id_Vectors.To_Vector (Add (Seg), 1));
+               R.Op := P_Dollar;
+               R.Flags (F_Mut) := True;
+               R.A := Add (Path);
+               P.A := Add (R);
+               F.List := Make_List (Id_Vectors.To_Vector (Add (P), 1));
+               F.B := Statements.Parse_Block;
+               I.A := Add (F);
+            end;
          else
             Fail ("expected with item");
          end if;

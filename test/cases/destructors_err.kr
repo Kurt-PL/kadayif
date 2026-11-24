@@ -1,0 +1,15 @@
+struct res { fd: si4 } with destruct { };
+struct both { r: res, n: si4 }
+
+// copyable과 destruct는 함께 쓸 수 없다
+struct bad { v: si4 } with { copyable, destruct { } }
+
+// with destruct인 타입에 destructuring pattern
+fn peek(r: &res) -> si4 {
+    let res.{ .fd } = r;
+    return fd;
+}
+
+// with destruct인 타입의 구성 객체를 옮길 수 없다
+struct holder { inner: res } with destruct { };
+fn steal(h: holder) -> res { return h.inner; }

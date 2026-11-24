@@ -157,8 +157,27 @@ package body Flow is
    --  값을 내는 적재. 복사할 수 없으면 원천의 바깥 객체를 무효로 한다.
    procedure Load (N : Node_Id; S : in out State) is
       Base : constant Natural := Root (N);
+      Part : Node_Id := N;
    begin
       Require_Valid (S, Base, N);
+      if not Silent and then not Is_Copyable (Type_Of (N)) then
+         --  소멸자가 with destruct인 타입의 객체에서 꺼내는 전이 (§8.7)
+         while Get (Part).Kind = N_Field
+           and then Kind (Type_Of (Get (Part).A)) /= Ty_Ref
+         loop
+            Part := Get (Part).A;
+            if Kind (Type_Of (Part)) = Ty_Composite
+              and then Info (Type_Of (Part)).Destruct /= 0
+            then
+               Diagnostics.Error
+                 (Get (N).Pos, "a value cannot be transferred out of a"
+                  & " constituent of an object of type '"
+                  & Image (Type_Of (Part)) & "', which declares with"
+                  & " destruct");
+               exit;
+            end if;
+         end loop;
+      end if;
       if not S.Dead and then not Is_Copyable (Type_Of (N)) then
          S.Invalid.Include (Base);
       end if;

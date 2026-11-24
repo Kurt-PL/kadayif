@@ -1,0 +1,61 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn say(tag: si4, v: si4) {
+    airside { io::printf("%d %d\n\0".ptr, tag, v); }
+}
+
+struct noisy { id: si4 } with destruct { say(0~si4, self.id); };
+
+// 구성 객체: 소멸자 뒤에 필드를 선언의 역순으로 (§8.8.1)
+struct pair { a: noisy, b: noisy } with destruct { say(1~si4, 0~si4); };
+
+enum slot { empty, full { noisy } }
+
+fn make(id: si4) -> noisy { return noisy.{ .id = id }; }
+
+fn drop(x: pair) {}
+
+fn early(flag: si4) -> si4 {
+    let g = make(30~si4);
+    if flag > 0~si4 {
+        return 7~si4;          // g를 소멸하고 반환
+    }
+    let h = make(31~si4);
+    return 8~si4;              // h, g의 순서
+}
+
+fn take(n: noisy) { say(2~si4, n.id); }   // n은 본문 끝에서 소멸
+
+// 관리 참조를 거친 저장은 있던 값을 먼저 소멸한다 (§8.7)
+fn replace(r: $mut noisy) { *r = make(50~si4); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    {
+        let x = make(1~si4);
+        let y = make(2~si4);
+    }                                       // 2, 1
+    make(3~si4);                            // 3 (버린 임시 객체)
+    let p = pair.{ .a = make(4~si4), .b = make(5~si4) };
+    drop(p);                                // 1 0, 5, 4
+    let m = make(6~si4);
+    take(m);                                // 2 6, 6
+    say(3~si4, early(1~si4));               // 30, 3 7
+    say(3~si4, early(0~si4));               // 31, 30, 3 8
+    let mut i: si4 = 0~si4;
+    while i < 2~si4 {
+        let k = make(10~si4 + i);
+        i += 1~si4;
+        if i == 2~si4 { break; }
+    }                                       // 10, 11
+    let mut v = make(20~si4);
+    v = make(21~si4);                       // 20
+    let s = slot::full.{ make(40~si4) };
+    let e = slot::empty;
+    let mut w = make(51~si4);
+    replace($mut w);                        // 51
+    let z = make(60~si4);
+    if argc > 5 { take(z); }                // 옮기지 않은 갈래: z는 남는다
+    return 0;                               // z(60), w(50), e, s(40), v(21)
+}

@@ -1,0 +1,3 @@
+error - a with clause shall not combine copyable with destruct at test/cases/destructors_err.kr on 5:23
+error - a destructuring pattern shall not be applied to a value of 'res', which declares with destruct at test/cases/destructors_err.kr on 9:9
+error - a value cannot be transferred out of a constituent of an object of type 'holder', which declares with destruct at test/cases/destructors_err.kr on 15:38
