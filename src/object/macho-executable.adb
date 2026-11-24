@@ -181,6 +181,7 @@ package body MachO.Executable is
       for R of Obj.Relocs loop
          if not Obj.Symbols (R.Target).Defined then
             if R.Kind /= Branch26 then
+               --  Abs64도: 디스크립터는 이 번역 단위의 것만 가리킨다
                Diagnostics.Report
                  (Diagnostics.Error,
                   "unimplemented: data imported through #extern (§10.5)");
@@ -236,7 +237,9 @@ package body MachO.Executable is
 
       declare
          N_Imp    : constant Natural := Natural (Imports.Length);
-         Has_Data : constant Boolean := N_Imp > 0;
+         PD_Len   : constant Natural := Size (Obj, Sections.Ptr_Data);
+         Has_PD   : constant Boolean := PD_Len > 0;
+         Has_Data : constant Boolean := N_Imp > 0 or else Has_PD;
          Has_RW   : constant Boolean := Size (Obj, Sections.Data) > 0;
          N_Segs   : constant Natural :=
            3 + (if Has_Data then 1 else 0) + (if Has_RW then 1 else 0);
@@ -251,7 +254,8 @@ package body MachO.Executable is
          N_Cmds : constant Natural :=
            N_Segs + 7 + Natural (Dylibs.Length) + Natural (Rpaths.Length);
          Cmds : constant Natural :=
-           72 + (72 + 3 * 80) + (if Has_Data then 72 + 80 else 0)
+           72 + (72 + 3 * 80)
+           + (if Has_Data then 72 + 80 + (if Has_PD then 80 else 0) else 0)
            + (if Has_RW then 72 + 80 else 0) + 72
            + 16 + 24 + 80 + Dylinker_Cmd + 24 + 24 + Dylib_Cmds + Rpath_Cmds
            + 16;
@@ -269,8 +273,10 @@ package body MachO.Executable is
          --  __DATA_CONST: __got
          Data_Off  : constant Natural := Text_Seg;
          Got_Len   : constant Natural := 8 * N_Imp;
+         PD_Off    : constant Natural := Align (Data_Off + Got_Len, 16);
          Data_Seg  : constant Natural :=
-           (if Has_Data then Align (Got_Len, VM_Page) else 0);
+           (if Has_Data then Align (PD_Off + PD_Len - Data_Off, VM_Page)
+            else 0);
 
          --  __DATA: __data (permanent object, §2.2.6)
          RW_Off    : constant Natural := Data_Off + Data_Seg;
@@ -353,7 +359,24 @@ package body MachO.Executable is
                   + (case Obj.Symbols (I).Section is
                        when Text  => Text_Off,
                        when Const => Const_Off,
-                       when Sections.Data => RW_Off));
+                       when Sections.Data => RW_Off,
+                       when Ptr_Data => PD_Off));
+
+               --  __DATA_CONST 안의 포인터 자리 (세그먼트 기준 오프셋 순)
+               type Fixup is record
+                  Offset : Natural;
+                  Bind   : Boolean;
+                  --  바인드면 가져온 것의 번호, 아니면 가리키는 곳의
+                  --  파일 오프셋
+                  Value  : Natural;
+               end record;
+               package Fixup_Vectors is new Ada.Containers.Vectors
+                 (Positive, Fixup);
+               function Before (A, B : Fixup) return Boolean is
+                 (A.Offset < B.Offset);
+               package Fixup_Sort is new Fixup_Vectors.Generic_Sorting
+                 (Before);
+               Fixups : Fixup_Vectors.Vector;
 
                function Undefined_Index (K : Positive) return Natural is
                  (Natural (Locals.Length) + 1 + Natural (Externals.Length)
@@ -377,12 +400,26 @@ package body MachO.Executable is
                          (case Obj.Symbols (I).Section is
                             when Text  => 1,
                             when Const => 3,
+                            when Ptr_Data => 5,
                             when Sections.Data =>
-                              (if Has_Data then 5 else 4)),
+                              (if Has_Data then (if Has_PD then 6 else 5)
+                               else 4)),
                          0, Base + Unsigned_64 (Addr_Of (I)));
                end Defined_Nlist;
 
             begin
+               for K in 1 .. N_Imp loop
+                  Fixups.Append (Fixup'(8 * (K - 1), True, K - 1));
+               end loop;
+               for R of Obj.Relocs loop
+                  if R.Kind = Abs64 then
+                     Fixups.Append
+                       (Fixup'(PD_Off - Data_Off + R.Offset, False,
+                               Addr_Of (R.Target)));
+                  end if;
+               end loop;
+               Fixup_Sort.Sort (Fixups);
+
                --  문자열 표의 크기를 먼저 정한다
                declare
                   Total : Natural := 1 + Header_Name'Length + 1;
@@ -408,27 +445,31 @@ package body MachO.Executable is
                --  재배치 적용 (파일 오프셋 = 가상 주소 - Base)
 
                for R of Obj.Relocs loop
-                  declare
-                     P : constant Natural := Text_Off + R.Offset;
-                     T : Natural;
-                     W : Unsigned_32 := Word_At (Code, R.Offset);
-                  begin
-                     if Obj.Symbols (R.Target).Defined then
-                        T := Addr_Of (R.Target);
-                     else
-                        T := Stubs_Off + 12 * (Imports.Find_Index (R.Target)
-                                               - 1);
-                     end if;
-                     case R.Kind is
-                        when Branch26 =>
-                           W := E.Patch_Branch (W, (T - P) / 4);
-                        when Page21 =>
-                           W := E.Patch_Page (W, T / 4096 - P / 4096);
-                        when Page_Off12 =>
-                           W := E.Patch_Imm12 (W, T mod 4096);
-                     end case;
-                     Put_Word (Code, R.Offset, W);
-                  end;
+                  if R.Kind /= Abs64 then
+                     declare
+                        P : constant Natural := Text_Off + R.Offset;
+                        T : Natural;
+                        W : Unsigned_32 := Word_At (Code, R.Offset);
+                     begin
+                        if Obj.Symbols (R.Target).Defined then
+                           T := Addr_Of (R.Target);
+                        else
+                           T := Stubs_Off + 12 * (Imports.Find_Index (R.Target)
+                                                  - 1);
+                        end if;
+                        case R.Kind is
+                           when Branch26 =>
+                              W := E.Patch_Branch (W, (T - P) / 4);
+                           when Page21 =>
+                              W := E.Patch_Page (W, T / 4096 - P / 4096);
+                           when Page_Off12 =>
+                              W := E.Patch_Imm12 (W, T mod 4096);
+                           when Abs64 =>
+                              null;
+                        end case;
+                        Put_Word (Code, R.Offset, W);
+                     end;
+                  end if;
                end loop;
 
                ---------------------------------------------------------
@@ -455,10 +496,14 @@ package body MachO.Executable is
                if Has_Data then
                   --  SG_READ_ONLY: 바인딩을 마치면 읽기 전용
                   Segment ("__DATA_CONST", Base + Unsigned_64 (Data_Off),
-                           Unsigned_64 (Data_Seg), Data_Off, Data_Seg, 3, 1,
-                           16#10#);
+                           Unsigned_64 (Data_Seg), Data_Off, Data_Seg, 3,
+                           (if Has_PD then 2 else 1), 16#10#);
                   Section ("__got", "__DATA_CONST", Data_Off, Got_Len, 3,
                            16#6#, N_Imp);
+                  if Has_PD then
+                     Section ("__const", "__DATA_CONST", PD_Off, PD_Len, 4,
+                              0);
+                  end if;
                end if;
                if Has_RW then
                   Segment ("__DATA", Base + Unsigned_64 (RW_Off),
@@ -587,13 +632,52 @@ package body MachO.Executable is
                end loop;
                Pad_To (Text_Seg);
 
-               --  GOT: DYLD_CHAINED_PTR_64 바인드. next는 4바이트 단위.
-               for K in 1 .. N_Imp loop
-                  U64 (Shift_Left (Unsigned_64'(1), 63)
-                       or Shift_Left (Unsigned_64 (if K < N_Imp then 2
-                                                   else 0), 51)
-                       or Unsigned_64 (K - 1));
-               end loop;
+               --  __DATA_CONST: GOT의 바인드와 __const의 rebase를 한
+               --  사슬로 (DYLD_CHAINED_PTR_64, next는 4바이트 단위)
+               if Has_Data then
+                  declare
+                     Seg : array (0 .. Data_Seg - 1) of Unsigned_8 :=
+                       [others => 0];
+                     procedure Put64 (At_Off : Natural; V : Unsigned_64) is
+                     begin
+                        for I in 0 .. 7 loop
+                           Seg (At_Off + I) :=
+                             Unsigned_8 (Shift_Right (V, 8 * I) and 16#FF#);
+                        end loop;
+                     end Put64;
+                  begin
+                     for I in 0 .. PD_Len - 1 loop
+                        Seg (PD_Off - Data_Off + I) :=
+                          Obj.Contents (Ptr_Data) (I);
+                     end loop;
+                     for I in Fixups.First_Index .. Fixups.Last_Index loop
+                        declare
+                           F    : constant Fixup := Fixups (I);
+                           Next : Natural := 0;
+                        begin
+                           if I < Fixups.Last_Index
+                             and then Fixups (I + 1).Offset / VM_Page
+                                      = F.Offset / VM_Page
+                           then
+                              Next := (Fixups (I + 1).Offset - F.Offset) / 4;
+                           end if;
+                           if F.Bind then
+                              Put64 (F.Offset,
+                                     Shift_Left (Unsigned_64'(1), 63)
+                                     or Shift_Left (Unsigned_64 (Next), 51)
+                                     or Unsigned_64 (F.Value));
+                           else
+                              Put64 (F.Offset,
+                                     Shift_Left (Unsigned_64 (Next), 51)
+                                     or (Base + Unsigned_64 (F.Value)));
+                           end if;
+                        end;
+                     end loop;
+                     for B of Seg loop
+                        Buf.Append (B);
+                     end loop;
+                  end;
+               end if;
                if Has_RW then
                   Pad_To (RW_Off);
                   for B of Obj.Contents (Sections.Data) loop
@@ -626,8 +710,18 @@ package body MachO.Executable is
                   U64 (Data_Off);
                   U32 (Natural'(0));
                   U16 (Data_Pages);
-                  for P in 1 .. Data_Pages loop
-                     U16 (if P = 1 then 0 else 16#FFFF#);
+                  for P in 0 .. Data_Pages - 1 loop
+                     declare
+                        Start : Natural := 16#FFFF#;
+                     begin
+                        for F of Fixups loop
+                           if F.Offset / VM_Page = P then
+                              Start := F.Offset mod VM_Page;
+                              exit;
+                           end if;
+                        end loop;
+                        U16 (Start);
+                     end;
                   end loop;
                end if;
                Pad_To (LE_Off + Imports_Off);

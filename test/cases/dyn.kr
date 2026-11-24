@@ -1,0 +1,45 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+protocol shape {
+    fn area(&self) -> si4;
+    fn scaled(&self, k: si4) -> si4 { return self.area() * k; }
+}
+
+protocol labelled: shape {
+    fn label(&self) -> si4;
+}
+
+struct square { side: si4 }
+struct rect { w: si4, h: si4 }
+
+impl square as shape {
+    fn area(&self) -> si4 { return self.side * self.side; }
+}
+impl rect as shape {
+    fn area(&self) -> si4 { return self.w * self.h; }
+    fn scaled(&self, k: si4) -> si4 { return k; }
+}
+impl square as labelled {
+    fn label(&self) -> si4 { return 77~si4; }
+}
+
+fn total(a: &dyn shape, b: &dyn shape) -> si4 { return a.area() + b.area(); }
+fn via_super(x: &dyn labelled) -> si4 { return x.label() + x.area(); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let s = square.{ .side = 4~si4 };
+    let r = rect.{ .w = 2~si4, .h = 3~si4 };
+    show(total(&s, &r) as saddr);        // 22
+    let d: &dyn shape = &s;
+    show(d.scaled(10~si4) as saddr);     // 160 (기본 본문)
+    let e: &dyn shape = &r;
+    show(e.scaled(10~si4) as saddr);     // 10 (impl이 준 본문)
+    show(via_super(&s) as saddr);        // 93
+    return 0;
+}

@@ -13,5 +13,6 @@ package ELF is
    Text_Section  : constant String := ".text";
    Const_Section : constant String := ".section .rodata";
    Data_Section  : constant String := ".data";
+   Ptr_Data_Section : constant String := ".section .data.rel.ro";
 
 end ELF;

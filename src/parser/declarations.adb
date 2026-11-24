@@ -156,7 +156,13 @@ package body Declarations is
          when K_Fn | K_Extern | K_Variadic | K_Airside =>
             Unimplemented ("subroutine pointer types (§5.10)");
          when K_Dyn =>
-            Unimplemented ("protocol types (§9.6)");
+            declare
+               N : Node := Fresh (N_Dyn_Type);
+            begin
+               Advance;
+               N.A := Parse_Path (In_Type => True);
+               return Add (N);
+            end;
          when others =>
             return Parse_Path (In_Type => True);
       end case;

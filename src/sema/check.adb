@@ -90,11 +90,32 @@ package body Check is
       return False;
    end Entails;
 
+   function Owner_Of (S : Symbols.Symbol_Id) return Natural is
+     (if Method_Owner.Contains (Natural (S)) then Method_Owner (Natural (S))
+      else 0);
+
+   function Supers_Of (P : Natural) return Types.Type_Vectors.Vector is
+     (if Protocols.Contains (P) then Protocols (P).Supers
+      else Type_Vectors.Empty_Vector);
+
+   function Items_Of (P : Natural) return Types.Type_Vectors.Vector is
+      R    : Type_Vectors.Vector;
+      Decl : constant Node :=
+        Nodes (Symbols.Get (Symbol_Id (P)).Decl);
+   begin
+      for I in 1 .. Decl.List.Count loop
+         R.Append (Type_Id (Nodes (Positive (Item (Decl.List, I))).Sym));
+      end loop;
+      return R;
+   end Items_Of;
+
    --  T에 P의 implantation이 witnessed되는가 (§9.4.2)
    function Witnessed (T : Type_Id; P : Natural) return Boolean is
    begin
       if Kind (T) = Ty_Param then
          return (for some Q of Get (T).Protocols => Entails (Natural (Q), P));
+      elsif Kind (T) = Ty_Dyn then
+         return Entails (Get (T).Index, P);
       end if;
       return Proto_Impls.Contains (Impl_Key (T, P));
    end Witnessed;
@@ -611,12 +632,30 @@ package body Check is
       end if;
    end Check_Shared_Referent;
 
+   --  dyn P (§9.6)
+   function Dyn_Of (N : Node_Id) return Type_Id is
+      Path : constant Node := Get (Get (N).A);
+      S    : constant Symbol_Id :=
+        (if Path.List.Count = 1
+         then Names.Lookup (Get (Item (Path.List, 1)).Name) else No_Symbol);
+   begin
+      if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Protocol then
+         Error (N, "the path after 'dyn' shall denote a protocol");
+         return Error_Type;
+      end if;
+      return Dyn_Type (Natural (S), Symbols.Get (S).Name);
+   end Dyn_Of;
+
    function Resolve_Type (N : Node_Id) return Type_Id is
       R : constant Node := Get (N);
    begin
       case R.Kind is
          when N_Path =>
             return Resolve_Path_Type (N);
+         when N_Dyn_Type =>
+            Error (N, "a protocol type stands only as the referent type of"
+                   & " a reference");
+            return Error_Type;
          when N_Ref_Type | N_Slice_Type =>
             if R.Op = T_EOF then
                Error (N, "a slice type appears only as a reference");
@@ -625,7 +664,9 @@ package body Check is
             declare
                T : constant Tribe := Ref_Tribe (R.Op);
                M : constant Modifiers := Mods_Of (R);
-               Target : constant Type_Id := Resolve_Type (R.A);
+               Target : constant Type_Id :=
+                 (if R.Kind = N_Ref_Type and then Kind (R.A) = N_Dyn_Type
+                  then Dyn_Of (R.A) else Resolve_Type (R.A));
                Rec : Type_Rec;
             begin
                if not Valid_Mods (N, T, M) then
@@ -1664,6 +1705,16 @@ package body Check is
       and then Get (From).Target = Get (To).Target
       and then Ref_Conversion (From, To) in Same | Landside);
 
+   --  &T는 같은 tribe와 수식자의 &dyn P로 decay한다: T에 P의
+   --  implantation이 witnessed될 때 (§9.6)
+   function Dyn_Decays (From, To : Type_Id) return Boolean is
+     (Kind (From) = Ty_Ref and then Is_Dyn_Ref (To)
+      and then Kind (Get (From).Target) /= Ty_Dyn
+      and then Get (From).Ref_Tribe = Get (To).Ref_Tribe
+      and then Get (From).Ref_Tribe /= Unmanaged
+      and then Get (From).Mods = Get (To).Mods
+      and then Witnessed (Get (From).Target, Get (Get (To).Target).Index));
+
    package Decay_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Type_Id);
    Decay_Map : Decay_Maps.Map;
 
@@ -1679,7 +1730,7 @@ package body Check is
         or else Kind (Expected) = Ty_Error
       then
          return;
-      elsif Decays (T, Expected) then
+      elsif Decays (T, Expected) or else Dyn_Decays (T, Expected) then
          Decay_Map.Include (N, Expected);
          return;
       end if;
@@ -2163,6 +2214,8 @@ package body Check is
          for Q of Get (Base).Protocols loop
             Search (Natural (Q));
          end loop;
+      elsif Kind (Base) = Ty_Dyn then
+         Search (Get (Base).Index);
       else
          for C in Protocols.Iterate loop
             if Proto_Impls.Contains (Impl_Key (Base, Protocol_Maps.Key (C)))
@@ -2183,8 +2236,23 @@ package body Check is
       end if;
       declare
          First : constant Type_Id := Found.First_Element;
+         S     : constant Symbol_Id :=
+           Protocols (Natural (First)).Methods (Key);
+         FT    : constant Type_Rec := Get (Type_Id (Symbols.Get (S).Ty));
       begin
-         return Protocols (Natural (First)).Methods (Key);
+         if Kind (Base) = Ty_Dyn
+           and then (FT.Params.Is_Empty
+                     or else Kind (FT.Params (1)) /= Ty_Ref
+                     or else (for some I in 2 .. Natural (FT.Params.Length) =>
+                                Is_Open (FT.Params (I)))
+                     or else Is_Open (FT.Ret))
+         then
+            --  §9.2.1: selftype을 self의 referent 말고도 쓰는 메서드
+            Error (At_N, "'" & Idents.Image (Name) & "' cannot be invoked"
+                   & " through " & Quote (Base));
+            return No_Symbol;
+         end if;
+         return S;
       end;
    end Protocol_Method;
 

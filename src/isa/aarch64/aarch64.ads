@@ -96,6 +96,7 @@ package AArch64 is
      (M : in out Machine; Dst : Temp; Offset : Natural);
    overriding procedure Incoming_Address
      (M : in out Machine; Dst : Temp; Offset : Natural);
+   overriding procedure Call_Register (M : in out Machine; Target : Temp);
    overriding procedure Call (M : in out Machine; Symbol : String);
    overriding procedure Move_From_Result (M : in out Machine; Dst : Temp);
    overriding procedure Move_To_Result (M : in out Machine; Src : Temp);

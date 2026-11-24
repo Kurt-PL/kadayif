@@ -8,7 +8,8 @@ with Interfaces;
 
 package Sections is
 
-   type Section_Kind is (Text, Const, Data);
+   --  Ptr_Data: 포인터를 담는 읽기 전용 데이터 (디스크립터 따위)
+   type Section_Kind is (Text, Const, Data, Ptr_Data);
 
    subtype Byte is Interfaces.Unsigned_8;
    package Byte_Vectors is new Ada.Containers.Vectors
@@ -27,7 +28,8 @@ package Sections is
    type Reloc_Kind is
      (Branch26,    --  b, bl의 26비트 PC 상대
       Page21,      --  adrp의 페이지
-      Page_Off12); --  add의 페이지 안 오프셋
+      Page_Off12,  --  add의 페이지 안 오프셋
+      Abs64);      --  데이터 안의 64비트 주소 (로더가 rebase한다)
 
    type Relocation is record
       Section : Section_Kind := Text;

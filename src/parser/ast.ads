@@ -57,6 +57,7 @@ package AST is
       N_Array_Type,  --  A: 원소 타입, B: 길이 식
       N_Never_Type,  --  -> !
       N_Infer_Type,  --  ?
+      N_Dyn_Type,    --  dyn P (§9.6): A: protocol 경로
       N_Anon_Type,   --  List: 필드 타입
 
       --  impl_block (§9.1): A: 대상 타입, B: as 절의 protocol 경로,

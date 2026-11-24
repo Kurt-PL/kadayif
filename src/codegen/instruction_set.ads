@@ -135,6 +135,8 @@ package Instruction_Set is
    procedure Load_Stack (M : in out ISA; Dst : Temp; Offset : Natural)
    is abstract;
    procedure Call (M : in out ISA; Symbol : String) is abstract;
+   --  Target이 담은 주소의 서브루틴을 부른다
+   procedure Call_Register (M : in out ISA; Target : Temp) is abstract;
    procedure Move_From_Result (M : in out ISA; Dst : Temp) is abstract;
    procedure Move_To_Result (M : in out ISA; Src : Temp) is abstract;
 

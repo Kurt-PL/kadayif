@@ -180,4 +180,7 @@ package body AArch64.Encode is
    function Br (Rn : Reg) return Word is
      (16#D61F_0000# or Shift_Left (W (Rn), 5));
 
+   function Blr (Rn : Reg) return Word is
+     (16#D63F_0000# or Shift_Left (W (Rn), 5));
+
 end AArch64.Encode;

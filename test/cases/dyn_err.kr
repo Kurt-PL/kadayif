@@ -1,0 +1,19 @@
+protocol same {
+    fn eq(&self, other: &selftype) -> si4;
+    fn id(&self) -> si4;
+}
+struct a { v: si4 }
+struct b;
+impl a as same {
+    fn eq(&self, other: &selftype) -> si4 { return 0~si4; }
+    fn id(&self) -> si4 { return self.v; }
+}
+
+// selftype을 self의 referent 말고도 쓰는 메서드는 dyn으로 부를 수 없다
+fn cmp(x: &dyn same, y: &dyn same) -> si4 { return x.eq(y); }
+
+// protocol 타입은 참조의 referent로만
+fn by_value(x: dyn same) { }
+
+// implantation이 없으면 decay하지 않는다
+fn no_impl(v: &b) -> si4 { let d: &dyn same = v; return d.id(); }

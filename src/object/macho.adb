@@ -33,7 +33,8 @@ package body MachO is
      (case K is
         when Branch26   => 2,
         when Page21     => 3,
-        when Page_Off12 => 4);
+        when Page_Off12 => 4,
+        when Abs64      => 0);   --  ARM64_RELOC_UNSIGNED
 
    function Align (N, A : Natural) return Natural is ((N + A - 1) / A * A);
 

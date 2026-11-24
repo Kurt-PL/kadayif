@@ -627,6 +627,11 @@ package body AArch64 is
            E.Add_Imm (Phys (Dst), FP, 16 + Offset));
    end Incoming_Address;
 
+   overriding procedure Call_Register (M : in out Machine; Target : Temp) is
+   begin
+      Put (M, "blr " & X (Target), E.Blr (Phys (Target)));
+   end Call_Register;
+
    overriding procedure Call (M : in out Machine; Symbol : String) is
    begin
       Put (M, "bl " & Symbol, E.BL (0), Symbol_Call, Symbol => Symbol);

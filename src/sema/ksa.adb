@@ -138,7 +138,11 @@ package body KSA is
          when Ty_Error => return 1;
          when Ty_Void | Ty_Never => return 0;
          when Ty_Int => return R.Cells;
-         when Ty_Ref | Ty_Fn => return Reference_Cells;
+         when Ty_Ref =>
+            --  dyn P를 가리키는 참조는 ptr, tyd, prd (§9.6)
+            return (if Kind (R.Target) = Ty_Dyn then 3 * Reference_Cells
+                    else Reference_Cells);
+         when Ty_Fn => return Reference_Cells;
          when Ty_Slice => return 2 * Reference_Cells;
          when Ty_Array => return R.Length * Size (R.Target);
          when Ty_Verdict =>
@@ -161,6 +165,8 @@ package body KSA is
          when Ty_Param =>
             --  열린 타입은 인스턴스마다 정해진다
             return 0;
+         when Ty_Dyn =>
+            return 0;  --  protocol 타입의 크기는 0 (§9.6)
       end case;
    end Size;
 
@@ -190,7 +196,7 @@ package body KSA is
          when Ty_Composite =>
             Lay_Out (T);
             return Info (T).Align;
-         when Ty_Param =>
+         when Ty_Param | Ty_Dyn =>
             return 1;
       end case;
    end Align;

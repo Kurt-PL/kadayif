@@ -1,0 +1,3 @@
+error - a protocol type stands only as the referent type of a reference at test/cases/dyn_err.kr on 16:16
+error - 'eq' cannot be invoked through 'dyn same' at test/cases/dyn_err.kr on 13:53
+error - expected '&dyn same', found '&b' at test/cases/dyn_err.kr on 19:47

@@ -81,5 +81,6 @@ package AArch64.Encode is
 
    --  br Xn
    function Br (Rn : Reg) return Word;
+   function Blr (Rn : Reg) return Word;
 
 end AArch64.Encode;

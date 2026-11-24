@@ -37,8 +37,20 @@ package body Emit is
    function Sub (T : Type_Id) return Type_Id is
      (Types.Substitute (T, Cur_Params, Cur_Args));
 
-   function Type_Of (N : Node_Id) return Type_Id is
+   function Raw_Type (N : Node_Id) return Type_Id is
      (Sub (Type_Id (Get (N).Ty)));
+
+   --  &T가 &dyn P로 decay하는 식 (§9.6): 그 값은 넓은 참조다
+   Raw_Node : Node_Id := No_Node;
+
+   function Is_Dyn_Decay (N : Node_Id) return Boolean is
+     (Check.Decayed (N) /= 0
+      and then Types.Is_Dyn_Ref (Type_Id (Check.Decayed (N)))
+      and then not Types.Is_Dyn_Ref (Raw_Type (N)));
+
+   function Type_Of (N : Node_Id) return Type_Id is
+     (if N /= Raw_Node and then Is_Dyn_Decay (N)
+      then Type_Id (Check.Decayed (N)) else Raw_Type (N));
 
    --  번역 한계나 미구현 요소를 만나면 생성을 멈춘다
    Stop : exception;
@@ -66,8 +78,10 @@ package body Emit is
 
    function Class_Of (T : Type_Id) return Class is
      (case Kind (T) is
-        when Ty_Void | Ty_Never | Ty_Error | Ty_Param => Nothing,
-        when Ty_Int | Ty_Ref | Ty_Fn => Scalar_Class,
+        when Ty_Void | Ty_Never | Ty_Error | Ty_Param | Ty_Dyn => Nothing,
+        when Ty_Ref =>
+          (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
+        when Ty_Int | Ty_Fn => Scalar_Class,
         when Ty_Verdict | Ty_Composite =>
           (if Scalar_Variant (T) then Scalar_Class else Aggregate_Class),
         when Ty_Anon | Ty_Array | Ty_Slice => Aggregate_Class);
@@ -145,6 +159,7 @@ package body Emit is
       Continue_L, Exit_L : Label;
    end record;
    package Loop_Vectors is new Ada.Containers.Vectors (Positive, Loop_Labels);
+   package Nat_Vectors is new Ada.Containers.Vectors (Positive, Natural);
    package Slot_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Natural);
 
    Loops        : Loop_Vectors.Vector;
@@ -153,6 +168,9 @@ package body Emit is
    Node_Temps   : Slot_Maps.Map;  --  집합체를 만드는 식의 임시 자리
    Arg_Copies   : Slot_Maps.Map;  --  주소로 넘기는 집합체 인자의 복사본
    Scrut_Slots  : Slot_Maps.Map;  --  패턴에 맞출 값(또는 그 주소)의 자리
+   Dyn_Temps    : Slot_Maps.Map;  --  dyn으로 decay한 넓은 참조의 자리
+   Dyn_Slots    : Slot_Maps.Map;  --  dyn 호출: 넓은 참조, self, 결과 (8씩)
+   Dyn_Args     : Slot_Maps.Map;  --  dyn 호출의 인자
    Result_Slot  : Natural := 0;   --  x8로 받은 반환 자리의 주소를 둘 곳
 
    function Allocate_Slot (Size, Align : Natural) return Natural is
@@ -218,6 +236,24 @@ package body Emit is
          S.Slot := Object_Slot (T);
          Symbols.Table.Replace_Element (Positive (Sym), S);
       end Bind_Slot;
+
+      function Is_Dyn_Call (N : Node_Id) return Boolean is
+         Rec : constant Node := Get (N);
+      begin
+         if Kind (Rec.A) /= N_Name or else Get (Rec.A).Sym = 0
+           or else not Check.Is_Protocol_Method
+                         (Symbol_Id (Get (Rec.A).Sym))
+         then
+            return False;
+         end if;
+         declare
+            A : constant Types.Type_Vectors.Vector :=
+              Check.Instance_Args (N);
+         begin
+            return not A.Is_Empty
+              and then Kind (Sub (A.First_Element)) = Ty_Dyn;
+         end;
+      end Is_Dyn_Call;
 
       --  함수 본문의 let과 집합체 임시값에 프레임 자리를 준다
       procedure Allocate_Frame (N : Node_Id) is
@@ -292,6 +328,15 @@ package body Emit is
                   null;
             end case;
 
+            if Is_Dyn_Decay (N) then
+               Dyn_Temps.Include (N, Allocate_Slot (24, 8));
+            end if;
+            if R.Kind = N_Call and then Is_Dyn_Call (N) then
+               Dyn_Slots.Include (N, Allocate_Slot (24, 8));
+               for I in 2 .. R.List.Count loop
+                  Dyn_Args.Include (Item (R.List, I), Allocate_Slot (8, 8));
+               end loop;
+            end if;
             if R.Kind = N_Call then
                for I in 1 .. R.List.Count loop
                   declare
@@ -525,6 +570,308 @@ package body Emit is
          return To_String (Name);
       end Request;
 
+      ------------------------------------------------------------------
+      --  디스크립터와 dyn 디스패치 (§9.5, §9.6)
+
+      function San (S : String) return String is
+         R : String := S;
+      begin
+         for C of R loop
+            if C not in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' then
+               C := '_';
+            end if;
+         end loop;
+         return R;
+      end San;
+
+      type Desc_Request is record
+         T     : Type_Id;
+         P     : Natural;           --  protocol (타입 디스크립터면 0)
+         S     : Symbol_Id;         --  thunk의 항목 (아니면 No_Symbol)
+         Label : Unbounded_String;
+      end record;
+      package Desc_Vectors is new Ada.Containers.Vectors
+        (Positive, Desc_Request);
+      Type_Descs, Proto_Descs, Thunks : Desc_Vectors.Vector;
+
+      function Want (List : in out Desc_Vectors.Vector; R : Desc_Request)
+                     return String is
+      begin
+         for X of List loop
+            if X.Label = R.Label then
+               return To_String (R.Label);
+            end if;
+         end loop;
+         List.Append (R);
+         return To_String (R.Label);
+      end Want;
+
+      function Type_Desc (T : Type_Id) return String is
+        (Want (Type_Descs,
+               (T, 0, No_Symbol,
+                To_Unbounded_String (Data_Label ("ktd_" & San (Image (T)))))));
+
+      function Proto_Desc (T : Type_Id; P : Natural) return String is
+        (Want (Proto_Descs,
+               (T, P, No_Symbol,
+                To_Unbounded_String
+                  (Data_Label ("kpd_" & San (Image (T)) & "_" & Img (P))))));
+
+      function Thunk (T : Type_Id; P : Natural; S : Symbol_Id) return String
+      is (Want (Thunks,
+                (T, P, S, To_Unbounded_String
+                            ("kth_" & San (Image (T)) & "_"
+                             & Img (Natural (S))))));
+
+      --  데이터 안의 64비트 주소
+      --  Target은 데이터 레이블이면 그대로, 함수면 Asm_Symbol을 거친 이름
+      procedure Put_Pointer (Kind : Sections.Section_Kind; Target : String)
+      is
+         Off : constant Natural := Sections.Size (Obj, Kind);
+      begin
+         for I in 1 .. 8 loop
+            Sections.Append (Obj, Kind, 0);
+         end loop;
+         Obj.Relocs.Append
+           (Sections.Relocation'
+              (Section => Kind, Offset => Off, Kind => Sections.Abs64,
+               Target => Sections.Lookup (Obj, Target)));
+      end Put_Pointer;
+
+      procedure Put_Word64 (Kind : Sections.Section_Kind; V : Natural) is
+         W : Natural := V;
+      begin
+         for I in 1 .. 8 loop
+            Sections.Append (Obj, Kind, Sections.Byte (W mod 256));
+            W := W / 256;
+         end loop;
+      end Put_Word64;
+
+      procedure Align_Section (Kind : Sections.Section_Kind; A : Positive) is
+      begin
+         while Sections.Size (Obj, Kind) mod A /= 0 loop
+            Sections.Append (Obj, Kind, 0);
+         end loop;
+      end Align_Section;
+
+      Helpers_Done : Boolean := False;
+
+      --  아무것도 하지 않는 소멸 진입점과 크기 0인 immortal object
+      procedure Need_Helpers is
+      begin
+         if Helpers_Done then
+            return;
+         end if;
+         Helpers_Done := True;
+         M.Begin_Function (Asm_Symbol ("kd_noop"), Global => False,
+                           Frame_Size => 0);
+         M.End_Function;
+         Align_Section (Sections.Const, 8);
+         Sections.Define (Obj, Data_Label ("kd_empty"),
+                          Sections.Const, Sections.Size (Obj, Sections.Const),
+                          False);
+         Put_Word64 (Sections.Const, 0);
+      end Need_Helpers;
+
+      --  타입 디스크립터 (§9.5.1)
+      procedure Emit_Type_Desc (R : Desc_Request) is
+      begin
+         if Kind (R.T) = Ty_Composite and then Info (R.T).Template /= 0 then
+            Unimplemented (No_Node, "type descriptors of generic"
+                           & " instantiations (§9.5.1)");
+         end if;
+         Need_Helpers;
+         Align_Section (Sections.Ptr_Data, 8);
+         Sections.Define (Obj, To_String (R.Label), Sections.Ptr_Data,
+                          Sections.Size (Obj, Sections.Ptr_Data), False);
+         Put_Word64 (Sections.Ptr_Data, KSA.Size (R.T));
+         Put_Word64 (Sections.Ptr_Data, KSA.Align (R.T));
+         Put_Pointer (Sections.Ptr_Data, Asm_Symbol ("kd_noop"));
+         Put_Pointer (Sections.Ptr_Data, Data_Label ("kd_empty"));
+      end Emit_Type_Desc;
+
+      --  protocol 디스크립터 (§9.5.3): zone 1, zone 2
+      procedure Emit_Proto_Desc (R : Desc_Request) is
+      begin
+         Align_Section (Sections.Ptr_Data, 8);
+         Sections.Define (Obj, To_String (R.Label), Sections.Ptr_Data,
+                          Sections.Size (Obj, Sections.Ptr_Data), False);
+         for Q of Check.Supers_Of (R.P) loop
+            Put_Pointer (Sections.Ptr_Data, Proto_Desc (R.T, Natural (Q)));
+         end loop;
+         for S of Check.Items_Of (R.P) loop
+            Put_Pointer (Sections.Ptr_Data,
+                         Asm_Symbol (Thunk (R.T, R.P, Symbol_Id (S))));
+         end loop;
+      end Emit_Proto_Desc;
+
+      --  lowered signature로 부르는 진입점 (§4.10.2, §9.5.4): out, self를
+      --  담은 자리, 닫힌 인자들, tyd, prd를 받아 실제 서브루틴을 부른다
+      procedure Emit_Thunk (R : Desc_Request) is
+         FT   : constant Type_Rec :=
+           Types.Get (Type_Id (Symbols.Get (R.S).Ty));
+         N    : constant Natural := Natural (FT.Params.Length);
+         Impl : constant Symbol_Id := Check.Impl_Method (R.S, R.T);
+         Slot : Natural;
+      begin
+         for I in 2 .. N loop
+            if Class_Of (FT.Params (I)) = Aggregate_Class then
+               Unimplemented (No_Node, "dispatch through a protocol type with"
+                              & " composite arguments (§9.5.4)");
+            end if;
+         end loop;
+         if Class_Of (FT.Ret) = Aggregate_Class then
+            Unimplemented (No_Node, "dispatch through a protocol type with a"
+                           & " composite result (§9.5.4)");
+         elsif N > 6 then
+            Unimplemented (No_Node, "dispatch through a protocol type with"
+                           & " more than five arguments (§9.5.4)");
+         end if;
+         Frame_Top := 0;
+         Slot := Allocate_Slot (8, 8);
+         M.Begin_Function (Asm_Symbol (To_String (R.Label)), Global => False,
+                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
+         M.Move_From_Argument (0, 0);
+         M.Store_Frame (0, Slot, Word);
+         M.Move_From_Argument (1, 1);
+         M.Load_Field (1, 1, 0, Word);
+         for I in 2 .. N loop
+            M.Move_From_Argument (Temp (I), I);
+         end loop;
+         M.Move_To_Argument (0, 1);
+         for I in 2 .. N loop
+            M.Move_To_Argument (I - 1, Temp (I));
+         end loop;
+         if Impl /= No_Symbol then
+            M.Call (Link_Symbol (Impl));
+         else
+            M.Call (Asm_Symbol
+                      (Request (R.S, Types.Type_Vectors.To_Vector (R.T, 1))));
+         end if;
+         if Class_Of (Sub (FT.Ret)) = Scalar_Class then
+            M.Move_From_Result (0);
+            M.Load_Frame (1, Slot, Word);
+            M.Store_Field (0, 1, 0, Shape (No_Node, FT.Ret));
+         end if;
+         M.End_Function;
+      end Emit_Thunk;
+
+      --  dyn을 통한 메서드 호출 (§9.6): .prd에서 field lookup으로 진입점을
+      --  얻어 lowered signature로 부른다
+      procedure Dyn_Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
+         Rec   : constant Node := Get (N);
+         S     : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
+         Dyn_T : constant Type_Id :=
+           Sub (Check.Instance_Args (N).First_Element);
+         P     : constant Natural := Types.Get (Dyn_T).Index;
+         D     : constant Natural := Check.Owner_Of (S);
+         FT    : constant Type_Rec := Types.Get (Type_Id (Symbols.Get (S).Ty));
+         Base  : constant Natural := Dyn_Slots (N);
+         W_S   : constant Natural := Base;
+         P_S   : constant Natural := Base - 8;
+         O_S   : constant Natural := Base - 16;
+         Path  : Nat_Vectors.Vector;   --  P에서 D까지 zone 1의 색인
+         K     : Natural := 0;
+         Count : constant Natural := Rec.List.Count;
+
+         function Find (From : Natural; Into : in out Nat_Vectors.Vector)
+                        return Boolean is
+         begin
+            if From = D then
+               return True;
+            end if;
+            declare
+               Sup : constant Types.Type_Vectors.Vector :=
+                 Check.Supers_Of (From);
+            begin
+               for J in 1 .. Natural (Sup.Length) loop
+                  Into.Append (J - 1);
+                  if Find (Natural (Sup.Element (J)), Into) then
+                     return True;
+                  end if;
+                  Into.Delete_Last;
+               end loop;
+            end;
+            return False;
+         end Find;
+
+         procedure Lookup_Prd (Dst : Temp) is
+         begin
+            M.Load_Frame (Dst, W_S, Word);
+            M.Load_Field (Dst, Dst, 16, Word);
+            for J of Path loop
+               M.Load_Field (Dst, Dst, 8 * J, Word);
+            end loop;
+         end Lookup_Prd;
+      begin
+         if not Find (P, Path) then
+            raise Program_Error;
+         end if;
+         declare
+            Items : constant Types.Type_Vectors.Vector := Check.Items_Of (D);
+         begin
+            for J in 1 .. Natural (Items.Length) loop
+               if Symbol_Id (Items.Element (J)) = S then
+                  K := J - 1;
+               end if;
+            end loop;
+         end;
+         if Count + 2 > 8 then
+            Unimplemented (N, "dispatch through a protocol type with more"
+                           & " than five arguments (§9.5.4)");
+         end if;
+         for T in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (T));
+         end loop;
+         Value (Item (Rec.List, 1), 0);
+         M.Store_Frame (0, W_S, Word);
+         M.Load_Field (1, 0, 0, Word);
+         M.Store_Frame (1, P_S, Word);
+         for I in 2 .. Count loop
+            declare
+               A : constant Node_Id := Item (Rec.List, I);
+            begin
+               if Class_Of (Type_Of (A)) = Aggregate_Class then
+                  Unimplemented (A, "dispatch through a protocol type with"
+                                 & " composite arguments (§9.5.4)");
+               elsif Class_Of (Type_Of (A)) = Scalar_Class then
+                  Value (A, 0);
+                  M.Store_Frame (0, Dyn_Args (A), Word);
+               else
+                  Effect (A);
+               end if;
+            end;
+         end loop;
+         --  진입점: 선언한 protocol의 디스크립터에서 S + k번째 필드
+         Lookup_Prd (1);
+         M.Load_Field
+           (1, 1, 8 * (Natural (Check.Supers_Of (D).Length) + K), Word);
+         M.Frame_Address (2, O_S);
+         M.Move_To_Argument (0, 2);
+         M.Frame_Address (2, P_S);
+         M.Move_To_Argument (1, 2);
+         for I in 2 .. Count loop
+            if Class_Of (Type_Of (Item (Rec.List, I))) = Scalar_Class then
+               M.Load_Frame (2, Dyn_Args (Item (Rec.List, I)), Word);
+            else
+               M.Load_Immediate (2, 0);
+            end if;
+            M.Move_To_Argument (I, 2);
+         end loop;
+         M.Load_Frame (2, W_S, Word);
+         M.Load_Field (2, 2, 8, Word);
+         M.Move_To_Argument (Count + 1, 2);
+         Lookup_Prd (2);
+         M.Move_To_Argument (Count + 2, 2);
+         M.Call_Register (1);
+         for T in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (T));
+         end loop;
+         if Want_Result and then Class_Of (FT.Ret) = Scalar_Class then
+            M.Load_Frame (R, O_S, Shape (N, FT.Ret));
+         end if;
+      end Dyn_Invoke;
+
       procedure Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
          Rec    : constant Node := Get (N);
          Callee : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
@@ -590,6 +937,10 @@ package body Emit is
          end Place_Argument;
 
       begin
+         if Is_Dyn_Call (N) then
+            Dyn_Invoke (N, R, Want_Result);
+            return;
+         end if;
          --  살아 있는 임시값을 보존하면 인자는 Temp 0부터 쓸 수 있다
          for T in 0 .. Integer (R) - 1 loop
             M.Save_Temp (Temp (T));
@@ -1294,6 +1645,28 @@ package body Emit is
          T   : constant Type_Id := Type_Of (N);
       begin
          Check_Temp (N, R);
+         if N /= Raw_Node and then Is_Dyn_Decay (N) then
+            --  &T → &dyn P: ptr, tyd, prd를 만든다 (§9.6)
+            declare
+               Saved  : constant Node_Id := Raw_Node;
+               Target : constant Type_Id := Types.Get (Raw_Type (N)).Target;
+               P      : constant Natural :=
+                 Types.Get (Types.Get (T).Target).Index;
+            begin
+               Raw_Node := N;
+               Value (N, R);
+               Raw_Node := Saved;
+               Check_Temp (N, R + 1);
+               M.Frame_Address (R + 1, Dyn_Temps (N));
+               M.Store_Field (R, R + 1, 0, Word);
+               M.Data_Address (R, Type_Desc (Target));
+               M.Store_Field (R, R + 1, 8, Word);
+               M.Data_Address (R, Proto_Desc (Target, P));
+               M.Store_Field (R, R + 1, 16, Word);
+               M.Move (R, R + 1);
+            end;
+            return;
+         end if;
          case Rec.Kind is
             when N_Int_Lit | N_Char_Lit =>
                Literal (N, R);
@@ -1776,6 +2149,9 @@ package body Emit is
          Node_Temps.Clear;
          Arg_Copies.Clear;
          Scrut_Slots.Clear;
+         Dyn_Temps.Clear;
+         Dyn_Slots.Clear;
+         Dyn_Args.Clear;
          for I in 1 .. Count loop
             declare
                P : constant Node_Id := Item (Rec.List, I);
@@ -1914,20 +2290,39 @@ package body Emit is
          end if;
       end loop;
       declare
-         Next : Positive := 1;
+         Next, Next_T, Next_P, Next_K : Positive := 1;
       begin
-         while Next <= Instances.Last_Index loop
-            declare
-               Inst : constant Instance := Instances (Next);
-            begin
-               Cur_Params := Types.Get (Type_Id (Symbols.Get
-                               (Symbol_Id (Get (Inst.Fn).Sym)).Ty)).Generics;
-               Cur_Args := Inst.Args;
-               Function_Body (Inst.Fn, To_String (Inst.Label));
-               Cur_Params.Clear;
-               Cur_Args.Clear;
-            end;
-            Next := Next + 1;
+         loop
+            while Next <= Instances.Last_Index loop
+               declare
+                  Inst : constant Instance := Instances (Next);
+               begin
+                  Cur_Params := Types.Get (Type_Id (Symbols.Get
+                                  (Symbol_Id (Get (Inst.Fn).Sym)).Ty))
+                                  .Generics;
+                  Cur_Args := Inst.Args;
+                  Function_Body (Inst.Fn, To_String (Inst.Label));
+                  Cur_Params.Clear;
+                  Cur_Args.Clear;
+               end;
+               Next := Next + 1;
+            end loop;
+            while Next_P <= Proto_Descs.Last_Index loop
+               Emit_Proto_Desc (Proto_Descs (Next_P));
+               Next_P := Next_P + 1;
+            end loop;
+            while Next_T <= Type_Descs.Last_Index loop
+               Emit_Type_Desc (Type_Descs (Next_T));
+               Next_T := Next_T + 1;
+            end loop;
+            while Next_K <= Thunks.Last_Index loop
+               Emit_Thunk (Thunks (Next_K));
+               Next_K := Next_K + 1;
+            end loop;
+            exit when Next > Instances.Last_Index
+              and then Next_P > Proto_Descs.Last_Index
+              and then Next_T > Type_Descs.Last_Index
+              and then Next_K > Thunks.Last_Index;
          end loop;
       end;
       OK := True;
@@ -1968,10 +2363,40 @@ package body Emit is
                      end if;
                   end loop;
                   Listing.Put_Line (To_String (S.Name) & ":");
-                  for K in S.Offset .. Stop - 1 loop
-                     Append (Line, (if Length (Line) = 0 then "" else ", ")
-                             & Img (Natural (Bytes.Element (K))));
-                  end loop;
+                  declare
+                     K : Natural := S.Offset;
+                  begin
+                     while K < Stop loop
+                        declare
+                           Target : Natural := 0;
+                        begin
+                           for Rl of Obj.Relocs loop
+                              if Sections."=" (Rl.Kind, Sections.Abs64)
+                                and then Rl.Section = Kind
+                                and then Rl.Offset = K
+                              then
+                                 Target := Rl.Target;
+                              end if;
+                           end loop;
+                           if Target /= 0 then
+                              --  로더가 rebase하는 주소
+                              if Length (Line) > 0 then
+                                 Listing.Instr (".byte " & To_String (Line));
+                                 Line := Null_Unbounded_String;
+                              end if;
+                              Listing.Instr
+                                (".quad "
+                                 & To_String (Obj.Symbols (Target).Name));
+                              K := K + 8;
+                           else
+                              Append (Line,
+                                      (if Length (Line) = 0 then "" else ", ")
+                                      & Img (Natural (Bytes.Element (K))));
+                              K := K + 1;
+                           end if;
+                        end;
+                     end loop;
+                  end;
                   if Length (Line) > 0 then
                      Listing.Instr (".byte " & To_String (Line));
                   end if;
@@ -1986,6 +2411,8 @@ package body Emit is
       M.Write_Text;
       Dump (Sections.Const, (if Mach_O then MachO.Const_Section
                              else ELF.Const_Section));
+      Dump (Sections.Ptr_Data, (if Mach_O then MachO.Ptr_Data_Section
+                                else ELF.Ptr_Data_Section));
       Dump (Sections.Data, (if Mach_O then MachO.Data_Section
                             else ELF.Data_Section));
       return Listing.Contents;

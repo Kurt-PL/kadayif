@@ -35,6 +35,8 @@ package body Types is
             return L.Params = R.Params;
          when Ty_Param =>
             return L.Owner = R.Owner and then L.Index = R.Index;
+         when Ty_Dyn =>
+            return L.Index = R.Index;
          when Ty_Fn =>
             return L.Params = R.Params and then L.Ret = R.Ret
               and then L.Generics = R.Generics
@@ -215,6 +217,8 @@ package body Types is
       case R.Kind is
          when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn =>
             return True;
+         when Ty_Dyn =>
+            return False;  --  protocol 타입은 복사할 수 없다 (§9.6)
          when Ty_Param =>
             --  bound가 보장할 때만 (§9.7)
             return R.Bound_Copyable or else R.Bound_Integer
@@ -319,6 +323,8 @@ package body Types is
               & "]";
          when Ty_Param =>
             return Idents.Image (R.Param_Name);
+         when Ty_Dyn =>
+            return "dyn " & Idents.Image (R.Param_Name);
          when Ty_Composite =>
             declare
                C : constant Composite_Info := Info (T);
@@ -382,6 +388,20 @@ package body Types is
    function Template_Of (T : Type_Id) return Type_Id is
      (if Kind (T) = Ty_Composite and then Info (T).Template /= 0
       then Composite_Type (Info (T).Template) else T);
+
+   function Dyn_Type (Protocol : Natural; Name : Idents.Ident) return Type_Id
+   is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Dyn;
+      R.Index := Protocol;
+      R.Param_Name := Name;
+      return Make (R);
+   end Dyn_Type;
+
+   function Is_Dyn_Ref (T : Type_Id) return Boolean is
+     (T /= No_Type and then Kind (T) = Ty_Ref
+      and then Kind (Get (T).Target) = Ty_Dyn);
 
    function Is_Open (T : Type_Id) return Boolean is
       R : Type_Rec;
