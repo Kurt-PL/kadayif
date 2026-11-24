@@ -1,0 +1,17 @@
+struct pair[A, B] { first: A, second: B }
+
+fn max[T: integer](a: T, b: T) -> T { return if a > b then a else b; }
+fn small[T: integer](a: T) -> T { return a + 300; }
+
+// bound를 만족하지 않는다
+fn not_int(p: pair[si4, si4]) -> pair[si4, si4] { return max(p, p); }
+
+// 인자 수가 다르다
+fn arity() -> pair[si4] { return pair.{ .first = 1~si4, .second = 2~si4 }; }
+
+// 틀만으로는 타입이 아니다
+fn bare(p: pair) { }
+
+// 추론할 수 없다
+fn none_fn[T: integer]() -> si4 { return 0~si4; }
+fn cannot() -> si4 { return none_fn(); }

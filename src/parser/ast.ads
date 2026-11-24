@@ -62,6 +62,13 @@ package AST is
       --  impl_block (§9.1): A: 대상 타입, List: N_Fn
       N_Impl,
 
+      --  generic_clause (§4.10): List: N_Gen_Param. N_Gen_Param은 Name,
+      --  List: N_Bound. N_Bound는 Name(내장 bound) 또는 A(경로).
+      --  제네릭 선언은 그 절을 P에 둔다.
+      N_Generic,
+      N_Gen_Param,
+      N_Bound,
+
       --  static_decl (§4.5): Name(? 이면 없음), F_Mut, F_Pub, F_Extern,
       --  A: 타입, B: 초기식
       N_Static,

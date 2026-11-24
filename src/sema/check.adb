@@ -13,7 +13,6 @@ with KSA;
 with Names;
 with Symbols;
 with Tokens;
-with Types;
 
 package body Check is
 
@@ -130,10 +129,23 @@ package body Check is
       return (if Neg then -V else V);
    end Int_Value;
 
+   --  정수처럼 다룰 수 있는 열린 타입: integer나 primitive bound (§9.7)
+   function Int_Param (T : Type_Id) return Boolean is
+     (T /= No_Type and then Kind (T) = Ty_Param
+      and then (Get (T).Bound_Integer or else Get (T).Bound_Primitive));
+
+   function Int_Like (T : Type_Id) return Boolean is
+     (Is_Int (T) or else Int_Param (T));
+
    function Fits (V : Big_Integer; T : Type_Id) return Boolean is
       Bits : constant Natural := 8 * Get (T).Cells;
    begin
-      if Get (T).Signed then
+      if Kind (T) = Ty_Param then
+         --  모든 자격 있는 해석에서 들어가는 값만 (ui1과 si1 모두)
+         return V >= To_Big_Integer (0)
+           and then V < To_Big_Integer
+                          (if Get (T).Bound_Primitive then 256 else 128);
+      elsif Get (T).Signed then
          return V >= -(2 ** (Bits - 1)) and then V < 2 ** (Bits - 1);
       end if;
       return V >= 0 and then V < 2 ** Bits;
@@ -143,6 +155,198 @@ package body Check is
    --  타입 해석
 
    function Resolve_Type (N : Node_Id) return Type_Id;
+
+   ---------------------------------------------------------------------
+   --  제네릭 (§4.10)
+
+   type Generic_Binding is record
+      Name : Idents.Ident;
+      T    : Type_Id;
+   end record;
+   package Generic_Vectors is new Ada.Containers.Vectors
+     (Positive, Generic_Binding);
+   Generic_Scope : Generic_Vectors.Vector;  --  보이는 타입 매개변수
+
+   function Generic_Lookup (Name : Idents.Ident) return Type_Id is
+   begin
+      for I in reverse 1 .. Natural (Generic_Scope.Length) loop
+         if Generic_Scope (I).Name = Name then
+            return Generic_Scope (I).T;
+         end if;
+      end loop;
+      return No_Type;
+   end Generic_Lookup;
+
+   --  generic_clause의 타입 매개변수를 만든다 (Owner는 그 선언)
+   function Make_Generics (Clause : Node_Id; Owner : Node_Id)
+                           return Type_Vectors.Vector
+   is
+      R      : Type_Vectors.Vector;
+   begin
+      if Clause = No_Node then
+         return R;
+      end if;
+      for I in 1 .. Get (Clause).List.Count loop
+         declare
+            G : constant Node := Get (Item (Get (Clause).List, I));
+            Int_B, Num_B, Prim_B, Copy_B : Boolean := False;
+         begin
+            for J in 1 .. G.List.Count loop
+               declare
+                  B    : constant Node := Get (Item (G.List, J));
+                  Name : constant String :=
+                    (if B.Name = Idents.No_Ident then ""
+                     else Idents.Image (B.Name));
+               begin
+                  if Name = "integer" then
+                     Int_B := True;
+                  elsif Name = "numeric" then
+                     Num_B := True;
+                  elsif Name = "primitive" then
+                     Prim_B := True;
+                  elsif Name = "copyable" then
+                     Copy_B := True;
+                  elsif Name /= "" then
+                     Unimplemented (Item (G.List, J), "the built-in bound '"
+                                    & Name & "' (§9.7)");
+                  else
+                     Unimplemented (Item (G.List, J),
+                                    "protocol bounds (§9.3)");
+                  end if;
+               end;
+            end loop;
+            R.Append (Type_Param (Natural (Owner), I, G.Name, Int_B, Num_B,
+                                  Prim_B, Copy_B));
+         end;
+      end loop;
+      return R;
+   end Make_Generics;
+
+   procedure Push_Generics (Params : Type_Vectors.Vector) is
+   begin
+      for P of Params loop
+         Generic_Scope.Append (Generic_Binding'(Get (P).Param_Name, P));
+      end loop;
+   end Push_Generics;
+
+   procedure Pop_Generics (Params : Type_Vectors.Vector) is
+   begin
+      Generic_Scope.Set_Length
+        (Generic_Scope.Length - Params.Length);
+   end Pop_Generics;
+
+   --  인자가 매개변수의 내장 bound를 만족하는가 (§9.7)
+   function Satisfies (Arg, Param : Type_Id) return Boolean is
+      P : constant Type_Rec := Get (Param);
+      A : constant Type_Rec := Get (Arg);
+   begin
+      if A.Kind = Ty_Param then
+         return (not P.Bound_Integer
+                 or else A.Bound_Integer or else A.Bound_Primitive)
+           and then (not P.Bound_Numeric
+                     or else A.Bound_Numeric or else A.Bound_Integer
+                     or else A.Bound_Primitive)
+           and then (not P.Bound_Primitive or else A.Bound_Primitive)
+           and then (not P.Bound_Copyable or else Is_Copyable (Arg));
+      end if;
+      return (not P.Bound_Integer or else A.Kind = Ty_Int)
+        and then (not P.Bound_Numeric or else A.Kind = Ty_Int)
+        and then (not P.Bound_Primitive
+                  or else (A.Kind = Ty_Int and then not A.Signed))
+        and then (not P.Bound_Copyable or else Is_Copyable (Arg));
+   end Satisfies;
+
+   --  틀 T의 인스턴스를 만든다: 인자 수와 bound를 검사한다
+   function Make_Instance (N : Node_Id; Template : Type_Id;
+                           Args : Type_Vectors.Vector) return Type_Id
+   is
+      Ps : constant Type_Vectors.Vector := Info (Template).Generics;
+   begin
+      if Args.Length /= Ps.Length then
+         Error (N, Quote (Template) & " takes" & Ps.Length'Image
+                & " generic argument" & (if Ps.Length = 1 then "" else "s")
+                & ", given" & Args.Length'Image);
+         return Error_Type;
+      end if;
+      for I in 1 .. Natural (Args.Length) loop
+         if Kind (Args (I)) = Ty_Error then
+            return Error_Type;
+         elsif not Satisfies (Args (I), Ps (I)) then
+            Error (N, Quote (Args (I)) & " does not satisfy the bound of '"
+                   & Idents.Image (Get (Ps (I)).Param_Name) & "'");
+            return Error_Type;
+         end if;
+      end loop;
+      return Instantiate (Template, Args);
+   end Make_Instance;
+
+   function Is_Template (T : Type_Id) return Boolean is
+     (Kind (T) = Ty_Composite and then not Info (T).Generics.Is_Empty);
+
+   --  T가 틀 Template의 인스턴스인가
+   function Instance_Of (T, Template : Type_Id) return Boolean is
+     (Kind (T) = Ty_Composite and then Kind (Template) = Ty_Composite
+      and then Info (T).Template = Get (Template).Composite);
+
+   --  P(타입 매개변수 Params가 나오는 타입)를 A에 맞추어 매개변수를 정한다
+   procedure Unify (P, A : Type_Id; Params : Type_Vectors.Vector;
+                    Args : in out Type_Vectors.Vector) is
+      PR : Type_Rec;
+      AR : Type_Rec;
+   begin
+      if P = No_Type or else A = No_Type or else Kind (A) = Ty_Error then
+         return;
+      end if;
+      PR := Get (P);
+      AR := Get (A);
+      if PR.Kind = Ty_Param then
+         for I in 1 .. Natural (Params.Length) loop
+            if Params (I) = P and then Args (I) = No_Type then
+               Args.Replace_Element (I, A);
+            end if;
+         end loop;
+         return;
+      elsif PR.Kind /= AR.Kind then
+         return;
+      end if;
+      case PR.Kind is
+         when Ty_Ref | Ty_Slice | Ty_Array =>
+            Unify (PR.Target, AR.Target, Params, Args);
+         when Ty_Verdict =>
+            Unify (PR.Pass, AR.Pass, Params, Args);
+            Unify (PR.Fail, AR.Fail, Params, Args);
+         when Ty_Anon =>
+            for I in 1 .. Natural'Min (Natural (PR.Params.Length),
+                                       Natural (AR.Params.Length))
+            loop
+               Unify (PR.Params (I), AR.Params (I), Params, Args);
+            end loop;
+         when Ty_Composite =>
+            declare
+               PC : constant Composite_Info := Info (P);
+               AC : constant Composite_Info := Info (A);
+            begin
+               if PC.Template /= 0 and then PC.Template = AC.Template then
+                  for I in 1 .. Natural'Min (Natural (PC.Args.Length),
+                                             Natural (AC.Args.Length))
+                  loop
+                     Unify (PC.Args (I), AC.Args (I), Params, Args);
+                  end loop;
+               end if;
+            end;
+         when others =>
+            null;
+      end case;
+   end Unify;
+
+   --  제네릭 서브루틴을 부르는 호출의 인자 (emit이 인스턴스를 만든다)
+   package Instance_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Type_Vectors.Vector, "<", Type_Vectors."=");
+   Call_Instances : Instance_Maps.Map;
+
+   function Instance_Args (N : AST.Node_Id) return Type_Vectors.Vector is
+     (if Call_Instances.Contains (N) then Call_Instances (N)
+      else Type_Vectors.Empty_Vector);
 
    function Resolve_Path_Type (N : Node_Id) return Type_Id is
       Path : constant Node := Get (N);
@@ -156,7 +360,28 @@ package body Check is
          Name : constant String := Idents.Image (Seg.Name);
          T    : constant Type_Id := Builtin (Name);
       begin
-         if Name = "selftype" then
+         if Seg.List.Count = 0 and then Generic_Lookup (Seg.Name) /= No_Type
+         then
+            return Generic_Lookup (Seg.Name);
+         elsif Name /= "verdict" and then Seg.List.Count > 0
+           and then Names.Lookup (Seg.Name) /= No_Symbol
+           and then Symbols.Get (Names.Lookup (Seg.Name)).Kind = Sym_Type
+         then
+            declare
+               Template : constant Type_Id :=
+                 Type_Id (Symbols.Get (Names.Lookup (Seg.Name)).Ty);
+               Args     : Type_Vectors.Vector;
+            begin
+               if not Is_Template (Template) then
+                  Error (N, Quote (Template) & " takes no generic arguments");
+                  return Error_Type;
+               end if;
+               for I in 1 .. Seg.List.Count loop
+                  Args.Append (Resolve_Type (Item (Seg.List, I)));
+               end loop;
+               return Make_Instance (N, Template, Args);
+            end;
+         elsif Name = "selftype" then
             if Current_Selftype = No_Type then
                Error (N, "'selftype' outside an impl block");
                return Error_Type;
@@ -187,6 +412,10 @@ package body Check is
                S : constant Symbol := Symbols.Get (Names.Lookup (Seg.Name));
             begin
                if S.Kind = Sym_Type then
+                  if Is_Template (Type_Id (S.Ty)) then
+                     Error (N, "'" & Name & "' needs generic arguments here");
+                     return Error_Type;
+                  end if;
                   return Type_Id (S.Ty);
                end if;
                Error (N, "'" & Name & "' is not a type");
@@ -416,6 +645,8 @@ package body Check is
       Rec : Type_Rec;
    begin
       Rec.Kind := Ty_Fn;
+      Rec.Generics := Make_Generics (R.P, N);
+      Push_Generics (Rec.Generics);
       for I in 1 .. R.List.Count loop
          Rec.Params.Append (Resolve_Type (Get (Item (R.List, I)).A));
       end loop;
@@ -445,6 +676,7 @@ package body Check is
             end;
          end loop;
       end if;
+      Pop_Generics (Rec.Generics);
       return Make (Rec);
    end Fn_Type;
 
@@ -485,6 +717,7 @@ package body Check is
                     when N_Enum   => Enum_Type,
                     when others   => Contract_Type);
       C.Inverted := R.Flags (F_Inverted);
+      C.Generics := Make_Generics (R.P, N);
       S.Kind := Sym_Type;
       S.Name := R.Name;
       S.Pos := R.Pos;
@@ -596,6 +829,7 @@ package body Check is
       Discrim_Given : Type_Id := No_Type;
       Explicit      : Boolean := False;  --  값을 직접 준 변형이 있다
    begin
+      Push_Generics (C.Generics);
       if R.Kind = N_Struct then
          C.Form := Form_Of (R);
          C.Fields := Field_List (R.List);
@@ -807,6 +1041,7 @@ package body Check is
          end;
       end if;
       Set_Info (T, C);
+      Pop_Generics (C.Generics);
    end Define_Composite;
 
    --  contract의 성공 쪽 변형 색인: contract면 wild 아닌 쪽, contract!면
@@ -847,16 +1082,20 @@ package body Check is
       R : constant Node := Get (N);
       T : constant Type_Id := Type_Id (Symbols.Get (Symbol_Id (R.Sym)).Ty);
    begin
-      begin
-         if KSA.Size (T) = Natural'Last then
-            raise Program_Error;
-         end if;
-      exception
-         when KSA.Layout_Cycle =>
-            Error (N, "the layout of '" & Idents.Image (R.Name)
-                   & "' requires itself");
-            return;
-      end;
+      --  제네릭 틀은 인스턴스마다 레이아웃을 잡는다
+      if not Is_Template (T) then
+         begin
+            if KSA.Size (T) = Natural'Last then
+               raise Program_Error;
+            end if;
+         exception
+            when KSA.Layout_Cycle =>
+               Error (N, "the layout of '" & Idents.Image (R.Name)
+                      & "' requires itself");
+               return;
+         end;
+      end if;
+      Push_Generics (Info (T).Generics);
 
       declare
          C : constant Composite_Info := Info (T);
@@ -888,6 +1127,7 @@ package body Check is
             end if;
          end if;
       end;
+      Pop_Generics (Info (T).Generics);
    end Finish_Composite;
 
    procedure Declare_Static (N : Node_Id);
@@ -1185,7 +1425,7 @@ package body Check is
                    & " integer type");
             return Error_Type;
          end if;
-      elsif Is_Int (Expected) then
+      elsif Int_Like (Expected) then
          T := Expected;
       elsif Expected = No_Type then
          --  합성이 정해지지 않으면 기본 타입 (§3.5.2)
@@ -1204,7 +1444,7 @@ package body Check is
    is
       T : constant Type_Id := Literal_Type (N, Expected);
    begin
-      if Is_Int (T) and then not Fits (Int_Value (N), T) then
+      if Int_Like (T) and then not Fits (Int_Value (N), T) then
          Error (N, "value does not fit in " & Quote (T));
          return Error_Type;
       end if;
@@ -1251,6 +1491,10 @@ package body Check is
          if Seg (I).List.Count > 0
            and then not (I = 1 and then S = No_Symbol
                          and then Name = "verdict")
+           and then not (I = Count and then S /= No_Symbol
+                         and then Symbols.Get (S).Kind in Sym_Fn | Sym_Type)
+           and then not (I = 1 and then S /= No_Symbol
+                         and then Symbols.Get (S).Kind = Sym_Type)
          then
             Unimplemented (N, "generic arguments (§4.10)");
             return Result;
@@ -1466,6 +1710,86 @@ package body Check is
 
    function Check_Call (N : Node_Id) return Type_Id;
 
+   --  제네릭 서브루틴 호출 (§4.10, §5.12): 인자를 적었으면 그것으로,
+   --  아니면 인자의 타입에서 타입 매개변수를 정한다
+   function Check_Generic_Call (N : Node_Id; S : Symbol_Id; Fn : Type_Rec)
+                                return Type_Id
+   is
+      R      : constant Node := Get (N);
+      Ps     : constant Type_Vectors.Vector := Fn.Generics;
+      Args   : Type_Vectors.Vector;
+      Params : constant Natural := Natural (Fn.Params.Length);
+      Path   : constant Node_Id :=
+        (if Kind (R.A) = N_Name then Get (R.A).A else No_Node);
+      Last   : constant Node :=
+        (if Path = No_Node then (others => <>)
+         else Get (Item (Get (Path).List, Get (Path).List.Count)));
+   begin
+      if R.List.Count /= Params then
+         Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+                & Params'Image & " argument"
+                & (if Params = 1 then "" else "s") & ", given"
+                & R.List.Count'Image);
+         return Error_Type;
+      end if;
+      if Last.List.Count > 0 then
+         for I in 1 .. Last.List.Count loop
+            Args.Append (Resolve_Type (Item (Last.List, I)));
+         end loop;
+         if Args.Length /= Ps.Length then
+            Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+                   & Ps.Length'Image & " generic arguments, given"
+                   & Args.Length'Image);
+            return Error_Type;
+         end if;
+      else
+         Args.Append (No_Type, Ps.Length);
+         --  합성으로 타입이 정해지는 인자부터
+         for I in 1 .. Params loop
+            if Is_Open (Fn.Params (I))
+              and then not Undetermined (Item (R.List, I))
+            then
+               Unify (Fn.Params (I), Check_Expr (Item (R.List, I), No_Type),
+                      Ps, Args);
+            end if;
+         end loop;
+         --  남은 리터럴 인자는 기본 타입
+         for I in 1 .. Params loop
+            if Is_Open (Fn.Params (I)) and then Undetermined (Item (R.List, I))
+              and then Kind (Fn.Params (I)) = Ty_Param
+            then
+               Unify (Fn.Params (I), Saddr, Ps, Args);
+            end if;
+         end loop;
+         for I in 1 .. Natural (Ps.Length) loop
+            if Args (I) = No_Type then
+               Error (N, "the generic argument for '"
+                      & Idents.Image (Get (Ps (I)).Param_Name)
+                      & "' cannot be inferred here");
+               return Error_Type;
+            end if;
+         end loop;
+      end if;
+      for I in 1 .. Natural (Ps.Length) loop
+         if Kind (Args (I)) = Ty_Error then
+            return Error_Type;
+         elsif not Satisfies (Args (I), Ps (I)) then
+            Error (N, Quote (Args (I)) & " does not satisfy the bound of '"
+                   & Idents.Image (Get (Ps (I)).Param_Name) & "'");
+            return Error_Type;
+         end if;
+      end loop;
+      Call_Instances.Include (N, Args);
+      for I in 1 .. Params loop
+         Check_Against (Item (R.List, I),
+                        Substitute (Fn.Params (I), Ps, Args));
+      end loop;
+      if Fn.Airside then
+         Require_Airside (N, "invoking an airside subroutine");
+      end if;
+      return Substitute (Fn.Ret, Ps, Args);
+   end Check_Generic_Call;
+
    --  메서드 호출 e.m(args) (§6.3.3): 메서드의 서브루틴을 부르는 호출로
    --  바꾸고, 받는 쪽은 자동 참조로 맞춘다 (§6.3.6)
    function Check_Method_Call (N : Node_Id) return Type_Id is
@@ -1596,6 +1920,9 @@ package body Check is
       Fn := Get (Type_Id (Symbols.Get (S).Ty));
       Set_Type (R.A, Type_Id (Symbols.Get (S).Ty));
       Params := Natural (Fn.Params.Length);
+      if not Fn.Generics.Is_Empty then
+         return Check_Generic_Call (N, S, Fn);
+      end if;
 
       if R.List.Count < Params
         or else (R.List.Count > Params and then not Fn.Variadic)
@@ -1918,8 +2245,8 @@ package body Check is
       case R.Op is
          when P_Plus | P_Minus | P_Star | P_Slash | P_Percent
             | P_Amp | P_Pipe | P_Caret =>
-            Operands (if Is_Int (Expected) then Expected else No_Type);
-            if Kind (L) /= Ty_Error and then not Is_Int (L) then
+            Operands (if Int_Like (Expected) then Expected else No_Type);
+            if Kind (L) /= Ty_Error and then not Int_Like (L) then
                if Kind (L) = Ty_Ref and then R.Op in P_Plus | P_Minus then
                   Unimplemented (N, "unmanaged reference arithmetic (§8.5)");
                else
@@ -1942,7 +2269,7 @@ package body Check is
 
          when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
             Operands (No_Type);
-            if Kind (L) /= Ty_Error and then not Is_Int (L) then
+            if Kind (L) /= Ty_Error and then not Int_Like (L) then
                Unimplemented (N, "comparison of " & Quote (L) & " (§6.7)");
                return Error_Type;
             end if;
@@ -2554,6 +2881,66 @@ package body Check is
             end if;
       end case;
 
+      if T /= No_Type and then Is_Template (T) then
+         --  제네릭 틀: 적은 인자, 기대 타입, 아니면 필드 값으로 (§5.12)
+         declare
+            Path : constant Node := Get (R.A);
+            Segs : constant Natural := Path.List.Count;
+            Args : Type_Vectors.Vector;
+            Ps   : constant Type_Vectors.Vector := Info (T).Generics;
+            First_Seg : constant Node := Get (Item (Path.List, 1));
+         begin
+            if First_Seg.List.Count > 0 then
+               for I in 1 .. First_Seg.List.Count loop
+                  Args.Append (Resolve_Type (Item (First_Seg.List, I)));
+               end loop;
+               T := Make_Instance (N, T, Args);
+            elsif Instance_Of (Expected, T) then
+               T := Expected;
+            else
+               pragma Unreferenced (Segs);
+               Construction_Shape (T, V.Variant, Fields, Form);
+               Args.Append (No_Type, Ps.Length);
+               for I in 1 .. R.List.Count loop
+                  declare
+                     It    : constant Node_Id := Item (R.List, I);
+                     X     : constant Node_Id :=
+                       (if Kind (It) = N_Field_Init then Get (It).A else It);
+                     Index : Natural := I;
+                  begin
+                     if Kind (It) = N_Field_Init then
+                        Index := 0;
+                        for J in 1 .. Natural (Fields.Length) loop
+                           if Fields (J).Name = Get (It).Name then
+                              Index := J;
+                           end if;
+                        end loop;
+                     end if;
+                     if Index in 1 .. Natural (Fields.Length)
+                       and then Is_Open (Fields (Index).Ty)
+                       and then not Undetermined (X)
+                     then
+                        Unify (Fields (Index).Ty, Check_Expr (X, No_Type),
+                               Ps, Args);
+                     end if;
+                  end;
+               end loop;
+               for I in 1 .. Natural (Ps.Length) loop
+                  if Args (I) = No_Type then
+                     Error (N, "the generic argument for '"
+                            & Idents.Image (Get (Ps (I)).Param_Name)
+                            & "' cannot be inferred here");
+                     return Error_Type;
+                  end if;
+               end loop;
+               T := Make_Instance (N, T, Args);
+            end if;
+            if Kind (T) = Ty_Error then
+               return T;
+            end if;
+         end;
+      end if;
+
       Construction_Shape (T, V.Variant, Fields, Form);
       if Natural (Fields.Length) > Filled'Length then
          Unimplemented (N, "composite types with more than 64 fields");
@@ -2937,6 +3324,9 @@ package body Check is
                      Set_Type (P, Error_Type);
                      return;
                   when V_Type =>
+                     if V.Ty /= No_Type and then Instance_Of (T, V.Ty) then
+                        V.Ty := T;
+                     end if;
                      if V.Ty /= T then
                         Error (P, "the path of a composite pattern shall"
                                & " denote the matched type " & Quote (T)
@@ -2945,6 +3335,9 @@ package body Check is
                      end if;
                   when V_Variant =>
                      if V.Ty = No_Type and then Kind (T) = Ty_Verdict then
+                        V.Ty := T;
+                     end if;
+                     if V.Ty /= No_Type and then Instance_Of (T, V.Ty) then
                         V.Ty := T;
                      end if;
                      if V.Ty /= T then
@@ -4092,6 +4485,7 @@ package body Check is
       Literal_Bindings.Clear;
       Defaulted.Clear;
       Collect_Untyped (R.B);
+      Push_Generics (FT.Generics);
       Names.Push_Scope;
       for I in 1 .. R.List.Count loop
          declare
@@ -4130,6 +4524,7 @@ package body Check is
             & "' is reachable, but it returns " & Quote (Fn_Ret));
       end if;
       Names.Pop_Scope;
+      Pop_Generics (FT.Generics);
    end Analyse_Fn;
 
    procedure Analyse (Unit : Node_Id) is

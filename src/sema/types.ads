@@ -21,7 +21,8 @@ package Types is
       Ty_Verdict,
       Ty_Fn,
       Ty_Composite, --  선언된 struct, enum, contract
-      Ty_Anon);     --  익명 구조체: 필드 타입은 Params
+      Ty_Anon,      --  익명 구조체: 필드 타입은 Params
+      Ty_Param);    --  타입 매개변수 (§4.10): 의미 분석에서 구별되는 열린 타입
 
    type Tribe is (Shared, Exclusive, Unmanaged);
 
@@ -68,6 +69,13 @@ package Types is
       --  Ty_Composite: Composites의 색인
       Composite : Natural := 0;
 
+      --  Ty_Param: 선언(AST.Node_Id)과 그 안의 순번, 내장 bound
+      Owner      : Natural := 0;
+      Index      : Natural := 0;
+      Param_Name : Idents.Ident := Idents.No_Ident;
+      Bound_Integer, Bound_Numeric, Bound_Primitive, Bound_Copyable : Boolean
+        := False;
+
       --  Ty_Fn, Ty_Anon
       Params    : Type_Vectors.Vector;
       Ret       : Type_Id := No_Type;
@@ -77,6 +85,8 @@ package Types is
       --  routes 절이 없으면 기본 routes: 모든 층과 static이 return으로
       Default_Routes : Boolean := True;
       Routes         : Route_Vectors.Vector;
+      --  Ty_Fn: 제네릭 서브루틴의 타입 매개변수 (Ty_Param들)
+      Generics       : Type_Vectors.Vector;
    end record;
 
    ---------------------------------------------------------------------
@@ -129,6 +139,10 @@ package Types is
       Size      : Natural := 0;
       Align     : Natural := 0;
       Payload_Offset : Natural := 0;          --  변형 필드들이 시작하는 곳
+      --  제네릭 선언(틀)이면 그 타입 매개변수, 인스턴스면 틀과 인자
+      Generics  : Type_Vectors.Vector;
+      Template  : Natural := 0;
+      Args      : Type_Vectors.Vector;
    end record;
    package Composite_Vectors is new Ada.Containers.Vectors
      (Positive, Composite_Info);
@@ -137,6 +151,22 @@ package Types is
 
    --  새 복합 타입을 등록하고 그 타입을 돌려준다
    function New_Composite (Info : Composite_Info) return Type_Id;
+
+   --  타입 매개변수를 인자로 바꾼다 (§4.10)
+   function Substitute (T : Type_Id; Params, Args : Type_Vectors.Vector)
+                        return Type_Id;
+
+   --  제네릭 복합 타입 틀의 인스턴스. 같은 인자면 같은 타입이다.
+   function Instantiate (Template : Type_Id; Args : Type_Vectors.Vector)
+                         return Type_Id;
+
+   --  열린 타입인가: 타입 매개변수가 나타난다
+   function Is_Open (T : Type_Id) return Boolean;
+
+   --  타입 매개변수를 만든다
+   function Type_Param (Owner, Index : Natural; Name : Idents.Ident;
+                        Bound_Integer, Bound_Numeric, Bound_Primitive,
+                        Bound_Copyable : Boolean) return Type_Id;
    function Info (T : Type_Id) return Composite_Info;
 
    --  Info (T).Fields (I)처럼 임시값 안을 바로 색인하면 임시값이 참조보다

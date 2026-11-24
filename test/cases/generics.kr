@@ -1,0 +1,47 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+struct pair[A, B] {
+    first: A,
+    second: B
+}
+
+contract option[T] {
+    some { T },
+    none { void } = wild
+}
+
+fn max[T: integer](a: T, b: T) -> T {
+    return if a > b then a else b;
+}
+
+fn add_one[T: integer](a: T) -> T { return a + 1; }
+
+fn sum_pair(p: pair[si4, si4]) -> si4 { return p.first + p.second; }
+
+fn get_or(o: option[si4], d: si4) -> si4 {
+    return match o {
+        let option::some.{ v } -> v;
+        ? -> d;
+    };
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(max(3~si4, 9~si4) as saddr);                    // 9
+    show(max[ui1](200~ui1, 7~ui1) as saddr);             // 200
+    show(add_one(41~si8) as saddr);                      // 42
+    let p = pair.{ .first = 2~si4, .second = 5~si4 };
+    show(sum_pair(p) as saddr);                          // 7
+    let q: pair[ui1, si8] = pair.{ .first = 1~ui1, .second = -3~si8 };
+    show((q.first as si8 + q.second) as saddr);          // -2
+    let a: option[si4] = option::some.{ 11~si4 };
+    let b: option[si4] = option::none.{ void };
+    show(get_or(a, 0~si4) as saddr);                     // 11
+    show(get_or(b, 4~si4) as saddr);                     // 4
+    return 0;
+}

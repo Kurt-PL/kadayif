@@ -1,0 +1,6 @@
+error - 'pair' takes 2 generic arguments, given 1 at test/cases/generics_err.kr on 10:15
+error - 'pair' needs generic arguments here at test/cases/generics_err.kr on 13:12
+error - value does not fit in 'T' at test/cases/generics_err.kr on 4:46
+error - 'pair[si4, si4]' does not satisfy the bound of 'T' at test/cases/generics_err.kr on 7:61
+error - 'p' is used after its value was transferred at test/cases/generics_err.kr on 7:65
+error - the generic argument for 'T' cannot be inferred here at test/cases/generics_err.kr on 17:36

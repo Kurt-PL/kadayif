@@ -31,8 +31,14 @@ package body Emit is
      (Ada.Strings.Fixed.Trim (N'Image, Ada.Strings.Left));
 
    function Get (N : Node_Id) return Node is (Nodes (Positive (N)));
+   --  제네릭 인스턴스를 만드는 동안의 치환 (§4.10)
+   Cur_Params, Cur_Args : Types.Type_Vectors.Vector;
+
+   function Sub (T : Type_Id) return Type_Id is
+     (Types.Substitute (T, Cur_Params, Cur_Args));
+
    function Type_Of (N : Node_Id) return Type_Id is
-     (Type_Id (Get (N).Ty));
+     (Sub (Type_Id (Get (N).Ty)));
 
    --  번역 한계나 미구현 요소를 만나면 생성을 멈춘다
    Stop : exception;
@@ -60,7 +66,7 @@ package body Emit is
 
    function Class_Of (T : Type_Id) return Class is
      (case Kind (T) is
-        when Ty_Void | Ty_Never | Ty_Error => Nothing,
+        when Ty_Void | Ty_Never | Ty_Error | Ty_Param => Nothing,
         when Ty_Int | Ty_Ref | Ty_Fn => Scalar_Class,
         when Ty_Verdict | Ty_Composite =>
           (if Scalar_Variant (T) then Scalar_Class else Aggregate_Class),
@@ -237,7 +243,8 @@ package body Emit is
                     and then Symbols.Get (Symbol_Id (R.Sym)).Decl = Natural (N)
                   then
                      Bind_Slot (R.Sym,
-                                Type_Id (Symbols.Get (Symbol_Id (R.Sym)).Ty));
+                                Sub (Type_Id (Symbols.Get
+                                                (Symbol_Id (R.Sym)).Ty)));
                   end if;
                when N_Match =>
                   Scrut_Slots.Include (N, Allocate_Slot (8, 8));
@@ -468,6 +475,45 @@ package body Emit is
       end Success_Flag;
 
       --  호출. 결과는 Want_Result일 때 R에 남는다 (집합체면 그 주소).
+      --  제네릭 서브루틴의 인스턴스: 호출이 요청하면 나중에 만든다
+      type Instance is record
+         Fn    : Node_Id;
+         Args  : Types.Type_Vectors.Vector;
+         Label : Unbounded_String;
+      end record;
+      package Instance_Vectors is new Ada.Containers.Vectors
+        (Positive, Instance);
+      Instances : Instance_Vectors.Vector;
+
+      function Request (Callee : Symbol_Id; Args : Types.Type_Vectors.Vector)
+                        return String
+      is
+         Name : Unbounded_String :=
+           To_Unbounded_String
+             ("kg_" & Idents.Image (Symbols.Get (Callee).Name));
+      begin
+         for A of Args loop
+            declare
+               Img : String := Image (A);
+            begin
+               for C of Img loop
+                  if C not in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' then
+                     C := '_';
+                  end if;
+               end loop;
+               Append (Name, "__" & Img);
+            end;
+         end loop;
+         for I of Instances loop
+            if I.Label = Name then
+               return To_String (Name);
+            end if;
+         end loop;
+         Instances.Append
+           (Instance'(Node_Id (Symbols.Get (Callee).Decl), Args, Name));
+         return To_String (Name);
+      end Request;
+
       procedure Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
          Rec    : constant Node := Get (N);
          Callee : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
@@ -577,7 +623,19 @@ package body Emit is
             M.Frame_Address (0, Node_Temps (N));
             M.Move_To_Argument (8, 0);
          end if;
-         M.Call (Link_Symbol (Callee));
+         if Types.Get (Type_Id (Symbols.Get (Callee).Ty)).Generics.Is_Empty
+         then
+            M.Call (Link_Symbol (Callee));
+         else
+            declare
+               Args : Types.Type_Vectors.Vector := Check.Instance_Args (N);
+            begin
+               for A of Args loop
+                  A := Sub (A);
+               end loop;
+               M.Call (Asm_Symbol (Request (Callee, Args)));
+            end;
+         end if;
          M.Release_Outgoing (Stack + Pushed);
 
          if Is_Aggregate (Fn.Ret) then
@@ -1665,7 +1723,7 @@ package body Emit is
          end case;
       end Effect;
 
-      procedure Function_Body (N : Node_Id) is
+      procedure Function_Body (N : Node_Id; Label : String := "") is
          Rec      : constant Node := Get (N);
          Sym      : Symbol := Symbols.Get (Symbol_Id (Rec.Sym));
          Count    : constant Natural := Rec.List.Count;
@@ -1676,14 +1734,14 @@ package body Emit is
          Indirect : Boolean;
          Ret      : Type_Id;
       begin
-         if Length (Sym.Link_Name) = 0 then
+         if Label = "" and then Length (Sym.Link_Name) = 0 then
             --  외부 이름이 없는 정의의 이름은 구현 정의 (§4.2.2)
             Sym.Link_Name := To_Unbounded_String
               ("kf_" & Idents.Image (Rec.Name));
             Symbols.Table.Replace_Element (Positive (Rec.Sym), Sym);
          end if;
 
-         Ret := Types.Get (Type_Id (Sym.Ty)).Ret;
+         Ret := Sub (Types.Get (Type_Id (Sym.Ty)).Ret);
          Convention.Return_Location
            (KSA.Size (Ret), Is_Aggregate (Ret), Regs, Indirect);
 
@@ -1712,8 +1770,11 @@ package body Emit is
          Convention.Lay_Out (Args, Locs, Stack);
 
          M.Begin_Function
-           (Link_Symbol (Symbol_Id (Rec.Sym)),
-            Global     => Rec.Flags (F_Extern) or else Rec.Flags (F_Pub),
+           ((if Label /= "" then Asm_Symbol (Label)
+             else Link_Symbol (Symbol_Id (Rec.Sym))),
+            Global     => Label = ""
+                          and then (Rec.Flags (F_Extern)
+                                    or else Rec.Flags (F_Pub)),
             Frame_Size => KSA.Round_Up (Frame_Top, 16));
          if Indirect then
             M.Store_Incoming (8, Result_Slot, Word);
@@ -1798,7 +1859,13 @@ package body Emit is
          end if;
       end loop;
       for I in 1 .. U.List.Count loop
-         if Kind (Item (U.List, I)) = N_Fn then
+         if Kind (Item (U.List, I)) = N_Fn
+           and then not Types.Get (Type_Id (Symbols.Get
+                      (Symbol_Id (Get (Item (U.List, I)).Sym)).Ty))
+                      .Generics.Is_Empty
+         then
+            null;  --  제네릭 서브루틴은 인스턴스로만 만든다
+         elsif Kind (Item (U.List, I)) = N_Fn then
             Function_Body (Item (U.List, I));
          elsif Kind (Item (U.List, I)) = N_Impl then
             --  implanted subroutine (§9.1)
@@ -1807,6 +1874,23 @@ package body Emit is
             end loop;
          end if;
       end loop;
+      declare
+         Next : Positive := 1;
+      begin
+         while Next <= Instances.Last_Index loop
+            declare
+               Inst : constant Instance := Instances (Next);
+            begin
+               Cur_Params := Types.Get (Type_Id (Symbols.Get
+                               (Symbol_Id (Get (Inst.Fn).Sym)).Ty)).Generics;
+               Cur_Args := Inst.Args;
+               Function_Body (Inst.Fn, To_String (Inst.Label));
+               Cur_Params.Clear;
+               Cur_Args.Clear;
+            end;
+            Next := Next + 1;
+         end loop;
+      end;
       OK := True;
    exception
       when Stop =>

@@ -33,8 +33,11 @@ package body Types is
             return L.Composite = R.Composite;
          when Ty_Anon =>
             return L.Params = R.Params;
+         when Ty_Param =>
+            return L.Owner = R.Owner and then L.Index = R.Index;
          when Ty_Fn =>
             return L.Params = R.Params and then L.Ret = R.Ret
+              and then L.Generics = R.Generics
               and then L.Variadic = R.Variadic
               and then L.Airside = R.Airside
               and then L.Invocation = R.Invocation
@@ -137,6 +140,14 @@ package body Types is
    function Info (T : Type_Id) return Composite_Info is
      (Composites (Get (T).Composite));
 
+   function Composite_Type (I : Positive) return Type_Id is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Composite;
+      R.Composite := I;
+      return Make (R);
+   end Composite_Type;
+
    function Field (T : Type_Id; Index : Positive) return Field_Info is
       C : constant Composite_Info := Info (T);
    begin
@@ -204,6 +215,10 @@ package body Types is
       case R.Kind is
          when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn =>
             return True;
+         when Ty_Param =>
+            --  bound가 보장할 때만 (§9.7)
+            return R.Bound_Copyable or else R.Bound_Integer
+              or else R.Bound_Numeric or else R.Bound_Primitive;
          when Ty_Ref | Ty_Slice =>
             --  §8.2: 배타 참조는 복사할 수 없다
             return R.Ref_Tribe /= Exclusive;
@@ -302,8 +317,20 @@ package body Types is
          when Ty_Verdict =>
             return "verdict[" & Image (R.Pass) & ", " & Image (R.Fail)
               & "]";
+         when Ty_Param =>
+            return Idents.Image (R.Param_Name);
          when Ty_Composite =>
-            return Idents.Image (Info (T).Name);
+            declare
+               C : constant Composite_Info := Info (T);
+               A : Unbounded_String;
+            begin
+               for X of C.Args loop
+                  Append (A, (if Length (A) = 0 then "[" else ", ")
+                          & Image (X));
+               end loop;
+               return Idents.Image (C.Name)
+                 & (if Length (A) > 0 then To_String (A) & "]" else "");
+            end;
          when Ty_Anon =>
             declare
                Fields : Unbounded_String;
@@ -331,5 +358,132 @@ package body Types is
             end;
       end case;
    end Image;
+
+   function Type_Param (Owner, Index : Natural; Name : Idents.Ident;
+                        Bound_Integer, Bound_Numeric, Bound_Primitive,
+                        Bound_Copyable : Boolean) return Type_Id
+   is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Param;
+      R.Owner := Owner;
+      R.Index := Index;
+      R.Param_Name := Name;
+      R.Bound_Integer := Bound_Integer;
+      R.Bound_Numeric := Bound_Numeric;
+      R.Bound_Primitive := Bound_Primitive;
+      R.Bound_Copyable := Bound_Copyable;
+      return Make (R);
+   end Type_Param;
+
+   function Is_Open (T : Type_Id) return Boolean is
+      R : Type_Rec;
+   begin
+      if T = No_Type then
+         return False;
+      end if;
+      R := Get (T);
+      case R.Kind is
+         when Ty_Param =>
+            return True;
+         when Ty_Ref | Ty_Slice | Ty_Array =>
+            return Is_Open (R.Target);
+         when Ty_Verdict =>
+            return Is_Open (R.Pass) or else Is_Open (R.Fail);
+         when Ty_Anon | Ty_Fn =>
+            return (for some P of R.Params => Is_Open (P))
+              or else (R.Kind = Ty_Fn and then Is_Open (R.Ret));
+         when Ty_Composite =>
+            return (for some A of Info (T).Args => Is_Open (A));
+         when others =>
+            return False;
+      end case;
+   end Is_Open;
+
+   function Substitute (T : Type_Id; Params, Args : Type_Vectors.Vector)
+                        return Type_Id
+   is
+      R : Type_Rec;
+   begin
+      if T = No_Type or else Params.Is_Empty then
+         return T;
+      end if;
+      R := Get (T);
+      case R.Kind is
+         when Ty_Param =>
+            for I in 1 .. Natural (Params.Length) loop
+               if Params (I) = T then
+                  return Args (I);
+               end if;
+            end loop;
+            return T;
+         when Ty_Ref | Ty_Slice | Ty_Array =>
+            R.Target := Substitute (R.Target, Params, Args);
+         when Ty_Verdict =>
+            R.Pass := Substitute (R.Pass, Params, Args);
+            R.Fail := Substitute (R.Fail, Params, Args);
+         when Ty_Anon | Ty_Fn =>
+            for P of R.Params loop
+               P := Substitute (P, Params, Args);
+            end loop;
+            if R.Kind = Ty_Fn then
+               R.Ret := Substitute (R.Ret, Params, Args);
+            end if;
+         when Ty_Composite =>
+            declare
+               C : constant Composite_Info := Info (T);
+               A : Type_Vectors.Vector := C.Args;
+            begin
+               if C.Template = 0 then
+                  return T;
+               end if;
+               for X of A loop
+                  X := Substitute (X, Params, Args);
+               end loop;
+               return Instantiate (Composite_Type (C.Template), A);
+            end;
+         when others =>
+            return T;
+      end case;
+      return Make (R);
+   end Substitute;
+
+   function Instantiate (Template : Type_Id; Args : Type_Vectors.Vector)
+                         return Type_Id
+   is
+      use type Type_Vectors.Vector;
+      TI : constant Natural := Get (Template).Composite;
+   begin
+      for I in Composites.First_Index .. Composites.Last_Index loop
+         if Composites (I).Template = TI and then Composites (I).Args = Args
+         then
+            return Composite_Type (I);
+         end if;
+      end loop;
+      declare
+         C : Composite_Info := Composites (TI);
+         P : constant Type_Vectors.Vector := C.Generics;
+         T : Type_Id;
+      begin
+         C.Generics.Clear;
+         C.Template := TI;
+         C.Args := Args;
+         C.State := Not_Laid_Out;
+         --  재귀하는 타입을 위해 필드를 바꾸기 전에 등록한다
+         T := New_Composite (C);
+         for F of C.Fields loop
+            F.Ty := Substitute (F.Ty, P, Args);
+         end loop;
+         for V of C.Variants loop
+            for F of V.Fields loop
+               F.Ty := Substitute (F.Ty, P, Args);
+            end loop;
+         end loop;
+         C.Disc := Substitute (C.Disc, P, Args);
+         C.Inv := Substitute (C.Inv, P, Args);
+         Composites.Replace_Element (Get (T).Composite, C);
+         return T;
+      end;
+   end Instantiate;
 
 end Types;

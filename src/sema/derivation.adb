@@ -2888,6 +2888,18 @@ package body Derivation is
       Current_Scope := 0;
 
       Self_Fn := Type_Id (Symbols.Get (Symbols.Symbol_Id (R.Sym)).Ty);
+      --  §4.10: 제네릭 프레임은 모든 자격 있는 해석에서 chain rules를
+      --  지켜야 한다. 참조가 될 수 없는 타입 매개변수만 다룬다.
+      for P of Get (Self_Fn).Generics loop
+         if not (Get (P).Bound_Integer or else Get (P).Bound_Numeric
+                 or else Get (P).Bound_Primitive)
+         then
+            Diagnostics.Unimplemented
+              (R.Pos, "chain rules of generic subroutines whose type"
+               & " parameters may be references (§4.10, §8.1.1)");
+            return;
+         end if;
+      end loop;
       Self_Params := R.List;
       Start_Node := Fn;
       Untethered_Any := New_Obj ((Kind => O_Untethered_Any, others => <>));

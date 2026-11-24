@@ -158,6 +158,9 @@ package body KSA is
          when Ty_Composite =>
             Lay_Out (T);
             return Info (T).Size;
+         when Ty_Param =>
+            --  열린 타입은 인스턴스마다 정해진다
+            return 0;
       end case;
    end Size;
 
@@ -187,6 +190,8 @@ package body KSA is
          when Ty_Composite =>
             Lay_Out (T);
             return Info (T).Align;
+         when Ty_Param =>
+            return 1;
       end case;
    end Align;
 

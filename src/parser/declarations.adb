@@ -225,6 +225,50 @@ package body Declarations is
    end Parse_Routes;
 
    --  subroutine_def / subroutine_proto (§4.2, §10.5)
+   --  generic_clause (§4.10)
+   function Parse_Generic_Clause return Node_Id is
+      N      : Node := Fresh (N_Generic);
+      Params : Id_Vectors.Vector;
+   begin
+      Expect (P_LBracket);
+      loop
+         if Peek = K_Let then
+            Unimplemented ("dependence parameters (§4.10)");
+         end if;
+         declare
+            G      : Node := Fresh (N_Gen_Param);
+            Bounds : Id_Vectors.Vector;
+         begin
+            G.Name := Take_Ident;
+            if Skip (P_Colon) then
+               loop
+                  declare
+                     B : Node := Fresh (N_Bound);
+                  begin
+                     if Peek in K_Numeric | K_Integer | K_Primitive
+                              | K_Copyable | K_Variadic | K_Atomic
+                              | K_Transact
+                     then
+                        B.Name := Idents.Intern (Current_Text);
+                        Advance;
+                     else
+                        B.A := Parse_Path (In_Type => True);
+                     end if;
+                     Bounds.Append (Add (B));
+                  end;
+                  exit when not Skip (P_Plus);
+               end loop;
+            end if;
+            G.List := Make_List (Bounds);
+            Params.Append (Add (G));
+         end;
+         exit when not Skip (P_Comma) or else Peek = P_RBracket;
+      end loop;
+      Expect (P_RBracket);
+      N.List := Make_List (Params);
+      return Add (N);
+   end Parse_Generic_Clause;
+
    --  self_param (§9.2)이 오는가
    function Starts_Self_Param return Boolean is
       K : Natural := 0;
@@ -308,7 +352,7 @@ package body Declarations is
       Expect (K_Fn);
       N.Name := Take_Ident;
       if Peek = P_LBracket then
-         Unimplemented ("generic declarations (§4.10)");
+         N.P := Parse_Generic_Clause;
       end if;
 
       Expect (P_LParen);
@@ -530,7 +574,7 @@ package body Declarations is
       Expect (K_Struct);
       N.Name := Take_Ident;
       if Peek = P_LBracket then
-         Unimplemented ("generic declarations (§4.10)");
+         N.P := Parse_Generic_Clause;
       end if;
       if Peek = P_LBrace then
          declare
@@ -610,7 +654,7 @@ package body Declarations is
       end if;
       N.Name := Take_Ident;
       if Peek = P_LBracket then
-         Unimplemented ("generic declarations (§4.10)");
+         N.P := Parse_Generic_Clause;
       end if;
       Expect (P_LBrace);
       while Peek /= P_RBrace loop
