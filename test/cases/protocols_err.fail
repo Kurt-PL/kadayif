@@ -1,0 +1,6 @@
+error - 'area' of 'shape' is not provided at test/cases/protocols_err.kr on 13:1
+error - 'area' does not state the signature the protocol declares at test/cases/protocols_err.kr on 16:22
+error - 'other' declares no item 'extra' at test/cases/protocols_err.kr on 21:5
+error - 'lone' does not implant 'shape', which 'named' requires at test/cases/protocols_err.kr on 30:1
+error - the method 'area' of 'both' is ambiguous at test/cases/protocols_err.kr on 26:40
+error - 'plain' does not satisfy the bound of 'T' at test/cases/protocols_err.kr on 35:51

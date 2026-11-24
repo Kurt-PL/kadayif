@@ -75,6 +75,8 @@ package Types is
       Param_Name : Idents.Ident := Idents.No_Ident;
       Bound_Integer, Bound_Numeric, Bound_Primitive, Bound_Copyable : Boolean
         := False;
+      --  protocol bound: protocol 선언의 심볼 번호들
+      Protocols  : Type_Vectors.Vector;
 
       --  Ty_Fn, Ty_Anon
       Params    : Type_Vectors.Vector;
@@ -166,7 +168,9 @@ package Types is
    --  타입 매개변수를 만든다
    function Type_Param (Owner, Index : Natural; Name : Idents.Ident;
                         Bound_Integer, Bound_Numeric, Bound_Primitive,
-                        Bound_Copyable : Boolean) return Type_Id;
+                        Bound_Copyable : Boolean;
+                        Protocols : Type_Vectors.Vector :=
+                          Type_Vectors.Empty_Vector) return Type_Id;
    function Info (T : Type_Id) return Composite_Info;
 
    --  Info (T).Fields (I)처럼 임시값 안을 바로 색인하면 임시값이 참조보다

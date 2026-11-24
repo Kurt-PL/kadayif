@@ -325,6 +325,9 @@ package body Declarations is
       return Add (P);
    end Parse_Self_Param;
 
+   --  protocol 본문 안: 본문 없는 원형도 받는다 (§9.3)
+   In_Protocol : Boolean := False;
+
    function Parse_Subroutine (Is_Proto : Boolean; Pub : Boolean)
                               return Node_Id
    is
@@ -400,7 +403,7 @@ package body Declarations is
          Unimplemented ("with clauses on subroutines (§4.12)");
       end if;
 
-      if Is_Proto then
+      if Is_Proto or else (In_Protocol and then Peek = P_Semi) then
          Expect (P_Semi);
       else
          N.B := Statements.Parse_Block;
@@ -733,8 +736,8 @@ package body Declarations is
                      Unimplemented ("generic implantations (§9.1)");
                   end if;
                   N.A := Parse_Type;
-                  if Peek = K_As then
-                     Unimplemented ("protocol implantations (§9.4)");
+                  if Skip (K_As) then
+                     N.B := Parse_Path (In_Type => True);
                   end if;
                   Expect (P_LBrace);
                   while Peek /= P_RBrace loop
@@ -759,7 +762,59 @@ package body Declarations is
                   return Add (N);
                end;
             when K_Protocol =>
-               Unimplemented ("protocol declarations (§9.3)");
+               declare
+                  N     : Node := Fresh (N_Protocol);
+                  Items : Id_Vectors.Vector;
+               begin
+                  Advance;
+                  N.Flags (F_Pub) := Pub;
+                  N.Name := Take_Ident;
+                  if Peek = P_LBracket then
+                     Unimplemented ("generic protocols (§9.3)");
+                  end if;
+                  if Skip (P_Colon) then
+                     declare
+                        G      : Node := Fresh (N_Gen_Param);
+                        Bounds : Id_Vectors.Vector;
+                     begin
+                        loop
+                           declare
+                              B : Node := Fresh (N_Bound);
+                           begin
+                              B.A := Parse_Path (In_Type => True);
+                              Bounds.Append (Add (B));
+                           end;
+                           exit when not Skip (P_Plus);
+                        end loop;
+                        G.List := Make_List (Bounds);
+                        N.A := Add (G);
+                     end;
+                  end if;
+                  Expect (P_LBrace);
+                  In_Protocol := True;
+                  while Peek /= P_RBrace loop
+                     if Peek in D_Symbol | D_Inline | D_No_Inline
+                              | T_Annotation
+                     then
+                        Unimplemented ("item decorations (§4.15, §4.16,"
+                                       & " §4.17)");
+                     elsif Peek = K_Const
+                       or else (Peek = K_Pub and then Peek (1) = K_Const)
+                     then
+                        Unimplemented ("implanted constants (§9.1)");
+                     end if;
+                     declare
+                        Item_Pub : constant Boolean := Skip (K_Pub);
+                     begin
+                        Items.Append (Parse_Subroutine (Is_Proto => False,
+                                                        Pub => Item_Pub));
+                     end;
+                  end loop;
+                  In_Protocol := False;
+                  Expect (P_RBrace);
+                  N.List := Make_List (Items);
+                  return Add (N);
+               end;
             when K_Instruct =>
                Unimplemented ("global instruct blocks (§4.14)");
             when K_Trap =>

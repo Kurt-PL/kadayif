@@ -59,8 +59,13 @@ package AST is
       N_Infer_Type,  --  ?
       N_Anon_Type,   --  List: 필드 타입
 
-      --  impl_block (§9.1): A: 대상 타입, List: N_Fn
+      --  impl_block (§9.1): A: 대상 타입, B: as 절의 protocol 경로,
+      --  List: N_Fn
       N_Impl,
+
+      --  protocol_decl (§9.3): Name, A: bound(N_Gen_Param), List: N_Fn
+      --  (본문이 없으면 원형)
+      N_Protocol,
 
       --  generic_clause (§4.10): List: N_Gen_Param. N_Gen_Param은 Name,
       --  List: N_Bound. N_Bound는 Name(내장 bound) 또는 A(경로).

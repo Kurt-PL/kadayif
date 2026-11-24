@@ -1,0 +1,55 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+protocol shape {
+    fn area(&self) -> si4;
+    fn double_area(&self) -> si4 { return self.area() * 2~si4; }
+}
+
+protocol named: shape {
+    fn code(&self) -> si4;
+}
+
+struct square { side: si4 }
+struct rect { w: si4, h: si4 }
+
+impl square as shape {
+    fn area(&self) -> si4 { return self.side * self.side; }
+}
+
+impl rect as shape {
+    fn area(&self) -> si4 { return self.w * self.h; }
+    fn double_area(&self) -> si4 { return 0~si4; }
+}
+
+impl square as named {
+    fn code(&self) -> si4 { return 7~si4; }
+}
+
+struct counter { val: si4 }
+impl counter { fn get(&self) -> si4 { return self.val; } }
+protocol getter { fn get(&self) -> si4; }
+impl counter as getter { fn get(&self) -> si4 { return self.val * 10~si4; } }
+
+// protocol bound: 타입 매개변수의 메서드는 bound의 protocol에서 찾는다
+fn twice_area[T: shape](x: &T) -> si4 { return x.area() + x.double_area(); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let s = square.{ .side = 3~si4 };
+    let r = rect.{ .w = 2~si4, .h = 5~si4 };
+    show(s.area() as saddr);            // 9
+    show(r.area() as saddr);            // 10
+    show(s.double_area() as saddr);     // 18
+    show(r.double_area() as saddr);     // 0
+    show(s.code() as saddr);            // 7
+    let c = counter.{ .val = 4~si4 };
+    show(c.get() as saddr);             // 4 (inherent 먼저)
+    show(twice_area(&s) as saddr);      // 27
+    show(twice_area(&r) as saddr);      // 10
+    return 0;
+}

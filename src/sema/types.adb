@@ -361,7 +361,9 @@ package body Types is
 
    function Type_Param (Owner, Index : Natural; Name : Idents.Ident;
                         Bound_Integer, Bound_Numeric, Bound_Primitive,
-                        Bound_Copyable : Boolean) return Type_Id
+                        Bound_Copyable : Boolean;
+                        Protocols : Type_Vectors.Vector :=
+                          Type_Vectors.Empty_Vector) return Type_Id
    is
       R : Type_Rec;
    begin
@@ -373,6 +375,7 @@ package body Types is
       R.Bound_Numeric := Bound_Numeric;
       R.Bound_Primitive := Bound_Primitive;
       R.Bound_Copyable := Bound_Copyable;
+      R.Protocols := Protocols;
       return Make (R);
    end Type_Param;
 

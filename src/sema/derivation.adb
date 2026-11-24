@@ -2862,6 +2862,59 @@ package body Derivation is
 
    Max_Worlds : constant := 512;
 
+   --  참조일 수 있는 타입 매개변수가 값으로 나오는가: 그 타입이거나,
+   --  참조를 거치지 않고 그것을 담는 타입
+   function Open_Value (T : Type_Id) return Boolean is
+   begin
+      if T = No_Type then
+         return False;
+      end if;
+      case Kind (T) is
+         when Ty_Param =>
+            return not (Get (T).Bound_Integer or else Get (T).Bound_Numeric
+                        or else Get (T).Bound_Primitive);
+         when Ty_Array =>
+            return Open_Value (Get (T).Target);
+         when Ty_Verdict =>
+            return Open_Value (Get (T).Pass) or else Open_Value (Get (T).Fail);
+         when Ty_Anon =>
+            return (for some P of Get (T).Params => Open_Value (P));
+         when Ty_Composite =>
+            return (for some A of Info (T).Args => Open_Value (A));
+         when others =>
+            return False;
+      end case;
+   end Open_Value;
+
+   function Open_Values (N : Node_Id) return Boolean is
+   begin
+      if N = No_Node then
+         return False;
+      end if;
+      declare
+         R : constant Node := Get (N);
+      begin
+         if R.Kind = N_Unary and then R.Op in P_Amp | P_Dollar | P_Percent
+           and then Kind (R.A) in N_Unary | N_Name | N_Field
+         then
+            --  참조를 만드는 피연산자는 객체 식이다: 적재하지 않는다
+            return (Kind (R.A) = N_Unary and then Get (R.A).Op = P_Star
+                    and then Open_Values (Get (R.A).A))
+              or else (Kind (R.A) = N_Field
+                       and then Open_Values (Get (R.A).A));
+         end if;
+         return Open_Value (Type_Id (R.Ty))
+           or else Open_Values (R.A) or else Open_Values (R.B)
+           or else Open_Values (R.C) or else Open_Values (R.P)
+           or else Open_Values (R.D)
+           or else (for some I in 1 .. R.List.Count =>
+                      Open_Values (Item (R.List, I)));
+      end;
+   end Open_Values;
+
+   function Open_Values (L : List_Id) return Boolean is
+     (for some I in 1 .. L.Count => Open_Values (Item (L, I)));
+
    procedure Check_Body (Fn : Node_Id) is
       R : constant Node := Get (Fn);
    begin
@@ -2889,17 +2942,16 @@ package body Derivation is
 
       Self_Fn := Type_Id (Symbols.Get (Symbols.Symbol_Id (R.Sym)).Ty);
       --  §4.10: 제네릭 프레임은 모든 자격 있는 해석에서 chain rules를
-      --  지켜야 한다. 참조가 될 수 없는 타입 매개변수만 다룬다.
-      for P of Get (Self_Fn).Generics loop
-         if not (Get (P).Bound_Integer or else Get (P).Bound_Numeric
-                 or else Get (P).Bound_Primitive)
-         then
-            Diagnostics.Unimplemented
-              (R.Pos, "chain rules of generic subroutines whose type"
-               & " parameters may be references (§4.10, §8.1.1)");
-            return;
-         end if;
-      end loop;
+      --  지켜야 한다. 참조일 수 있는 타입 매개변수가 값으로 나오지 않고
+      --  참조의 referent로만 나오면, 그 안의 참조에는 그 타입의 값을
+      --  적재해야만 닿으므로 판정이 해석에 따라 달라지지 않는다.
+      if Open_Values (R.B) or else Open_Values (R.List) then
+         Diagnostics.Unimplemented
+           (R.Pos, "chain rules of generic subroutines that handle values"
+            & " of type parameters that may be references (§4.10,"
+            & " §8.1.1)");
+         return;
+      end if;
       Self_Params := R.List;
       Start_Node := Fn;
       Untethered_Any := New_Obj ((Kind => O_Untethered_Any, others => <>));

@@ -4,6 +4,7 @@
 --  검사하면서 노드마다 Ty와 Sym을 채운다.
 with Ada.Numerics.Big_Numbers.Big_Integers;
 with AST;
+with Symbols;
 with Types;
 
 package Check is
@@ -20,6 +21,12 @@ package Check is
 
    --  제네릭 서브루틴을 부르는 호출의 타입 인자 (아니면 빈 벡터)
    function Instance_Args (N : AST.Node_Id) return Types.Type_Vectors.Vector;
+
+   --  protocol 항목인가, 그리고 타입 T에 대해 impl 블록이 준 서브루틴
+   --  (없으면 No_Symbol: 기본 본문을 쓴다)
+   function Is_Protocol_Method (S : Symbols.Symbol_Id) return Boolean;
+   function Impl_Method (S : Symbols.Symbol_Id; T : Types.Type_Id)
+                         return Symbols.Symbol_Id;
 
    --  N이 서브루틴 본문 끝까지 실행이 이어지지 못하게 하는가 (§2.4)
    function Diverges (N : AST.Node_Id) return Boolean;

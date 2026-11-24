@@ -633,7 +633,17 @@ package body Emit is
                for A of Args loop
                   A := Sub (A);
                end loop;
-               M.Call (Asm_Symbol (Request (Callee, Args)));
+               if Check.Is_Protocol_Method (Callee)
+                 and then Check.Impl_Method (Callee, Args.First_Element)
+                          /= No_Symbol
+               then
+                  --  impl 블록이 준 서브루틴 (§9.4)
+                  M.Call (Link_Symbol
+                            (Check.Impl_Method (Callee, Args.First_Element)));
+               else
+                  --  제네릭 인스턴스, 또는 기본 protocol 서브루틴 (§9.3.2)
+                  M.Call (Asm_Symbol (Request (Callee, Args)));
+               end if;
             end;
          end if;
          M.Release_Outgoing (Stack + Pushed);

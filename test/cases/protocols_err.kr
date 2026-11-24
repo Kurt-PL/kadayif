@@ -1,0 +1,35 @@
+protocol shape {
+    fn area(&self) -> si4;
+    fn scaled(&self, k: si4) -> si4 { return self.area() * k; }
+}
+protocol named: shape { fn code(&self) -> si4; }
+protocol other { fn area(&self) -> si4; }
+
+struct dot;
+struct blob { v: si4 }
+struct both;
+
+// 원형을 주지 않았다
+impl dot as shape { }
+
+// 서명이 다르다
+impl blob as shape { fn area(&self) -> ui1 { return 0; } }
+
+// protocol에 없는 항목
+impl both as other {
+    fn area(&self) -> si4 { return 1~si4; }
+    fn extra(&self) -> si4 { return 2~si4; }
+}
+impl both as shape { fn area(&self) -> si4 { return 3~si4; } }
+
+// 두 protocol이 같은 이름의 메서드를 준다
+fn ambiguous(b: both) -> si4 { return b.area(); }
+
+// named는 shape를 요구한다
+struct lone;
+impl lone as named { fn code(&self) -> si4 { return 0~si4; } }
+
+// bound를 만족하지 않는다
+fn need[T: shape](x: &T) -> si4 { return x.area(); }
+struct plain;
+fn call_need() -> si4 { let p = plain; return need(&p); }
