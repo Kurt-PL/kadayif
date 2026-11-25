@@ -1,0 +1,37 @@
+// 서브루틴 본문을 겨누는 레이블 없는 express
+fn f1() -> si4 { express 1~si4; }
+
+// break에 값이 있는데 else가 없는 while
+fn f2() {
+    let mut i: si4 = 0~si4;
+    let v = while i < 3~si4 { break 7~si4; };
+}
+
+// 공급한 값의 타입이 다르다
+fn f3(c: si4) -> si4 {
+    let v = b: {
+        if c > 0~si4 { express.b 1~si4; }
+        express 2~ui1;
+    };
+    return 0~si4;
+}
+
+// 끝에 닿을 수 있는 블록이 값을 express한다
+fn f4(c: si4) -> si4 {
+    let v = b: {
+        if c > 0~si4 { express.b 1~si4; }
+    };
+    return 0~si4;
+}
+
+// 없는 레이블
+fn f5() { { express.nowhere 1~si4; }; }
+
+// express로 범위 밖으로 나간 지역 참조
+fn f6() -> si4 {
+    let r = b: {
+        let x: si4 = 1~si4;
+        express &x;
+    };
+    return *r;
+}

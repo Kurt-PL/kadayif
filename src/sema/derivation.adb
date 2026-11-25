@@ -449,9 +449,12 @@ package body Derivation is
    Let_Object    : Natural := 0;
    Sym_Objects   : Nat_Maps.Map;
 
+   --  break, continue, express가 겨누는 구성. Dst는 값을 받는 레지스터,
+   --  Cont는 continue가 갈 곳(0이면 Head).
    type Loop_Entry is record
       Node        : Node_Id;
       Head, Exits : Natural;
+      Dst, Cont   : Natural := 0;
    end record;
    package Loop_Vectors is new Ada.Containers.Vectors (Positive, Loop_Entry);
    Loops     : Loop_Vectors.Vector;
@@ -499,6 +502,7 @@ package body Derivation is
    function Lower (N : Node_Id) return Natural;
    procedure Lower_Stmt (N : Node_Id);
    function Lower_Branching (N : Node_Id) return Natural;
+   function Lower_Loop (N : Node_Id) return Natural;
 
    function Is_Binding (N : Node_Id) return Boolean is
      (Get (N).Sym /= 0
@@ -936,6 +940,27 @@ package body Derivation is
          when N_If | N_Match =>
             return Lower_Branching (N);
 
+         when N_While | N_Loop =>
+            return Lower_Loop (N);
+
+         when N_Block =>
+            if R.Flags (F_Target) then
+               --  express가 겨누는 블록 (§7.8)
+               declare
+                  Dst   : constant Natural :=
+                    (if Holds_Refs (T) then New_Reg else 0);
+                  Exits : constant Natural := New_Label;
+               begin
+                  Loops.Append (Loop_Entry'(N, 0, Exits, Dst, 0));
+                  Lower_Stmt (N);
+                  Loops.Delete_Last;
+                  Place_Label (Exits);
+                  return Dst;
+               end;
+            end if;
+            Lower_Stmt (N);
+            return 0;
+
          when others =>
             Lower_Stmt (N);
             return 0;
@@ -965,6 +990,9 @@ package body Derivation is
          end if;
       end Arm;
    begin
+      if R.Flags (F_Target) then
+         Loops.Append (Loop_Entry'(N, 0, Done_L, Dst, 0));
+      end if;
       if R.Kind = N_Match then
          for I in 1 .. R.List.Count loop
             declare
@@ -1029,9 +1057,94 @@ package body Derivation is
             Arm (R.C);
          end;
       end if;
+      if R.Flags (F_Target) then
+         Loops.Delete_Last;
+      end if;
       Place_Label (Done_L);
       return Dst;
    end Lower_Branching;
+
+   --  while과 loop (§7.5): 값을 내면 그 레지스터를 돌려준다
+   function Lower_Loop (N : Node_Id) return Natural is
+      R      : constant Node := Get (N);
+      T      : constant Type_Id := Type_Of (N);
+      Dst    : constant Natural :=
+        (if Holds_Refs (T) then New_Reg else 0);
+      Head   : constant Natural := New_Label;
+      Exits  : constant Natural := New_Label;
+      Cont   : constant Natural :=
+        (if R.Kind = N_While and then R.List.Count > 0 then New_Label
+         else 0);
+      Else_L : constant Natural :=
+        (if R.Kind = N_While and then R.C /= No_Node then New_Label
+         else Exits);
+      V      : Natural := 0;
+      ST     : Type_Id := No_Type;
+   begin
+      Place_Label (Head);
+      Loops.Append (Loop_Entry'(N, Head, Exits, Dst, Cont));
+      if R.Kind = N_While then
+         V := Lower (R.A);
+         ST := Type_Of (R.A);
+         Emit ((Op => Op_Branch, Node => N, Target => Else_L,
+                others => <>));
+         if R.Flags (F_Let) then
+            Lower_Pattern (R.P, V, ST);
+         elsif R.P /= No_Node and then Is_Contract (ST) then
+            declare
+               S  : constant Positive := Success_Variant (ST);
+               PT : constant Type_Id := Step_Type (ST, 1000 * S + 1);
+            begin
+               Bind_Value (Get (R.P).Sym,
+                           Project (V, 1000 * S + 1, PT, N), PT, R.P);
+            end;
+         end if;
+         Lower_Stmt (R.B);
+         if Cont /= 0 then
+            --  continuation 안의 continue는 조건식으로 간다
+            Place_Label (Cont);
+            declare
+               E : Loop_Entry := Loops.Last_Element;
+            begin
+               E.Cont := 0;
+               Loops.Replace_Element (Loops.Last_Index, E);
+            end;
+            Lower_Stmt (Item (R.List, 1));
+         end if;
+      else
+         Lower_Stmt (R.A);
+      end if;
+      Emit ((Op => Op_Jump, Node => N, Target => Head, others => <>));
+      Loops.Delete_Last;
+      if Else_L /= Exits then
+         Place_Label (Else_L);
+         if R.D /= No_Node then
+            if R.Flags (F_Let) then
+               Bind_Value (Get (R.D).Sym, V, ST, R.D);
+            elsif Is_Contract (ST) then
+               declare
+                  S  : constant Positive :=
+                    (if Kind (ST) = Ty_Verdict then 2
+                     else 3 - Success_Variant (ST));
+                  PT : constant Type_Id := Step_Type (ST, 1000 * S + 1);
+               begin
+                  Bind_Value (Get (R.D).Sym,
+                              Project (V, 1000 * S + 1, PT, N), PT, R.D);
+               end;
+            end if;
+         end if;
+         declare
+            X : constant Natural := Lower (R.C);
+         begin
+            if Dst /= 0 and then X /= 0 then
+               Emit ((Op => Op_Move, Node => R.C, Dst => Dst, Src => X,
+                      others => <>));
+            end if;
+         end;
+      end if;
+      Place_Label (Exits);
+      return Dst;
+   end Lower_Loop;
 
    function Lower (N : Node_Id) return Natural is
       V : constant Natural := Lower_Value (N);
@@ -1113,52 +1226,31 @@ package body Derivation is
 
          when N_While | N_Loop =>
             declare
-               Head  : constant Natural := New_Label;
-               Exits : constant Natural := New_Label;
+               Ignored : constant Natural := Lower_Loop (N);
             begin
-               Place_Label (Head);
-               Loops.Append (Loop_Entry'(N, Head, Exits));
-               if R.Kind = N_While then
-                  declare
-                     V  : constant Natural := Lower (R.A);
-                     ST : constant Type_Id := Type_Of (R.A);
-                  begin
-                     Emit ((Op => Op_Branch, Node => N, Target => Exits,
-                            others => <>));
-                     if R.Flags (F_Let) then
-                        Lower_Pattern (R.P, V, ST);
-                     elsif R.P /= No_Node and then Is_Contract (ST) then
-                        declare
-                           S  : constant Positive := Success_Variant (ST);
-                           PT : constant Type_Id :=
-                             Step_Type (ST, 1000 * S + 1);
-                        begin
-                           Bind_Value (Get (R.P).Sym,
-                                       Project (V, 1000 * S + 1, PT, N), PT,
-                                       R.P);
-                        end;
-                     end if;
-                  end;
-                  Lower_Stmt (R.B);
-               else
-                  Lower_Stmt (R.A);
-               end if;
-               Emit ((Op => Op_Jump, Node => N, Target => Head,
-                      others => <>));
-               Loops.Delete_Last;
-               Place_Label (Exits);
+               null;
             end;
 
-         when N_Break | N_Continue =>
-            for L of reverse Loops loop
-               if L.Node = Node_Id (R.Sym) then
-                  Emit ((Op => Op_Jump, Node => N,
-                         Target => (if R.Kind = N_Break then L.Exits
-                                    else L.Head),
-                         others => <>));
-                  exit;
-               end if;
-            end loop;
+         when N_Break | N_Continue | N_Express =>
+            declare
+               X : constant Natural :=
+                 (if R.A = No_Node then 0 else Lower (R.A));
+            begin
+               for L of reverse Loops loop
+                  if L.Node = Node_Id (R.Sym) then
+                     if L.Dst /= 0 and then X /= 0 then
+                        Emit ((Op => Op_Move, Node => N, Dst => L.Dst,
+                               Src => X, others => <>));
+                     end if;
+                     Emit ((Op => Op_Jump, Node => N,
+                            Target => (if R.Kind /= N_Continue then L.Exits
+                                       elsif L.Cont /= 0 then L.Cont
+                                       else L.Head),
+                            others => <>));
+                     exit;
+                  end if;
+               end loop;
+            end;
 
          when N_Return =>
             declare

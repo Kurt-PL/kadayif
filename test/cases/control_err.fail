@@ -1,0 +1,6 @@
+error - an express without a label name shall not target a subroutine body at test/cases/control_err.kr on 2:18
+error - a while that a break with a value targets shall have an else branch at test/cases/control_err.kr on 7:13
+error - expected 'si4', found 'ui1' at test/cases/control_err.kr on 14:9
+error - the end of this block is reachable and yields 'void', but an express supplies 'si4' at test/cases/control_err.kr on 21:16
+error - no labelled block, if, or match named 'nowhere' encloses this express at test/cases/control_err.kr on 28:13
+error - a reference to 'x' is stored into 'r', which outlives it at test/cases/control_err.kr on 32:5

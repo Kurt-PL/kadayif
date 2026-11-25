@@ -1,0 +1,89 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+struct pt { x: si4, y: si4 }
+
+fn classify(n: si4) -> si4 {
+    // 레이블 블록과 express (§7.8, §7.9)
+    let r = outer: {
+        if n < 0~si4 { express.outer -1~si4; }
+        let d = n * 2~si4;
+        express d;
+    };
+    return r;
+}
+
+fn first_over(limit: si4) -> si4 {
+    // 값 있는 break와 else (§7.7, §7.5.1)
+    let mut i: si4 = 0~si4;
+    let found = while i < 10~si4 {
+        if i * i > limit { break i; }
+    } and then {
+        i += 1~si4;
+    } else -1~si4;
+    return found;
+}
+
+fn sum_to(n: si4) -> si4 {
+    let mut k: si4 = 0~si4;
+    let mut acc: si4 = 0~si4;
+    // then 형태의 while (§7.5.1)
+    let last = while k < n then acc += k and then k += 1~si4 else acc;
+    return last;
+}
+
+fn skip_odd() -> si4 {
+    let mut n: si4 = 0~si4;
+    let mut total: si4 = 0~si4;
+    while n < 10~si4 {
+        if n % 2~si4 == 1~si4 { continue; }
+        total += n;
+    } and then { n += 1~si4; }
+    return total;
+}
+
+fn pick(c: si4) -> pt {
+    // express가 겨누는 if, 복합 값
+    let p = sel: if c > 0~si4 {
+        express.sel pt.{ .x = 1~si4, .y = 2~si4 };
+    } else {
+        express.sel pt.{ .x = 3~si4, .y = 4~si4 };
+    };
+    return p;
+}
+
+fn search() -> si4 {
+    let mut a: si4 = 0~si4;
+    let hit = outer: loop {
+        let mut b: si4 = 0~si4;
+        while b < 5~si4 {
+            if a * b == 6~si4 { break.outer a * 10~si4 + b; }
+            b += 1~si4;
+        }
+        a += 1~si4;
+    };
+    return hit;
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(classify(-5~si4) as saddr);              // -1
+    show(classify(21~si4) as saddr);              // 42
+    show(first_over(20~si4) as saddr);            // 5
+    show(first_over(1000~si4) as saddr);          // -1
+    show(sum_to(5~si4) as saddr);                 // 10
+    show(skip_odd() as saddr);                    // 20
+    let q = pick(1~si4);
+    show((q.x + q.y) as saddr);                   // 3
+    let w = pick(0~si4);
+    show((w.x + w.y) as saddr);                   // 7
+    show(search() as saddr);                      // 23
+    // 살아 있는 임시값 위의 값 있는 블록
+    let z = 100~si4 + blk: { express 5~si4; };
+    show(z as saddr);                             // 105
+    return 0;
+}

@@ -267,7 +267,8 @@ package body Flow is
       R       : constant Node := Get (N);
       Head    : State := S;
       Saved   : constant Boolean := Silent;
-      Exit_St : State;
+      Exit_St : State;   --  조건식이 루프를 끝낸 상태
+      Brk_St  : State;   --  break로 나간 상태
 
       procedure Once (Report : Boolean) is
          Body_St : State := Head;
@@ -286,12 +287,20 @@ package body Flow is
             Exit_St := Body_St;
             Bind (R.P, Body_St);
             Walk (R.B, Body_St);
+            if R.List.Count > 0 then
+               --  continue 뒤에도 continuation을 평가한다 (§7.5.1)
+               Ctx := Loops.Last_Element;
+               Body_St := Merge (Body_St, Ctx.Continues);
+               Ctx.Continues := Dead_State;
+               Loops.Replace_Element (Loops.Last_Index, Ctx);
+               Walk (Item (R.List, 1), Body_St);
+            end if;
          else
             Walk (R.A, Body_St);
          end if;
          Ctx := Loops.Last_Element;
          Loops.Delete_Last;
-         Exit_St := Merge (Exit_St, Ctx.Breaks);
+         Brk_St := Ctx.Breaks;
          Body_St := Merge (Body_St, Ctx.Continues);
          Head := Merge (Head, Body_St);
       end Once;
@@ -307,14 +316,42 @@ package body Flow is
       end loop;
       Once (Report => True);
       Silent := Saved;
-      S := Exit_St;
+      if R.Kind = N_While and then R.C /= No_Node then
+         --  else 갈래 (§7.5.1)
+         Bind (R.D, Exit_St);
+         Walk (R.C, Exit_St);
+      end if;
+      S := Merge (Exit_St, Brk_St);
    end Walk_Loop;
+
+   procedure Walk_Inner (N : Node_Id; S : in out State);
 
    procedure Walk (N : Node_Id; S : in out State) is
    begin
       if N = No_Node or else S.Dead then
          return;
       end if;
+      if Get (N).Flags (F_Target) and then Get (N).Kind /= N_While
+        and then Get (N).Kind /= N_Loop
+      then
+         --  express가 겨누는 구성: express한 상태가 구성 뒤로 이어진다
+         declare
+            Ctx : Loop_Context;
+         begin
+            Ctx.Node := N;
+            Loops.Append (Ctx);
+            Walk_Inner (N, S);
+            Ctx := Loops.Last_Element;
+            Loops.Delete_Last;
+            S := Merge (S, Ctx.Breaks);
+         end;
+      else
+         Walk_Inner (N, S);
+      end if;
+   end Walk;
+
+   procedure Walk_Inner (N : Node_Id; S : in out State) is
+   begin
       declare
          R : constant Node := Get (N);
       begin
@@ -530,13 +567,14 @@ package body Flow is
             when N_While | N_Loop =>
                Walk_Loop (N, S);
 
-            when N_Break | N_Continue =>
-               if R.Sym /= 0 then
+            when N_Break | N_Continue | N_Express =>
+               Walk (R.A, S);
+               if R.Sym /= 0 and then not S.Dead then
                   declare
                      I   : constant Positive := Find (Node_Id (R.Sym));
                      Ctx : Loop_Context := Loops (I);
                   begin
-                     if R.Kind = N_Break then
+                     if R.Kind in N_Break | N_Express then
                         Ctx.Breaks := Merge (Ctx.Breaks, S);
                      else
                         Ctx.Continues := Merge (Ctx.Continues, S);
@@ -554,7 +592,7 @@ package body Flow is
                null;
          end case;
       end;
-   end Walk;
+   end Walk_Inner;
 
    procedure Check_Transfers (Fn : Node_Id) is
       S : State;

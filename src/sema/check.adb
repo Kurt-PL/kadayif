@@ -28,8 +28,10 @@ package body Check is
    --  분석 상태
 
    type Loop_Entry is record
-      Node  : Node_Id;
-      Label : Idents.Ident;
+      Node     : Node_Id;
+      Label    : Idents.Ident;
+      Expected : Type_Id := No_Type;
+      Is_Block : Boolean := False;   --  Targets: express 없이 겨누는 블록
    end record;
    package Loop_Vectors is new Ada.Containers.Vectors (Positive, Loop_Entry);
 
@@ -147,6 +149,14 @@ package body Check is
    No_Access : AST.Id_Vectors.Vector;
    Airside_Depth : Natural := 0;
    Loops         : Loop_Vectors.Vector;
+
+   --  express가 겨눌 수 있는 구성: 블록, 레이블 있는 if·match (§7.8)
+   Targets       : Loop_Vectors.Vector;
+   Body_Block    : Node_Id := No_Node;   --  서브루틴 본문
+
+   --  구성마다 express나 값 있는 break가 공급한 값의 공통 타입
+   package Supply_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Type_Id);
+   Supplies : Supply_Maps.Map;
 
    package Ident_Vectors is new Ada.Containers.Vectors
      (Positive, Idents.Ident, Idents."=");
@@ -4588,6 +4598,40 @@ package body Check is
       end if;
    end Check_Condition;
 
+   --  공급한 값을 공통 타입에 더한다 (§7.7, §7.8)
+   procedure Supply (Target : Node_Id; T : Type_Id; At_N : Node_Id) is
+   begin
+      Nodes (Positive (Target)).Flags (F_Target) := True;
+      if Kind (T) in Ty_Never | Ty_Error then
+         return;
+      elsif not Supplies.Contains (Target) then
+         Supplies.Insert (Target, T);
+      elsif Supplies (Target) /= T
+        and then Kind (Supplies (Target)) /= Ty_Error
+      then
+         Error (At_N, "expected " & Quote (Supplies (Target)) & ", found "
+                & Quote (T));
+         Supplies.Replace (Target, Error_Type);
+      end if;
+   end Supply;
+
+   --  가지 값의 공통 타입: 발산하는 쪽은 빼고 본다
+   function Common (A, B : Type_Id; At_N : Node_Id) return Type_Id is
+   begin
+      if Kind (A) in Ty_Never | Ty_Error then
+         return (if Kind (A) = Ty_Error then A else B);
+      elsif Kind (B) in Ty_Never | Ty_Error then
+         return (if Kind (B) = Ty_Error then B else A);
+      elsif A /= B then
+         Error (At_N, "expected " & Quote (A) & ", found " & Quote (B));
+         return Error_Type;
+      end if;
+      return A;
+   end Common;
+
+   function Supplied (Target : Node_Id) return Type_Id is
+     (if Supplies.Contains (Target) then Supplies (Target) else Never);
+
    function Check_Expr (N : Node_Id; Expected : Type_Id) return Type_Id is
       R : constant Node := Get (N);
       T : Type_Id := Void;
@@ -4713,9 +4757,7 @@ package body Check is
             T := Check_Field (N);
 
          when N_Block =>
-            if R.Name /= Idents.No_Ident then
-               Unimplemented (N, "labelled blocks (§7.9)");
-            end if;
+            Targets.Append (Loop_Entry'(N, R.Name, Expected, True));
             Names.Push_Scope;
             for I in 1 .. R.List.Count loop
                declare
@@ -4747,6 +4789,20 @@ package body Check is
                end if;
             end loop;
             Names.Pop_Scope;
+            Targets.Delete_Last;
+            if Supplies.Contains (N) then
+               --  express가 겨눈 블록: 공급한 값과 끝에서 내는 void의 공통
+               --  타입 (§7.8)
+               T := Supplies (N);
+               if not (for some I in 1 .. R.List.Count =>
+                         Diverges (Item (R.List, I)))
+                 and then T /= Void and then Kind (T) /= Ty_Error
+               then
+                  Error (N, "the end of this block is reachable and yields"
+                         & " 'void', but an express supplies " & Quote (T));
+                  T := Error_Type;
+               end if;
+            end if;
 
          when N_Airside =>
             Airside_Depth := Airside_Depth + 1;
@@ -4774,6 +4830,10 @@ package body Check is
                   end if;
                   if E /= No_Node then
                      Result := Check_Expr (E, Want);
+                     if Kind (E) = N_Block and then Diverges (E) then
+                        --  끝에 닿지 않는 갈래는 값을 내지 않는다 (§7.8)
+                        Result := Never;
+                     end if;
                   end if;
                   Names.Pop_Scope;
                   return Result;
@@ -4789,10 +4849,20 @@ package body Check is
                      Scrut := Error_Type;
                   end if;
                end if;
+               if R.Name /= Idents.No_Ident then
+                  Targets.Append (Loop_Entry'(N, R.Name, Expected, False));
+               end if;
                if Kind (R.B) = N_Block then
-                  T := Arm (R.B, R.P, True, No_Type);
-                  T := Arm (R.C, R.D, False, No_Type);
-                  T := Void;
+                  declare
+                     TB : constant Type_Id := Arm (R.B, R.P, True, Expected);
+                     TC : constant Type_Id :=
+                       (if R.C = No_Node then Void
+                        else Arm (R.C, R.D, False,
+                                  (if Kind (TB) = Ty_Never then Expected
+                                   else TB)));
+                  begin
+                     T := Common (TB, TC, (if R.C = No_Node then N else R.C));
+                  end;
                else
                   declare
                      TB : constant Type_Id := Arm (R.B, R.P, True, Expected);
@@ -4808,6 +4878,10 @@ package body Check is
                                & Quote (TC));
                      end if;
                   end;
+               end if;
+               if R.Name /= Idents.No_Ident then
+                  Targets.Delete_Last;
+                  T := Common (T, Supplied (N), N);
                end if;
             end;
 
@@ -4831,15 +4905,57 @@ package body Check is
                   end if;
                end if;
             end if;
-            Loops.Append (Loop_Entry'(N, R.Name));
+            Loops.Append (Loop_Entry'(N, R.Name, Expected, False));
             T := Check_Expr ((if R.Kind = N_While then R.B else R.A),
                              No_Type);
+            if R.Kind = N_While and then R.List.Count > 0 then
+               --  continuation (§7.5.1)
+               T := Check_Expr (Item (R.List, 1), No_Type);
+            end if;
             Loops.Delete_Last;
             Names.Pop_Scope;
-            T := (if R.Kind = N_Loop and then Get (N).Sym = 0 then Never
-                  else Void);
+            if R.Kind = N_Loop then
+               --  break가 공급한 값의 공통 타입 (§7.7)
+               T := (if Get (N).Sym = 0 then Never
+                     elsif Supplies.Contains (N) then Supplies (N)
+                     else Void);
+            else
+               declare
+                  ST : constant Type_Id := Type_Of (R.A);
+                  TE : Type_Id := Void;
+               begin
+                  if R.C /= No_Node then
+                     --  else 갈래: 실패 쪽 페이로드나 맞지 않은 값을 묶는다
+                     Names.Push_Scope;
+                     if R.D /= No_Node then
+                        Check_Pattern
+                          (R.D,
+                           (if Kind (ST) = Ty_Error then Error_Type
+                            elsif R.Flags (F_Let) then ST
+                            elsif Is_Contract (ST) then Payload (ST, False)
+                            else Error_Type), Follow => False);
+                     end if;
+                     TE := Check_Expr
+                       (R.C, (if Supplies.Contains (N) then Supplies (N)
+                              else Expected));
+                     Names.Pop_Scope;
+                  elsif Supplies.Contains (N) and then Supplies (N) /= Void
+                  then
+                     Error (N, "a while that a break with a value targets"
+                            & " shall have an else branch");
+                     TE := Error_Type;
+                  end if;
+                  T := Common (Supplied (N), TE, N);
+                  if Kind (T) = Ty_Never then
+                     T := Void;
+                  end if;
+               end;
+            end if;
 
          when N_Match =>
+            if R.Name /= Idents.No_Ident then
+               Targets.Append (Loop_Entry'(N, R.Name, Expected, False));
+            end if;
             declare
                F0      : constant Natural := Diagnostics.Failures;
                ST      : constant Type_Id := Check_Expr (R.A, No_Type);
@@ -4873,6 +4989,9 @@ package body Check is
                      BT := Check_Expr
                        (AR.B, (if Result /= No_Type then Result
                                else Expected));
+                     if Kind (AR.B) = N_Block and then Diverges (AR.B) then
+                        BT := Never;
+                     end if;
                      Names.Pop_Scope;
                      Set_Type (Alt, BT);
                      if Kind (BT) in Ty_Never | Ty_Error then
@@ -4900,15 +5019,73 @@ package body Check is
                T := (if Result /= No_Type then Result
                      elsif R.List.Count > 0 then Never else Void);
             end;
+            if R.Name /= Idents.No_Ident then
+               Targets.Delete_Last;
+               T := Common (T, Supplied (N), N);
+            end if;
 
          when N_Break | N_Continue =>
             declare
                Target : constant Node_Id := Find_Loop (N);
+               Want   : Type_Id := No_Type;
             begin
                Nodes (Positive (N)).Sym := Natural (Target);
                if R.Kind = N_Break and then Target /= No_Node then
                   --  loop가 끝날 수 있음을 표시 (Sym = 1)
                   Nodes (Positive (Target)).Sym := 1;
+                  for L of Loops loop
+                     if L.Node = Target then
+                        Want := L.Expected;
+                     end if;
+                  end loop;
+                  if Supplies.Contains (Target) then
+                     Want := Supplies (Target);
+                  end if;
+                  Supply (Target,
+                          (if R.A = No_Node then Void
+                           else Check_Expr (R.A, Want)), N);
+               elsif R.A /= No_Node then
+                  T := Check_Expr (R.A, No_Type);
+               end if;
+            end;
+            T := Never;
+
+         when N_Express =>
+            declare
+               Found : Natural := 0;
+            begin
+               for I in reverse 1 .. Natural (Targets.Length) loop
+                  if (if R.Name = Idents.No_Ident then Targets (I).Is_Block
+                      else Targets (I).Label = R.Name)
+                  then
+                     Found := I;
+                     exit;
+                  end if;
+               end loop;
+               if Found = 0 then
+                  Error (N, (if R.Name = Idents.No_Ident
+                             then "'express' outside a block"
+                             else "no labelled block, if, or match named '"
+                                  & Idents.Image (R.Name)
+                                  & "' encloses this express"));
+                  T := Check_Expr (R.A, No_Type);
+               elsif R.Name = Idents.No_Ident
+                 and then Targets (Found).Node = Body_Block
+               then
+                  Error (N, "an express without a label name shall not"
+                         & " target a subroutine body");
+                  T := Check_Expr (R.A, No_Type);
+               else
+                  declare
+                     Target : constant Node_Id := Targets (Found).Node;
+                  begin
+                     Nodes (Positive (N)).Sym := Natural (Target);
+                     Supply (Target,
+                             Check_Expr (R.A, (if Supplies.Contains (Target)
+                                               then Supplies (Target)
+                                               else Targets (Found).Expected)),
+                             N);
+                  end;
                end if;
             end;
             T := Never;
@@ -4943,20 +5120,23 @@ package body Check is
          R : constant Node := Get (N);
       begin
          case R.Kind is
-            when N_Return | N_Break | N_Continue =>
+            when N_Return | N_Break | N_Continue | N_Express =>
                return True;
             when N_Loop =>
                return R.Sym = 0;
             when N_Block =>
-               return (for some I in 1 .. R.List.Count =>
-                         Diverges (Item (R.List, I)));
+               --  express가 겨누면 블록 뒤로 이어질 수 있다
+               return not R.Flags (F_Target)
+                 and then (for some I in 1 .. R.List.Count =>
+                             Diverges (Item (R.List, I)));
             when N_Airside =>
                return Diverges (R.A);
             when N_Let =>
                return Diverges (R.B);
             when N_If =>
                return Diverges (R.A)
-                 or else (R.C /= No_Node and then Diverges (R.B)
+                 or else (not R.Flags (F_Target)
+                          and then R.C /= No_Node and then Diverges (R.B)
                           and then Diverges (R.C));
             when N_While =>
                return Diverges (R.A);
@@ -4964,7 +5144,7 @@ package body Check is
                --  맞출 식이 발산하거나, 모든 갈래가 발산한다 (망라성은
                --  따로 검사한다)
                return Diverges (R.A)
-                 or else (R.List.Count > 0
+                 or else (not R.Flags (F_Target) and then R.List.Count > 0
                           and then (for all I in 1 .. R.List.Count =>
                                       Diverges (Get (Item (R.List, I)).B)));
             when N_Call =>
@@ -5044,6 +5224,7 @@ package body Check is
                                   (Symbol_Id (R.Sym)).Ty));
    begin
       Fn_Ret := FT.Ret;
+      Body_Block := R.B;
       Airside_Depth := (if R.Flags (F_Airside) then 1 else 0);
       Pending.Clear;
       Literal_Bindings.Clear;

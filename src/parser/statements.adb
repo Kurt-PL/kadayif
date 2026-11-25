@@ -181,10 +181,12 @@ package body Statements is
             end;
 
          when K_If =>
-            if Label /= Idents.No_Ident then
-               Unimplemented ("labelled if (§7.9)");
-            end if;
-            return Parse_If (Ends_With_Block);
+            declare
+               N : constant Node_Id := Parse_If (Ends_With_Block);
+            begin
+               Nodes (Positive (N)).Name := Label;
+               return N;
+            end;
 
          when K_Loop =>
             declare
@@ -213,15 +215,37 @@ package body Statements is
                      N.P := Patterns.Parse_Ident_Pat;
                   end if;
                end if;
-               if Peek = K_Then then
-                  Unimplemented ("while with then (§7.5.1)");
-               end if;
-               N.B := Parse_Block;
-               if Peek = K_And and then Peek (1) = K_Then then
-                  Unimplemented ("while continuation 'and then' (§7.5.1)");
-               elsif Peek = K_Else then
-                  Unimplemented ("while with else (§7.5.1)");
-               end if;
+               declare
+                  Then_Form : constant Boolean := Skip (K_Then);
+               begin
+                  N.B := (if Then_Form then Expressions.Parse_Expression
+                          else Parse_Block);
+                  Ends_With_Block := not Then_Form;
+                  if Peek = K_And and then Peek (1) = K_Then then
+                     --  continuation (§7.5.1)
+                     Advance;
+                     Advance;
+                     N.List := Make_List
+                       (Id_Vectors.To_Vector
+                          ((if Then_Form then Expressions.Parse_Expression
+                            else Parse_Block), 1));
+                  end if;
+                  if Peek = K_Else then
+                     Advance;
+                     if Skip (P_Dot) then
+                        N.D := Patterns.Parse_Ident_Pat;
+                     end if;
+                     if Peek = P_LBrace then
+                        N.C := Parse_Block;
+                        Ends_With_Block := True;
+                     else
+                        N.C := Expressions.Parse_Expression;
+                        Ends_With_Block := False;
+                     end if;
+                  elsif Then_Form then
+                     Fail ("expected 'else'");
+                  end if;
+               end;
                return Add (N);
             end;
 
@@ -245,7 +269,7 @@ package body Statements is
                Ends_With_Block := False;
                N.Name := Parse_Label_Ref;
                if Can_Start_Value then
-                  Unimplemented ("break with a value (§7.7)");
+                  N.A := Expressions.Parse_Expression;
                end if;
                return Add (N);
             end;
@@ -261,7 +285,15 @@ package body Statements is
             end;
 
          when K_Express =>
-            Unimplemented ("express (§7.8)");
+            declare
+               N : Node := Fresh (N_Express);
+            begin
+               Advance;
+               Ends_With_Block := False;
+               N.Name := Parse_Label_Ref;
+               N.A := Expressions.Parse_Expression;
+               return Add (N);
+            end;
          when K_Match =>
             declare
                N    : Node := Fresh (N_Match);

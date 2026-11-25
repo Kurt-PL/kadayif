@@ -15,4 +15,7 @@ package Statements is
    --  현재 토큰이 Parse_Control이 받는 제어 식을 시작하는가
    function Starts_Control return Boolean;
 
+   --  현재 토큰이 레이블 있는 구성을 시작하는가 (§7.9)
+   function Starts_Label return Boolean;
+
 end Statements;

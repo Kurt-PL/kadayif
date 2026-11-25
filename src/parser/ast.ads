@@ -130,7 +130,8 @@ package AST is
       N_Loop,        --  A: 본문, Name: 레이블
       N_Return,      --  A: 값
       N_Break,       --  A: 값, Name: 레이블
-      N_Continue);   --  Name: 레이블
+      N_Continue,    --  Name: 레이블
+      N_Express);    --  A: 값, Name: 레이블 (§7.8)
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 
@@ -139,7 +140,8 @@ package AST is
       F_Volatile, F_Atomic, F_Xlat, F_Reinterpret,
       F_Unit, F_Named, F_Pad, F_Wild, F_Inverted, F_Braces,
       F_Static, F_Return, F_Self, F_Ellipsis, F_Bind, F_Closed, F_Let,
-      F_Transparent);
+      F_Transparent,
+      F_Target);     --  express나 값 있는 break가 겨누는 구성 (§7.7, §7.8)
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 

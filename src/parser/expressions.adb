@@ -107,6 +107,14 @@ package body Expressions is
             return Literal (N_String_Lit);
 
          when T_Ident | K_Super | K_Srcroot | K_Selftype =>
+            if Statements.Starts_Label then
+               --  레이블 있는 구성 (§7.9)
+               declare
+                  Ignored : Boolean;
+               begin
+                  return Statements.Parse_Control (Ignored);
+               end;
+            end if;
             declare
                N : Node := Fresh (N_Name);
             begin
@@ -300,6 +308,8 @@ package body Expressions is
       Last_Non  : Natural := 0;  --  직전에 쓴 비결합 연산자의 결합력
    begin
       loop
+         --  while의 continuation 'and then' (§7.5.1)
+         exit when Peek = K_And and then Peek (1) = K_Then;
          if Peek = K_As and then Cast_Power >= Min_Power then
             declare
                N : Node := Fresh (N_Cast);
