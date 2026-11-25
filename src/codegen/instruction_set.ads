@@ -95,6 +95,9 @@ package Instruction_Set is
      (M : in out ISA; Dst, Src : Temp; Value : Natural) is abstract;
 
    --  데이터 레이블의 주소
+   --  가져온 서브루틴의 주소 (§5.10)
+   procedure Import_Address (M : in out ISA; Dst : Temp; Symbol : String)
+   is abstract;
    procedure Data_Address (M : in out ISA; Dst : Temp; Symbol : String)
    is abstract;
 

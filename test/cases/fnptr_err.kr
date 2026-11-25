@@ -1,0 +1,14 @@
+#extern io { fn puts(%ui1) -> si4; }
+fn twice(x: si4) -> si4 { return x * 2~si4; }
+fn id[T](x: T) -> T { return x; }
+
+// 타입이 다른 포인터
+fn f1() { let g: fn(ui1) -> si4 = twice; }
+// #extern의 서브루틴은 airside fn이다
+fn f2() { let p: fn(%ui1) -> si4 = io::puts; }
+// airside 포인터를 부르려면 airside
+fn f3(p: airside fn(%ui1) -> si4) { p("x\0".ptr); }
+// 서브루틴이 아닌 것을 부른다
+fn f4() { let v: si4 = 1~si4; v(); }
+// 인자 수
+fn f5(p: fn(si4) -> si4) -> si4 { return p(); }

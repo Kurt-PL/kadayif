@@ -154,6 +154,7 @@ package body Expressions is
                   end;
                end if;
                Expect (P_RParen);
+               Nodes (Positive (E)).Flags (F_Paren) := True;
                return E;
             end;
 

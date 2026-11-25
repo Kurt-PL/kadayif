@@ -224,6 +224,7 @@ package body Emit is
    Drop_Temps   : Slot_Maps.Map;  --  버리는 스칼라 값을 소멸할 자리
    Ret_Slot     : Natural := 0;   --  소멸하는 동안 반환값을 둘 곳
    Raw_Target   : Node_Id := No_Node;
+   Callee_Slots : Slot_Maps.Map;  --  포인터를 거친 호출의 피호출 값
    --  express·값 있는 break가 겨누는 구성의 값
    Value_Slots  : Slot_Maps.Map;
    --  문을 담은 구성을 값으로 평가할 때 살아 있는 임시값을 내려 둘 곳
@@ -263,8 +264,12 @@ package body Emit is
         (if Mach_O then MachO.Private_Symbol (Name)
          else ELF.Private_Symbol (Name));
 
+      --  외부 이름이 없는 정의는 kf_<이름> (아직 내지 않은 것도 같은 이름)
       function Link_Symbol (S : Symbol_Id) return String is
-        (Asm_Symbol (To_String (Symbols.Get (S).Link_Name)));
+        (Asm_Symbol
+           (if Length (Symbols.Get (S).Link_Name) = 0
+            then "kf_" & Idents.Image (Symbols.Get (S).Name)
+            else To_String (Symbols.Get (S).Link_Name)));
 
       procedure Check_Temp (N : Node_Id; R : Temp) is
       begin
@@ -423,6 +428,13 @@ package body Emit is
                                            or else R.Kind = N_Match)))
             then
                Spill_Slots.Include (N, Allocate_Slot (8 * M.Max_Temps, 8));
+            end if;
+            if R.Kind = N_Call
+              and then not (Kind (R.A) = N_Name and then Get (R.A).Sym /= 0
+                            and then Symbols.Get (Symbol_Id (Get (R.A).Sym))
+                                       .Kind = Sym_Fn)
+            then
+               Callee_Slots.Include (N, Allocate_Slot (8, 8));
             end if;
             if R.Kind = N_Call and then Is_Dyn_Call (N) then
                Dyn_Slots.Include (N, Allocate_Slot (24, 8));
@@ -1534,6 +1546,10 @@ package body Emit is
                               (Type_Of (Rec.A), Raw.Generics,
                                Sub_All (Check.Instance_Args (N)))));
          Count  : constant Natural := Rec.List.Count;
+         --  이름이 서브루틴을 가리키지 않으면 포인터를 거친다 (§6.3.1)
+         Direct : constant Boolean :=
+           Kind (Rec.A) = N_Name and then Natural (Callee) /= 0
+           and then Symbols.Get (Callee).Kind = Sym_Fn;
          Args   : Calling.Arg_Array (1 .. Count);
          Locs   : Calling.Location_Array (1 .. Count);
          Stack  : Natural;
@@ -1596,6 +1612,11 @@ package body Emit is
          for T in 0 .. Integer (R) - 1 loop
             M.Save_Temp (Temp (T));
          end loop;
+         if not Direct then
+            --  앞쪽 피연산자를 먼저 평가한다 (§2.1.1)
+            Value (Rec.A, 0);
+            M.Store_Frame (0, Callee_Slots (N), Word);
+         end if;
          for I in 1 .. Count loop
             Args (I) := (Size      => KSA.Size (Arg_Type (I)),
                          Variadic  => I > Natural (Fn.Params.Length),
@@ -1646,7 +1667,15 @@ package body Emit is
             M.Frame_Address (0, Node_Temps (N));
             M.Move_To_Argument (8, 0);
          end if;
-         if Types.Get (Type_Id (Symbols.Get (Callee).Ty)).Generics.Is_Empty
+         if not Direct then
+            declare
+               X : constant Temp :=
+                 (if Count < M.Max_Temps then Temp (Count) else 1);
+            begin
+               M.Load_Frame (X, Callee_Slots (N), Word);
+               M.Call_Register (X);
+            end;
+         elsif Types.Get (Type_Id (Symbols.Get (Callee).Ty)).Generics.Is_Empty
          then
             M.Call (Link_Symbol (Callee));
          else
@@ -2386,7 +2415,17 @@ package body Emit is
                String_Literal (N, R);
 
             when N_Name =>
-               if Is_Static (N) then
+               if Rec.Sym /= 0
+                 and then Symbols.Get (Symbol_Id (Rec.Sym)).Kind = Sym_Fn
+               then
+                  --  서브루틴을 가리키는 값 (§5.10)
+                  if Symbols.Get (Symbol_Id (Rec.Sym)).Imported then
+                     M.Import_Address
+                       (R, Link_Symbol (Symbol_Id (Rec.Sym)));
+                  else
+                     M.Data_Address (R, Link_Symbol (Symbol_Id (Rec.Sym)));
+                  end if;
+               elsif Is_Static (N) then
                   if Class_Of (T) /= Nothing then
                      M.Data_Address (R, Static_Label (Rec.Sym));
                      if Class_Of (T) = Scalar_Class then
@@ -3148,6 +3187,7 @@ package body Emit is
          Drop_Temps.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
+         Callee_Slots.Clear;
          for I in 1 .. Count loop
             declare
                P : constant Node_Id := Item (Rec.List, I);
@@ -3273,7 +3313,9 @@ package body Emit is
                   Target : constant String :=
                     (case A.Kind is
                         when Evaluator.To_String => String_Data (A.Node),
-                        when Evaluator.To_Static => Static_Label (A.Sym));
+                        when Evaluator.To_Static => Static_Label (A.Sym),
+                        when Evaluator.To_Subroutine =>
+                          Link_Symbol (Symbol_Id (A.Sym)));
                begin
                   Obj.Relocs.Append
                     (Sections.Relocation'

@@ -1,0 +1,36 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+    fn puts(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+fn twice(x: si4) -> si4 { return x * 2~si4; }
+fn square(x: si4) -> si4 { return x * x; }
+
+// 서브루틴 포인터 (§5.10)
+fn apply(f: fn(si4) -> si4, v: si4) -> si4 { return f(v); }
+
+struct op { name: si4, run: fn(si4) -> si4 } with copyable;
+
+static ops: [op; 2] = [op.{ .name = 1~si4, .run = twice },
+                       op.{ .name = 2~si4, .run = square }];
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(apply(twice, 21~si4) as saddr);          // 42
+    let g: fn(si4) -> si4 = square;
+    show(g(9~si4) as saddr);                      // 81
+    let o = op.{ .name = 0~si4, .run = twice };
+    show((o.run)(5~si4) as saddr);                // 10
+    let mut p: %op = ops.ptr;
+    p += 1;
+    airside { show(((*p).run)(7~si4) as saddr); } // 49
+    let say: airside fn(%ui1) -> si4 = io::puts;
+    airside { say("hi\0".ptr); }                  // hi
+    show(later() as saddr);                       // 3 (뒤에 정의된 서브루틴)
+    return 0;
+}
+
+fn later() -> si4 { return 3~si4; }

@@ -1,0 +1,5 @@
+error - expected 'fn(ui1) -> si4', found 'fn(si4) -> si4' at test/cases/fnptr_err.kr on 6:35
+error - expected 'fn(%ui1) -> si4', found 'airside fn(%ui1) -> si4' at test/cases/fnptr_err.kr on 8:36
+error - invoking an airside subroutine requires airside at test/cases/fnptr_err.kr on 10:38
+error - the leading expression of an invocation shall be a subroutine, not 'si4' at test/cases/fnptr_err.kr on 12:31
+error - this subroutine takes 1 argument, given 0 at test/cases/fnptr_err.kr on 14:43

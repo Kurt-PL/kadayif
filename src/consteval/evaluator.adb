@@ -220,6 +220,18 @@ package body Evaluator is
                   null;
                when Ty_Ref =>
                   Eval_Address (E, Offset);
+               when Ty_Fn =>
+                  --  서브루틴을 가리키는 값 (§5.10)
+                  if R.Kind = N_Name and then R.Sym /= 0
+                    and then Symbols.Get (Symbols.Symbol_Id (R.Sym)).Kind
+                             = Symbols.Sym_Fn
+                    and then Check.Decayed (E) = 0
+                  then
+                     Found.Append
+                       (Address'(Offset, To_Subroutine, No_Node, R.Sym));
+                  else
+                     Give_Up ("this subroutine value");
+                  end if;
                when Ty_Composite | Ty_Verdict =>
                   if KSA.Size (T) = KSA.Size (KSA.Disc_Type (T)) then
                      --  판별자뿐인 variant의 리터럴은 없다

@@ -73,6 +73,8 @@ package body Declarations is
       return Add (Path);
    end Parse_Path;
 
+   function Parse_Routes return Node_Id;
+
    function Parse_Type return Node_Id is
    begin
       case Peek is
@@ -160,7 +162,57 @@ package body Declarations is
                return Add (N);
             end;
          when K_Fn | K_Extern | K_Variadic | K_Airside =>
-            Unimplemented ("subroutine pointer types (§5.10)");
+            --  subroutine_pointer_type (§5.10): 이름 없는 원형
+            declare
+               N      : Node := Fresh (N_Fn);
+               Params : Id_Vectors.Vector;
+            begin
+               if Skip (K_Extern) then
+                  N.Flags (F_Extern) := True;
+                  if Skip (P_LParen) then
+                     N.Name2 := Take_Ident;
+                     Expect (P_RParen);
+                  end if;
+               end if;
+               N.Flags (F_Variadic) := Skip (K_Variadic);
+               N.Flags (F_Airside) := Skip (K_Airside);
+               Expect (K_Fn);
+               if Peek = P_LBracket then
+                  Unimplemented ("generic subroutine pointer types (§5.10)");
+               end if;
+               Expect (P_LParen);
+               while Peek /= P_RParen loop
+                  declare
+                     P : Node := Fresh (N_Param);
+                  begin
+                     if Peek = T_Ident and then Peek (1) = P_Colon then
+                        P.Name := Take_Ident;
+                        Expect (P_Colon);
+                     end if;
+                     P.A := Parse_Type;
+                     Params.Append (Add (P));
+                  end;
+                  exit when not Skip (P_Comma);
+               end loop;
+               Expect (P_RParen);
+               N.List := Make_List (Params);
+               if Skip (P_Arrow) then
+                  if Peek = P_Bang then
+                     declare
+                        Never : constant Node := Fresh (N_Never_Type);
+                     begin
+                        Advance;
+                        N.A := Add (Never);
+                     end;
+                  else
+                     N.A := Parse_Type;
+                  end if;
+               end if;
+               if Peek = K_Routes then
+                  N.C := Parse_Routes;
+               end if;
+               return Add (N);
+            end;
          when K_Dyn =>
             declare
                N : Node := Fresh (N_Dyn_Type);

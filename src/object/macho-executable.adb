@@ -180,7 +180,8 @@ package body MachO.Executable is
    begin
       for R of Obj.Relocs loop
          if not Obj.Symbols (R.Target).Defined then
-            if R.Kind /= Branch26 then
+            --  가져온 서브루틴의 주소(adrp/add)는 그 stub을 가리킨다
+            if R.Kind = Abs64 then
                --  Abs64도: 디스크립터는 이 번역 단위의 것만 가리킨다
                Diagnostics.Report
                  (Diagnostics.Error,

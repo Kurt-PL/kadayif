@@ -407,6 +407,28 @@ package body AArch64 is
       end if;
    end Add_Immediate;
 
+   --  텍스트는 GOT를 거치고, 기계어는 링커가 만드는 stub을 가리킨다:
+   --  어느 쪽이든 그 서브루틴을 부르는 주소다
+   overriding procedure Import_Address
+     (M : in out Machine; Dst : Temp; Symbol : String) is
+   begin
+      if M.Fmt = Format_MachO then
+         Put (M, "adrp " & X (Dst) & ", " & Symbol & "@GOTPAGE",
+              E.Adrp (Phys (Dst)), Symbol_Page, Symbol => Symbol);
+         Put (M, "ldr " & X (Dst) & ", [" & X (Dst) & ", " & Symbol
+              & "@GOTPAGEOFF]",
+              E.Add_Imm (Phys (Dst), Phys (Dst), 0), Symbol_Offset,
+              Symbol => Symbol);
+      else
+         Put (M, "adrp " & X (Dst) & ", :got:" & Symbol,
+              E.Adrp (Phys (Dst)), Symbol_Page, Symbol => Symbol);
+         Put (M, "ldr " & X (Dst) & ", [" & X (Dst) & ", :got_lo12:"
+              & Symbol & "]",
+              E.Add_Imm (Phys (Dst), Phys (Dst), 0), Symbol_Offset,
+              Symbol => Symbol);
+      end if;
+   end Import_Address;
+
    overriding procedure Data_Address
      (M : in out Machine; Dst : Temp; Symbol : String) is
    begin

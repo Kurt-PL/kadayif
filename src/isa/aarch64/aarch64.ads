@@ -60,6 +60,8 @@ package AArch64 is
    overriding procedure Add_Immediate
      (M : in out Machine; Dst, Src : Temp; Value : Natural);
 
+   overriding procedure Import_Address
+     (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Data_Address
      (M : in out Machine; Dst : Temp; Symbol : String);
 

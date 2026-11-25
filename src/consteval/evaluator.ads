@@ -16,7 +16,7 @@ package Evaluator is
 
    --  결과 안에 놓을 주소 (§4.5): 문자열 리터럴이 만드는 permanent object나
    --  static 바인딩이 다스리는 permanent object
-   type Address_Kind is (To_String, To_Static);
+   type Address_Kind is (To_String, To_Static, To_Subroutine);
    type Address is record
       Offset : Natural;          --  결과 안의 셀 오프셋
       Kind   : Address_Kind;

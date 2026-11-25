@@ -659,6 +659,8 @@ package body Check is
    --  let·static의 타입 주석 안에서만 '?'를 받는다 (§5.12)
    Allow_Holes : Boolean := False;
 
+   function Fn_Type (N : Node_Id; Airside : Boolean) return Type_Id;
+
    function Resolve_Type (N : Node_Id) return Type_Id is
       R : constant Node := Get (N);
    begin
@@ -669,6 +671,9 @@ package body Check is
             Error (N, "a protocol type stands only as the referent type of"
                    & " a reference");
             return Error_Type;
+         when N_Fn =>
+            --  서브루틴 포인터 타입 (§5.10)
+            return Fn_Type (N, R.Flags (F_Airside));
          when N_Ref_Type | N_Slice_Type =>
             if R.Op = T_EOF then
                Error (N, "a slice type appears only as a reference");
@@ -813,7 +818,11 @@ package body Check is
       Rec.Ret := (if R.A = No_Node then Void else Resolve_Type (R.A));
       Rec.Variadic := R.Flags (F_Variadic);
       Rec.Airside := Airside;
-      Rec.Invocation := R.Name2;
+      --  native는 생략한 것과 같은 호출 인터페이스다 (§4.2.2)
+      Rec.Invocation :=
+        (if R.Name2 /= Idents.No_Ident
+           and then Idents.Image (R.Name2) = "native"
+         then Idents.No_Ident else R.Name2);
       if R.C /= No_Node then
          Rec.Default_Routes := False;
          for I in 1 .. Get (R.C).List.Count loop
@@ -2452,11 +2461,12 @@ package body Check is
 
    function Check_Call (N : Node_Id) return Type_Id is
       R      : constant Node := Get (N);
-      S      : Symbol_Id;
+      S      : Symbol_Id := No_Symbol;
       Fn     : Type_Rec;
       Params : Natural;
    begin
       if Kind (R.A) = N_Field and then Get (R.A).Name /= Idents.No_Ident
+        and then not Get (R.A).Flags (F_Paren)
       then
          return Check_Method_Call (N);
       elsif Kind (R.A) = N_Name and then Get (R.A).A = No_Node
@@ -2466,22 +2476,32 @@ package body Check is
          S := Symbol_Id (Get (R.A).Sym);
          goto Resolved;
       end if;
-      if Kind (R.A) /= N_Name then
-         Unimplemented (N, "invocation through a subroutine pointer"
-                        & " (§6.3.1)");
-         return Error_Type;
+      if Kind (R.A) = N_Name then
+         S := Resolve_Name (R.A);
+         if S = No_Symbol then
+            return Error_Type;
+         end if;
       end if;
-      S := Resolve_Name (R.A);
       <<Resolved>>
-      if S = No_Symbol then
-         return Error_Type;
-      elsif Symbols.Get (S).Kind /= Sym_Fn then
-         Unimplemented (N, "invocation through a subroutine pointer"
-                        & " (§6.3.1)");
-         return Error_Type;
+      if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Fn then
+         --  서브루틴 포인터를 거친 호출 (§6.3.1)
+         declare
+            CT : constant Type_Id := Check_Expr (R.A, No_Type);
+         begin
+            if Kind (CT) = Ty_Error then
+               return Error_Type;
+            elsif Kind (CT) /= Ty_Fn then
+               Error (R.A, "the leading expression of an invocation shall"
+                      & " be a subroutine, not " & Quote (CT));
+               return Error_Type;
+            end if;
+            Fn := Get (CT);
+            S := No_Symbol;
+         end;
+      else
+         Fn := Get (Type_Id (Symbols.Get (S).Ty));
+         Set_Type (R.A, Type_Id (Symbols.Get (S).Ty));
       end if;
-      Fn := Get (Type_Id (Symbols.Get (S).Ty));
-      Set_Type (R.A, Type_Id (Symbols.Get (S).Ty));
       Params := Natural (Fn.Params.Length);
       if not Fn.Generics.Is_Empty then
          return Check_Generic_Call (N, S, Fn);
@@ -2490,7 +2510,9 @@ package body Check is
       if R.List.Count < Params
         or else (R.List.Count > Params and then not Fn.Variadic)
       then
-         Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+         Error (N, (if S = No_Symbol then "this subroutine"
+                    else "'" & Idents.Image (Symbols.Get (S).Name) & "'")
+                & " takes"
                 & Params'Image & " argument"
                 & (if Params = 1 then "" else "s") & ", given"
                 & R.List.Count'Image);
@@ -4855,8 +4877,14 @@ package body Check is
                               T := Error_Type;
                            end if;
                         when Sym_Fn =>
-                           Unimplemented (N, "subroutine values (§5.10)");
-                           T := Error_Type;
+                           --  서브루틴을 가리키는 값 (§5.10)
+                           T := Type_Id (Symbols.Get (V.Sym).Ty);
+                           Nodes (Positive (N)).Sym := Natural (V.Sym);
+                           if not Get (T).Generics.Is_Empty then
+                              Unimplemented
+                                (N, "values of generic subroutines (§5.10)");
+                              T := Error_Type;
+                           end if;
                         when Sym_Namespace | Sym_Type | Sym_Protocol =>
                            Error (N, "a namespace is not a value");
                            T := Error_Type;
