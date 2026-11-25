@@ -6,6 +6,7 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Derivation;
 with Diagnostics;
+with Floats;
 with Flow;
 with Idents;
 with KSA;
@@ -238,6 +239,12 @@ package body Check is
 
    function Int_Like (T : Type_Id) return Boolean is
      (Is_Int (T) or else Int_Param (T));
+
+   --  numeric bound를 만족하는 닫힌 타입: 정수와 부동소수점 (§9.7.1)
+   function Numeric (T : Type_Id) return Boolean is
+     (Int_Like (T) or else Is_Float (T));
+
+   Default_Float : constant Type_Id := Float_Type (8, 23);  --  §3.5.2
 
    function Fits (V : Big_Integer; T : Type_Id) return Boolean is
       Bits : constant Natural := 8 * Get (T).Cells;
@@ -591,12 +598,6 @@ package body Check is
             return Error_Type;
          elsif T /= No_Type then
             return T;
-         elsif Name'Length > 2 and then Name (Name'First .. Name'First + 1)
-           = "fe"
-         then
-            Unimplemented
-              (N, "floating radix point number types (§5.4)");
-            return Error_Type;
          elsif Names.Lookup (Seg.Name) /= No_Symbol then
             declare
                S : constant Symbol := Symbols.Get (Names.Lookup (Seg.Name));
@@ -2220,7 +2221,7 @@ package body Check is
       case R.Kind is
          when N_Name =>
             return Literal_Binding_Of (N) /= 0;
-         when N_Int_Lit =>
+         when N_Int_Lit | N_Float_Lit =>
             return R.A = No_Node;
          when N_Unary =>
             return R.Op in P_Minus | P_Plus | P_Bang
@@ -2249,7 +2250,8 @@ package body Check is
                    & " integer type");
             return Error_Type;
          end if;
-      elsif Int_Like (Expected) then
+      elsif Int_Like (Expected) or else Is_Float (Expected) then
+         --  기대 타입이 부동소수점이면 자릿값을 반올림한다 (§3.5.1)
          T := Expected;
       elsif Expected = No_Type then
          --  합성이 정해지지 않으면 기본 타입 (§3.5.2)
@@ -2262,6 +2264,55 @@ package body Check is
       end if;
       return T;
    end Literal_Type;
+
+   --  부동소수점 리터럴 (§3.5.2): 접미, 기대 타입, 아니면 fe8s23
+   package Big_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Big_Integer);
+   Float_Literal_Bits : Big_Maps.Map;
+
+   function Check_Float_Literal (N : Node_Id; Expected : Type_Id)
+                                 return Type_Id
+   is
+      R    : constant Node := Get (N);
+      T    : Type_Id;
+      Bits : Big_Integer;
+      Why  : Unbounded_String;
+   begin
+      if R.A /= No_Node then
+         T := Resolve_Type (R.A);
+         if Kind (T) = Ty_Error then
+            return T;
+         elsif not Is_Float (T) then
+            Error (N, "the type suffix of a floating radix point number"
+                   & " literal shall name a floating radix point number"
+                   & " type");
+            return Error_Type;
+         end if;
+      elsif Is_Float (Expected) then
+         T := Expected;
+      elsif Expected = No_Type then
+         T := Default_Float;
+      elsif Kind (Expected) = Ty_Error then
+         return Expected;
+      else
+         Error (N, "a floating radix point number literal cannot have type "
+                & Quote (Expected));
+         return Error_Type;
+      end if;
+      Floats.Literal (To_String (R.Text), Get (T).Exp_Bits, Get (T).Sig_Bits,
+                      Bits, Why);
+      if Length (Why) > 0 then
+         Error (N, To_String (Why));
+         return Error_Type;
+      end if;
+      Float_Literal_Bits.Include (N, Bits);
+      return T;
+   end Check_Float_Literal;
+
+   function Literal_Bits (N : Node_Id) return Big_Integer is
+     (if Kind (N) = N_Float_Lit then Float_Literal_Bits (N)
+      else Floats.Integer_Bits (Int_Value (N), Get (Type_Of (N)).Exp_Bits,
+                                Get (Type_Of (N)).Sig_Bits));
 
    function Check_Int_Literal (N : Node_Id; Expected : Type_Id)
                                return Type_Id
@@ -2916,7 +2967,9 @@ package body Check is
                declare
                   T : constant Type_Id := Check_Expr (Arg, No_Type);
                begin
-                  if Kind (T) not in Ty_Int | Ty_Ref | Ty_Error then
+                  if Kind (T) not in Ty_Int | Ty_Ref | Ty_Error
+                    and then not (Is_Float (T) and then Get (T).Cells = 8)
+                  then
                      Unimplemented (Arg, "variadic arguments of type "
                                     & Quote (T) & " (§9.7.5)");
                   end if;
@@ -3121,12 +3174,14 @@ package body Check is
             end if;
             declare
                T : constant Type_Id :=
-                 Check_Expr (R.A, (if Is_Int (Expected) then Expected
+                 Check_Expr (R.A, (if Numeric (Expected) then Expected
                                    else No_Type));
             begin
-               if Kind (T) /= Ty_Error and then not Is_Int (T) then
+               if Kind (T) /= Ty_Error and then not Is_Int (T)
+                 and then not Is_Float (T)
+               then
                   Error (N, "operand of '" & Spelling (R.Op)
-                         & "' shall be an integer");
+                         & "' shall satisfy 'numeric'");
                   return Error_Type;
                end if;
                return T;
@@ -3200,6 +3255,45 @@ package body Check is
    function Is_Aggregate_Value (T : Type_Id) return Boolean is
      (Kind (T) not in Ty_Int | Ty_Ref | Ty_Fn);
 
+   --  정해지지 않은 리터럴 식의 기본 타입: 부동소수점 리터럴이 있으면
+   --  fe8s23, 아니면 saddr (§3.5)
+   function Has_Float_Literal (N : Node_Id) return Boolean is
+   begin
+      if N = No_Node then
+         return False;
+      end if;
+      case Kind (N) is
+         when N_Float_Lit =>
+            return True;
+         when N_Unary =>
+            return Has_Float_Literal (Get (N).A);
+         when N_Binary =>
+            return Has_Float_Literal (Get (N).A)
+              or else Has_Float_Literal (Get (N).B);
+         when N_Name =>
+            --  정해지지 않은 리터럴 바인딩: 그 초기식과 대입들
+            declare
+               L : constant Natural := Literal_Binding_Of (N);
+            begin
+               if L = 0 or else not Literal_Bindings.Contains (L) then
+                  return False;
+               end if;
+               declare
+                  B : constant Literal_Binding := Literal_Bindings (L);
+               begin
+                  return Has_Float_Literal (B.Init)
+                    or else (for some A of B.Assigns =>
+                               Has_Float_Literal (Get (A).B));
+               end;
+            end;
+         when others =>
+            return False;
+      end case;
+   end Has_Float_Literal;
+
+   function Literal_Default (N : Node_Id) return Type_Id is
+     (if Has_Float_Literal (N) then Default_Float else Saddr);
+
    function Is_Unmanaged_Ref (T : Type_Id) return Boolean is
      (Kind (T) in Ty_Ref | Ty_Slice and then Get (T).Ref_Tribe = Unmanaged
       and then not Is_Dyn_Ref (T));
@@ -3250,10 +3344,10 @@ package body Check is
             Error (N, "operands of '" & Spelling (R.Op) & "' have types "
                    & Quote (L) & " and " & Quote (Rt));
             return Error_Type;
-         elsif not Int_Like (L) then
+         elsif not Numeric (L) then
             Error (N, "operands of '" & Spelling (R.Op)
-                   & "' shall be integers or, for the leading operand,"
-                   & " an unmanaged reference");
+                   & "' shall satisfy 'numeric' or, for the leading operand,"
+                   & " be an unmanaged reference");
             return Error_Type;
          end if;
          return L;
@@ -3262,8 +3356,18 @@ package body Check is
          when P_Plus | P_Minus | P_Star | P_Slash | P_Percent
             | P_Amp | P_Pipe | P_Caret | P_Shl | P_Shr
             | P_Plus_Pipe | P_Minus_Pipe | P_Star_Pipe | P_Slash_Pipe =>
-            Operands (if Int_Like (Expected) then Expected else No_Type);
-            if Kind (L) /= Ty_Error and then not Int_Like (L) then
+            Operands (if Numeric (Expected) then Expected
+                      elsif Undetermined (N) then Literal_Default (N)
+                      else No_Type);
+            if Is_Float (L)
+              and then R.Op in P_Plus | P_Minus | P_Star | P_Slash
+            then
+               return L;
+            elsif Is_Float (L) and then R.Op = P_Percent then
+               Unimplemented (N, "the remainder of floating radix point"
+                              & " numbers (§6.5.4)");
+               return Error_Type;
+            elsif Kind (L) /= Ty_Error and then not Int_Like (L) then
                Error (N, "operands of '" & Spelling (R.Op)
                       & "' shall be integers");
                return Error_Type;
@@ -3289,8 +3393,9 @@ package body Check is
             end;
 
          when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
-            Operands (No_Type);
-            if Kind (L) /= Ty_Error and then not Int_Like (L) then
+            Operands (if Undetermined (R.A) and then Undetermined (R.B)
+                      then Literal_Default (N) else No_Type);
+            if Kind (L) /= Ty_Error and then not Numeric (L) then
                Error (N, "the operands of '" & Spelling (R.Op) & "' shall"
                       & " satisfy 'numeric', and " & Quote (L) & " does not");
                return Error_Type;
@@ -3684,6 +3789,10 @@ package body Check is
       then
          Error (N, "an access through an atomic reference shall be a load,"
                 & " a store, or a compare-and-swap of its referent (§8.4)");
+      elsif Is_Float (L)
+        and then R.Op in P_Plus_Eq | P_Minus_Eq | P_Star_Eq | P_Slash_Eq
+      then
+         Check_Against (R.B, L);
       else
          if Kind (L) /= Ty_Error and then not Int_Like (L) then
             Error (N, "operands of '" & Spelling (R.Op)
@@ -3719,6 +3828,11 @@ package body Check is
       elsif Kind (Source) = Ty_Error or else Kind (Target) = Ty_Error then
          return Error_Type;
       elsif Is_Int (Source) and then Is_Int (Target) then
+         return Target;
+      elsif (Is_Int (Source) or else Is_Float (Source))
+        and then (Is_Int (Target) or else Is_Float (Target))
+      then
+         --  §6.9.3–§6.9.5
          return Target;
       elsif Kind (Source) in Ty_Ref | Ty_Slice and then Target = Uaddr then
          return Target;
@@ -5556,9 +5670,7 @@ package body Check is
             end if;
             T := Int (False, 1);
          when N_Float_Lit =>
-            Unimplemented
-              (N, "floating radix point number literals (§3.5.2)");
-            T := Error_Type;
+            T := Check_Float_Literal (N, Expected);
          when N_String_Lit =>
             T := Ref (Array_Of (Int (False, 1), Length (R.Text)), Shared);
          when N_Name =>
@@ -5589,13 +5701,21 @@ package body Check is
                         when Sym_Local | Sym_Param =>
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
                            if Literal_Bindings.Contains (Natural (V.Sym)) then
-                              if Expected /= No_Type and then Is_Int (Expected)
+                              if Expected /= No_Type
+                                and then Numeric (Expected)
                               then
                                  Resolve_Literal (Natural (V.Sym), Expected,
                                                   By_Default => False);
                               else
-                                 Resolve_Literal (Natural (V.Sym), Saddr,
-                                                  By_Default => True);
+                                 declare
+                                    Init : constant Node_Id :=
+                                      Literal_Bindings (Natural (V.Sym)).Init;
+                                    D    : constant Type_Id :=
+                                      Literal_Default (Init);
+                                 begin
+                                    Resolve_Literal (Natural (V.Sym), D,
+                                                     By_Default => True);
+                                 end;
                               end if;
                            elsif Defaulted.Contains (Node_Id (V.Sym))
                              and then Expected /= No_Type
@@ -5720,8 +5840,13 @@ package body Check is
                   if Literal_Bindings.Contains (Get (Item (R.List, I)).Sym)
                   then
                      --  기대 타입을 주는 이용 지점이 없었다: 기본 타입
-                     Resolve_Literal (Get (Item (R.List, I)).Sym, Saddr,
-                                      By_Default => True);
+                     declare
+                        S    : constant Natural := Get (Item (R.List, I)).Sym;
+                        Init : constant Node_Id := Literal_Bindings (S).Init;
+                        D    : constant Type_Id := Literal_Default (Init);
+                     begin
+                        Resolve_Literal (S, D, By_Default => True);
+                     end;
                   end if;
                end if;
             end loop;

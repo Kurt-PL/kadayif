@@ -1,0 +1,52 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn showf(v: fe11s52) {
+    airside { io::printf("%.6g\n\0".ptr, v); }
+}
+fn showx(v: uaddr) {
+    airside { io::printf("%lx\n\0".ptr, v); }
+}
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+fn hyp(a: fe11s52, b: fe11s52) -> fe11s52 { return a * a + b * b; }
+fn half(x: fe8s23) -> fe8s23 { return x / 2.0; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 { airside {
+    showf(hyp(3.0~fe11s52, 4.0~fe11s52));                // 25
+    showf(half(5.0) as fe11s52);                         // 2.5
+    let x = 0.1~fe11s52 + 0.2~fe11s52;
+    showf(x);                                            // 0.3
+    showx(1.5~fe8s23 as! ui4 as uaddr);                  // 3fc00000
+    showx(0x1.8p1~fe11s52 as! ui8 as uaddr);             // 4008000000000000
+    // NaN은 잉여 0인 quiet NaN, * /는 부호 XOR (§5.4.4)
+    let z = 0.0~fe11s52;
+    let n = z / z;
+    showx(n as! ui8 as uaddr);                           // 7ff8000000000000
+    showx((-1.0~fe11s52 * n) as! ui8 as uaddr);          // fff8000000000000
+    // 비교는 전순서 (§5.4.3)
+    if n == n { show(1); } else { show(0); }             // 1
+    if -0.0~fe11s52 < 0.0~fe11s52 { show(1); } else { show(0); }  // 1
+    if n > 1.0e300~fe11s52 { show(1); } else { show(0); }          // 1
+    // 정수 변환: 자르고 포화, NaN은 0 (§6.9.4)
+    show((3.7~fe8s23 as si4) as saddr);                  // 3
+    show((-2.9~fe11s52 as si4) as saddr);                // -2
+    show((1e20~fe11s52 as si4) as saddr);                // 2147483647
+    show((-1e20~fe11s52 as ui4) as saddr);               // 0
+    show((n as si4) as saddr);                           // 0
+    show((300.0~fe8s23 as si1) as saddr);                // 127
+    showf((7~si4 as fe11s52) / 2.0~fe11s52);             // 3.5
+    // 형식 변환, NaN 잉여 포화 (§6.9.5)
+    showx(0nanq'0x3FFFFF as fe5s10 as! ui2 as uaddr);    // 7fff
+    showx(1.0~fe11s52 as fe5s10 as! ui2 as uaddr);       // 3c00
+    showx(1.0~fe8s23 as fe8s7 as! ui2 as uaddr);         // 3f80
+    showx((1.5~fe8s7 + 1.0~fe8s7) as! ui2 as uaddr);     // 4020
+    showf((1.5~fe5s10 * 2.0~fe5s10) as fe11s52);           // 3
+    showx(0inf as! ui4 as uaddr);                        // 7f800000
+    let lit: fe8s23 = 3;                                 // 정수 리터럴
+    showf(lit as fe11s52);                               // 3
+    return 0;
+} }

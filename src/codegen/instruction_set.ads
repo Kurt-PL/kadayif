@@ -107,6 +107,31 @@ package Instruction_Set is
      (M : in out ISA; Expected, New_Value, Addr : Temp; Size : Positive)
    is abstract;
 
+   --  부동소수점 (§5.4). 값은 Temp에 비트로 있다 (폭 Bits 밖은 0).
+   --  Op는 Add, Sub, Mul, Div. 반올림은 가장 가까운 짝수로.
+   procedure Float_Arith
+     (M : in out ISA; Op : Arith_Op; Dst, Left, Right : Temp; Bits : Positive)
+   is abstract;
+   --  정수(Wide면 64비트) → 부동소수점
+   procedure Float_From_Int
+     (M : in out ISA; Dst, Src : Temp; Signed, Wide : Boolean;
+      Bits : Positive) is abstract;
+   --  부동소수점 → 정수 (0 쪽으로 자르고 포화, NaN은 0)
+   procedure Int_From_Float
+     (M : in out ISA; Dst, Src : Temp; Signed, Wide : Boolean;
+      Bits : Positive) is abstract;
+   --  형식 변환. To_Odd면 round-to-odd (64 → 32만).
+   procedure Float_Convert
+     (M : in out ISA; Dst, Src : Temp; From, To : Positive;
+      To_Odd : Boolean := False) is abstract;
+   --  부동소수점 인자·결과 레지스터 (0번이 결과)
+   procedure Move_To_Fp_Argument
+     (M : in out ISA; Index : Natural; Src : Temp; Bits : Positive)
+   is abstract;
+   procedure Move_From_Fp_Argument
+     (M : in out ISA; Dst : Temp; Index : Natural; Bits : Positive)
+   is abstract;
+
    --  실행을 멈춘다 (trap의 기본 동작, §7.10)
    procedure Halt (M : in out ISA) is abstract;
 

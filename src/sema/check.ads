@@ -35,6 +35,10 @@ package Check is
    function Supers_Of (P : Natural) return Types.Type_Vectors.Vector;
    function Items_Of (P : Natural) return Types.Type_Vectors.Vector;
 
+   --  부동소수점 타입을 받은 리터럴(부동소수점·정수)의 비트 (§3.5)
+   function Literal_Bits (N : AST.Node_Id)
+     return Ada.Numerics.Big_Numbers.Big_Integers.Big_Integer;
+
    --  N이 서브루틴 본문 끝까지 실행이 이어지지 못하게 하는가 (§2.4)
    function Diverges (N : AST.Node_Id) return Boolean;
 

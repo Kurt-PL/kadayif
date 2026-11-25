@@ -70,6 +70,54 @@ package body AArch64.Encode is
      ((if Signed then 16#9B40_7C00# else 16#9BC0_7C00#)
       or Shift_Left (W (Rm), 16) or Operands (Rd, Rn));
 
+   function Ftype (Bits : Positive) return Word is
+     (case Bits is when 16 => 3, when 32 => 0, when others => 1);
+
+   function Fmov_To_Fp (Bits : Positive; Vd, Rn : Reg) return Word is
+     ((case Bits is
+          when 16 => 16#1EE7_0000#,
+          when 32 => 16#1E27_0000#,
+          when others => 16#9E67_0000#)
+      or Shift_Left (W (Rn), 5) or W (Vd));
+
+   function Fmov_From_Fp (Bits : Positive; Rd, Vn : Reg) return Word is
+     ((case Bits is
+          when 16 => 16#1EE6_0000#,
+          when 32 => 16#1E26_0000#,
+          when others => 16#9E66_0000#)
+      or Shift_Left (W (Vn), 5) or W (Rd));
+
+   function Fp_Arith (Kind : Natural; Bits : Positive; Vd, Vn, Vm : Reg)
+                      return Word is
+     ((case Kind is
+          when 0 => 16#1E20_2800#,
+          when 1 => 16#1E20_3800#,
+          when 2 => 16#1E20_0800#,
+          when others => 16#1E20_1800#)
+      or Shift_Left (Ftype (Bits), 22) or Shift_Left (W (Vm), 16)
+      or Shift_Left (W (Vn), 5) or W (Vd));
+
+   function Cvtf (Signed, Wide : Boolean; Bits : Positive; Vd, Rn : Reg)
+                  return Word is
+     ((if Signed then 16#1E22_0000# else 16#1E23_0000#)
+      or (if Wide then 16#8000_0000# else 0)
+      or Shift_Left (Ftype (Bits), 22) or Shift_Left (W (Rn), 5) or W (Vd));
+
+   function Fcvtz (Signed, Wide : Boolean; Bits : Positive; Rd, Vn : Reg)
+                   return Word is
+     ((if Signed then 16#1E38_0000# else 16#1E39_0000#)
+      or (if Wide then 16#8000_0000# else 0)
+      or Shift_Left (Ftype (Bits), 22) or Shift_Left (W (Vn), 5) or W (Rd));
+
+   function Fcvt (From, To : Positive; Vd, Vn : Reg) return Word is
+     (16#1E22_4000# or Shift_Left (Ftype (From), 22)
+      or Shift_Left ((case To is when 16 => 3, when 32 => 0, when others => 1),
+                     15)
+      or Shift_Left (W (Vn), 5) or W (Vd));
+
+   function Fcvtxn (Vd, Vn : Reg) return Word is
+     (16#7E61_6800# or Shift_Left (W (Vn), 5) or W (Vd));
+
    function Dmb (Kind : Natural) return Word is
      (case Kind is
         when 0 => 16#D503_3BBF#,

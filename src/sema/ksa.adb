@@ -137,7 +137,7 @@ package body KSA is
       case R.Kind is
          when Ty_Error | Ty_Hole => return 1;
          when Ty_Void | Ty_Never => return 0;
-         when Ty_Int => return R.Cells;
+         when Ty_Int | Ty_Float => return R.Cells;
          when Ty_Ref =>
             --  dyn P를 가리키는 참조는 ptr, tyd, prd (§9.6)
             return (if Kind (R.Target) = Ty_Dyn then 3 * Reference_Cells
@@ -176,7 +176,7 @@ package body KSA is
       case R.Kind is
          when Ty_Error | Ty_Hole => return 1;
          when Ty_Void | Ty_Never => return 0;
-         when Ty_Int => return R.Cells;
+         when Ty_Int | Ty_Float => return R.Cells;
          when Ty_Ref | Ty_Fn | Ty_Slice => return Reference_Cells;
          when Ty_Array => return Align (R.Target);
          when Ty_Verdict =>

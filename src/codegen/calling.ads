@@ -10,18 +10,25 @@ package Calling is
       Offset : Natural := 0;  --  스택 인자 영역 안의 오프셋
       --  집합체의 복사본 주소를 넘긴다
       By_Reference : Boolean := False;
+      --  부동소수점 레지스터 (Index는 그 번호)
+      Fp : Boolean := False;
    end record;
 
    type Arg_Info is record
       Size      : Natural := 8;       --  셀 수
       Variadic  : Boolean := False;   --  가변 인자 부분
       Aggregate : Boolean := False;   --  레지스터 하나에 담기지 않는 값
+      Float     : Boolean := False;   --  부동소수점 수 (§5.4)
    end record;
 
    type Arg_Array is array (Positive range <>) of Arg_Info;
    type Location_Array is array (Positive range <>) of Location;
 
    type Convention is abstract tagged null record;
+
+   --  부동소수점 인자와 결과를 부동소수점 레지스터로 넘기는가 (아니면
+   --  softfloat: 일반 레지스터로)
+   function Hard_Float (C : Convention) return Boolean is (True);
 
    --  Stack_Size는 스택 인자 영역의 크기(스택 정렬까지 올림)
    procedure Lay_Out

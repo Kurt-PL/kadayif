@@ -19,6 +19,8 @@ package body Types is
       case L.Kind is
          when Ty_Error | Ty_Void | Ty_Never | Ty_Hole =>
             return True;
+         when Ty_Float =>
+            return L.Exp_Bits = R.Exp_Bits and then L.Sig_Bits = R.Sig_Bits;
          when Ty_Int =>
             return L.Signed = R.Signed and then L.Cells = R.Cells
               and then L.Addr = R.Addr;
@@ -215,7 +217,7 @@ package body Types is
       R : constant Type_Rec := Get (T);
    begin
       case R.Kind is
-         when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn =>
+         when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn | Ty_Float =>
             return True;
          when Ty_Dyn | Ty_Hole =>
             return False;  --  protocol 타입은 복사할 수 없다 (§9.6)
@@ -256,8 +258,32 @@ package body Types is
       end case;
    end Is_Copyable;
 
+   function Float_Type (Exp_Bits, Sig_Bits : Natural) return Type_Id is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Float;
+      R.Exp_Bits := Exp_Bits;
+      R.Sig_Bits := Sig_Bits;
+      R.Cells := (1 + Exp_Bits + Sig_Bits) / 8;
+      return Make (R);
+   end Float_Type;
+
    function Builtin (Name : String) return Type_Id is
    begin
+      --  §5.4의 표에 있는 형식만
+      if Name = "fe5s10" then
+         return Float_Type (5, 10);
+      elsif Name = "fe8s7" then
+         return Float_Type (8, 7);
+      elsif Name = "fe8s23" then
+         return Float_Type (8, 23);
+      elsif Name = "fe11s52" then
+         return Float_Type (11, 52);
+      elsif Name = "fe15s112" then
+         return Float_Type (15, 112);
+      elsif Name = "fe19s236" then
+         return Float_Type (19, 236);
+      end if;
       if Name = "void" then
          return Void;
       elsif Name = "uaddr" then
@@ -305,6 +331,8 @@ package body Types is
          when Ty_Error => return "<error>";
          when Ty_Void  => return "void";
          when Ty_Never => return "!";
+         when Ty_Float =>
+            return "fe" & Trim (R.Exp_Bits) & "s" & Trim (R.Sig_Bits);
          when Ty_Int =>
             if R.Addr then
                return (if R.Signed then "saddr" else "uaddr");

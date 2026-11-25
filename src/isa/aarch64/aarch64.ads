@@ -64,6 +64,22 @@ package AArch64 is
    overriding procedure Compare_Swap
      (M : in out Machine; Expected, New_Value, Addr : Temp;
       Size : Positive);
+   overriding procedure Float_Arith
+     (M : in out Machine; Op : Arith_Op; Dst, Left, Right : Temp;
+      Bits : Positive);
+   overriding procedure Float_From_Int
+     (M : in out Machine; Dst, Src : Temp; Signed, Wide : Boolean;
+      Bits : Positive);
+   overriding procedure Int_From_Float
+     (M : in out Machine; Dst, Src : Temp; Signed, Wide : Boolean;
+      Bits : Positive);
+   overriding procedure Float_Convert
+     (M : in out Machine; Dst, Src : Temp; From, To : Positive;
+      To_Odd : Boolean := False);
+   overriding procedure Move_To_Fp_Argument
+     (M : in out Machine; Index : Natural; Src : Temp; Bits : Positive);
+   overriding procedure Move_From_Fp_Argument
+     (M : in out Machine; Dst : Temp; Index : Natural; Bits : Positive);
    overriding procedure Halt (M : in out Machine);
    overriding procedure Import_Address
      (M : in out Machine; Dst : Temp; Symbol : String);

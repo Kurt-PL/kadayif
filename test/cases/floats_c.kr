@@ -1,0 +1,14 @@
+#extern m {
+    fn sqrt(fe11s52) -> fe11s52;
+    fn sqrtf(fe8s23) -> fe8s23;
+    fn ldexp(fe11s52, si4) -> fe11s52;
+    variadic fn printf(%ui1) -> si4;
+}
+static pi: fe11s52 = 3.141592653589793;
+static tau = pi * 2.0~fe11s52;
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside {
+        m::printf("%g %g %g %g %g\n\0".ptr, m::sqrt(2.0~fe11s52), m::sqrtf(9.0) as fe11s52, m::ldexp(1.5~fe11s52, 3~si4), pi, tau);
+    }
+    return 0;
+}

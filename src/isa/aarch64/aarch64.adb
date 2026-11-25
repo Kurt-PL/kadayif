@@ -410,6 +410,100 @@ package body AArch64 is
    --  le-taureau의 oracle 매핑: guard()는 dmb ish, 싣기를 전하는 성분은
    --  dmb ishld, 쓰기를 전하는 성분은 dmb ishld; dmb ishst. 붙잡는
    --  성분은 더 값싼 매핑을 정하지 않았으므로 dmb ish로 (더 강하다).
+   --  부동소수점: v16, v17을 임시로
+   V16 : constant Reg := 16;
+   V17 : constant Reg := 17;
+
+   function Fp_Name (Bits : Positive; N : Natural) return String is
+     ((case Bits is when 16 => "h", when 32 => "s", when others => "d")
+      & Ada.Strings.Fixed.Trim (N'Image, Ada.Strings.Left));
+
+   --  Temp의 32비트 이름 (w9)
+   function W_Name (T : Temp) return String is
+     ("w" & X (T) (X (T)'First + 1 .. X (T)'Last));
+
+   function Gp_Name (Bits : Positive; T : Temp) return String is
+     (if Bits = 64 then X (T) else W_Name (T));
+
+   procedure To_Fp (M : in out Machine; V : Reg; T : Temp; Bits : Positive) is
+   begin
+      Put (M, "fmov " & Fp_Name (Bits, Natural (V)) & ", " & Gp_Name (Bits, T),
+           E.Fmov_To_Fp (Bits, V, Phys (T)));
+   end To_Fp;
+
+   procedure From_Fp (M : in out Machine; T : Temp; V : Reg; Bits : Positive)
+   is
+   begin
+      Put (M, "fmov " & Gp_Name (Bits, T) & ", " & Fp_Name (Bits, Natural (V)),
+           E.Fmov_From_Fp (Bits, Phys (T), V));   --  위쪽 비트는 0
+   end From_Fp;
+
+   overriding procedure Float_Arith
+     (M : in out Machine; Op : Arith_Op; Dst, Left, Right : Temp;
+      Bits : Positive)
+   is
+      K : constant Natural :=
+        (case Op is when Add => 0, when Sub => 1, when Mul => 2,
+                    when others => 3);
+      Name : constant String :=
+        (case K is when 0 => "fadd", when 1 => "fsub", when 2 => "fmul",
+                   when others => "fdiv");
+   begin
+      To_Fp (M, V16, Left, Bits);
+      To_Fp (M, V17, Right, Bits);
+      Put (M, Name & " " & Fp_Name (Bits, 16) & ", " & Fp_Name (Bits, 16)
+           & ", " & Fp_Name (Bits, 17),
+           E.Fp_Arith (K, Bits, V16, V16, V17));
+      From_Fp (M, Dst, V16, Bits);
+   end Float_Arith;
+
+   overriding procedure Float_From_Int
+     (M : in out Machine; Dst, Src : Temp; Signed, Wide : Boolean;
+      Bits : Positive) is
+   begin
+      Put (M, (if Signed then "scvtf " else "ucvtf ") & Fp_Name (Bits, 16)
+           & ", " & (if Wide then X (Src) else W_Name (Src)),
+           E.Cvtf (Signed, Wide, Bits, V16, Phys (Src)));
+      From_Fp (M, Dst, V16, Bits);
+   end Float_From_Int;
+
+   overriding procedure Int_From_Float
+     (M : in out Machine; Dst, Src : Temp; Signed, Wide : Boolean;
+      Bits : Positive) is
+   begin
+      To_Fp (M, V16, Src, Bits);
+      Put (M, (if Signed then "fcvtzs " else "fcvtzu ")
+           & (if Wide then X (Dst) else W_Name (Dst)) & ", "
+           & Fp_Name (Bits, 16),
+           E.Fcvtz (Signed, Wide, Bits, Phys (Dst), V16));
+   end Int_From_Float;
+
+   overriding procedure Float_Convert
+     (M : in out Machine; Dst, Src : Temp; From, To : Positive;
+      To_Odd : Boolean := False) is
+   begin
+      To_Fp (M, V16, Src, From);
+      if To_Odd then
+         Put (M, "fcvtxn s16, d16", E.Fcvtxn (V16, V16));
+      else
+         Put (M, "fcvt " & Fp_Name (To, 16) & ", " & Fp_Name (From, 16),
+              E.Fcvt (From, To, V16, V16));
+      end if;
+      From_Fp (M, Dst, V16, To);
+   end Float_Convert;
+
+   overriding procedure Move_To_Fp_Argument
+     (M : in out Machine; Index : Natural; Src : Temp; Bits : Positive) is
+   begin
+      To_Fp (M, Reg (Index), Src, Bits);
+   end Move_To_Fp_Argument;
+
+   overriding procedure Move_From_Fp_Argument
+     (M : in out Machine; Dst : Temp; Index : Natural; Bits : Positive) is
+   begin
+      From_Fp (M, Dst, Reg (Index), Bits);
+   end Move_From_Fp_Argument;
+
    overriding procedure Halt (M : in out Machine) is
    begin
       Put (M, "brk #1", E.Brk);

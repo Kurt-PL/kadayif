@@ -13,6 +13,7 @@ package body Apple_Arm64 is
    is
       pragma Unreferenced (C);
       Next_Reg : Natural := 0;
+      Next_Fp  : Natural := 0;
       Offset   : Natural := 0;
    begin
       for I in Args'Range loop
@@ -23,7 +24,8 @@ package body Apple_Arm64 is
             --  16바이트를 넘는 집합체는 복사본의 주소로 넘긴다
             if A.Aggregate and then A.Size > 16 then
                L.By_Reference := True;
-               A := (Size => 8, Variadic => A.Variadic, Aggregate => False);
+               A := (Size => 8, Variadic => A.Variadic, Aggregate => False,
+                     Float => False);
             end if;
 
             if A.Variadic then
@@ -44,6 +46,19 @@ package body Apple_Arm64 is
                   L.Kind := On_Stack;
                   L.Offset := Offset;
                   Offset := Offset + 8 * L.Count;
+               end if;
+            elsif A.Float then
+               --  v0–v7, 모자라면 스택 (AAPCS64 C.1–C.6)
+               if Next_Fp < 8 then
+                  L.Kind := In_Register;
+                  L.Fp := True;
+                  L.Index := Next_Fp;
+                  Next_Fp := Next_Fp + 1;
+               else
+                  Offset := Round_Up (Offset, Natural'Max (A.Size, 1));
+                  L.Kind := On_Stack;
+                  L.Offset := Offset;
+                  Offset := Offset + A.Size;
                end if;
             elsif Next_Reg < 8 then
                L.Kind := In_Register;

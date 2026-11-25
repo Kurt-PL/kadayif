@@ -1,0 +1,12 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn d(x: fe11s52) -> fe11s52 { return x; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = 1.5;
+    let y = d(x);
+    let z = 2.5;
+    let mut w = z;
+    w += 1.0;
+    let u = 1 + 0.5;
+    airside { io::printf("%g %g %g\n\0".ptr, y, (w as fe11s52), (u as fe11s52)); }
+    return 0;
+}

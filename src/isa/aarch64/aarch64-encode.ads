@@ -45,6 +45,19 @@ package AArch64.Encode is
 
    function Brk return Word is (16#D420_0020#);   --  brk #1
 
+   --  부동소수점 (Bits: 16, 32, 64). Vd/Vn은 SIMD 레지스터 번호.
+   function Fmov_To_Fp (Bits : Positive; Vd, Rn : Reg) return Word;
+   function Fmov_From_Fp (Bits : Positive; Rd, Vn : Reg) return Word;
+   --  Kind: 0 fadd, 1 fsub, 2 fmul, 3 fdiv
+   function Fp_Arith (Kind : Natural; Bits : Positive; Vd, Vn, Vm : Reg)
+                      return Word;
+   function Cvtf (Signed, Wide : Boolean; Bits : Positive; Vd, Rn : Reg)
+                  return Word;
+   function Fcvtz (Signed, Wide : Boolean; Bits : Positive; Rd, Vn : Reg)
+                   return Word;
+   function Fcvt (From, To : Positive; Vd, Vn : Reg) return Word;
+   function Fcvtxn (Vd, Vn : Reg) return Word;
+
    --  dmb ish (Kind 0), dmb ishld (1), dmb ishst (2)
    function Dmb (Kind : Natural) return Word;
    --  cas{b,h,,} Rs, Rt, [Rn] (LSE, 순서 없음): Size는 셀 수

@@ -1,0 +1,7 @@
+fn f1(a: fe8s23, b: fe8s23) -> fe8s23 { return a & b; }
+fn f2() -> fe8s23 { return 1.5~si4; }
+fn f3() -> fe8s23 { return 0nans'0; }
+fn f4() -> fe5s10 { return 0nanq'0x1000~fe5s10; }
+fn f5(a: fe8s23) -> si4 { return a; }
+fn f6(a: fe8s23) -> fe8s23 { return a % 2.0; }
+fn f7() -> si4 { return 1.5; }

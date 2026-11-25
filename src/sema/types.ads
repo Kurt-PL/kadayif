@@ -15,6 +15,7 @@ package Types is
       Ty_Void,
       Ty_Never,    --  -> ! 와 발산하는 식
       Ty_Int,
+      Ty_Float,    --  부동소수점 수 (§5.4): 지수와 유효숫자 필드의 폭
       Ty_Ref,      --  얇은 참조
       Ty_Slice,    --  slice 참조 (넓은 참조)
       Ty_Array,
@@ -58,6 +59,9 @@ package Types is
       Signed : Boolean := False;
       Cells  : Natural := 0;
       Addr   : Boolean := False;
+
+      --  Ty_Float: 지수 필드와 유효숫자 필드의 비트 수 (Cells도 쓴다)
+      Exp_Bits, Sig_Bits : Natural := 0;
 
       --  Ty_Ref, Ty_Slice, Ty_Array
       Ref_Tribe : Tribe := Shared;
@@ -236,6 +240,8 @@ package Types is
    function Builtin (Name : String) return Type_Id;
 
    function Is_Int (T : Type_Id) return Boolean is (Kind (T) = Ty_Int);
+   function Is_Float (T : Type_Id) return Boolean is (Kind (T) = Ty_Float);
+   function Float_Type (Exp_Bits, Sig_Bits : Natural) return Type_Id;
    function Is_Signed (T : Type_Id) return Boolean is
      (Kind (T) = Ty_Int and then Get (T).Signed);
 

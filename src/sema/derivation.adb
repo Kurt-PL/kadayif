@@ -826,7 +826,8 @@ package body Derivation is
       T : constant Type_Id := Type_Of (N);
    begin
       case R.Kind is
-         when N_Int_Lit | N_Char_Lit | N_Wild_Construct | N_Unwritten =>
+         when N_Int_Lit | N_Char_Lit | N_Float_Lit | N_Wild_Construct
+            | N_Unwritten =>
             return 0;
 
          when N_String_Lit =>

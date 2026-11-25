@@ -88,7 +88,7 @@ package body Emit is
           Nothing,
         when Ty_Ref =>
           (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
-        when Ty_Int | Ty_Fn => Scalar_Class,
+        when Ty_Int | Ty_Fn | Ty_Float => Scalar_Class,
         when Ty_Verdict | Ty_Composite =>
           (if Scalar_Variant (T) then Scalar_Class else Aggregate_Class),
         when Ty_Anon | Ty_Array | Ty_Slice => Aggregate_Class);
@@ -148,6 +148,12 @@ package body Emit is
                               & " (§5.3.2)");
             end if;
             return (R.Cells, R.Signed);
+         when Ty_Float =>
+            if R.Cells > 8 then
+               Unimplemented (N, "floating radix point numbers wider than 64"
+                              & " bits on aarch64 (§5.4)");
+            end if;
+            return (R.Cells, False);
          when Ty_Ref | Ty_Fn =>
             return Word;
          when Ty_Verdict | Ty_Composite =>
@@ -433,7 +439,16 @@ package body Emit is
             then
                Value_Slots.Include (N, Object_Slot (Type_Of (N)));
             end if;
-            if Class_Of (Type_Of (N)) /= Nothing
+            if (R.Kind = N_Binary
+                and then (Is_Float (Type_Of (N))
+                          or else (R.A /= No_Node
+                                   and then Is_Float (Type_Of (R.A)))))
+              or else (R.Kind = N_Cast and then Is_Float (Type_Of (R.A)))
+              or else (R.Kind = N_Cast and then Is_Float (Type_Of (N)))
+            then
+               --  부동소수점 연산은 임시값을 여럿 쓴다: Temp 0에서
+               Spill_Slots.Include (N, Allocate_Slot (8 * M.Max_Temps, 8));
+            elsif Class_Of (Type_Of (N)) /= Nothing
               and then (R.Kind in N_Block | N_Airside | N_While | N_Loop
                         or else (R.Kind in N_If | N_Match
                                  and then (R.Flags (F_Target)
@@ -516,6 +531,317 @@ package body Emit is
            when P_Pipe | P_Pipe_Eq       => Bit_Or,
            when others                   => Bit_Xor);
 
+      ------------------------------------------------------------------
+      --  부동소수점 (§5.4, §6.5.4, §6.9)
+      --
+      --  값은 Temp에 비트로 둔다. 연산할 때만 SIMD 레지스터로 옮긴다.
+      --  fe8s7은 이 기계에 연산이 없으므로 fe8s23을 거친다: fe8s23의
+      --  유효숫자 24비트는 2 · 8 + 2 이상이라 두 번의 반올림이 결과를
+      --  바꾸지 않는다.
+
+      function U64 (V : Natural) return Interfaces.Unsigned_64 is
+        (Interfaces.Unsigned_64 (V));
+
+      --  AAPCS64의 HFA: 같은 부동소수점 타입 1–4개로만 된 집합체. 이것은
+      --  부동소수점 레지스터로 넘겨야 하는데 아직 하지 않는다.
+      function Is_HFA (T : Type_Id) return Boolean is
+         Elem  : Type_Id := No_Type;
+         Count : Natural := 0;
+         Bad   : Boolean := False;
+
+         procedure Walk (X : Type_Id) is
+         begin
+            case Kind (X) is
+               when Ty_Float =>
+                  if Elem = No_Type then
+                     Elem := X;
+                  elsif Elem /= X then
+                     Bad := True;
+                  end if;
+                  Count := Count + 1;
+               when Ty_Anon =>
+                  for P of Types.Get (X).Params loop
+                     Walk (P);
+                  end loop;
+               when Ty_Array =>
+                  for I in 1 .. Types.Get (X).Length loop
+                     Walk (Types.Get (X).Target);
+                  end loop;
+               when Ty_Composite =>
+                  if Is_Variant (X) then
+                     Bad := True;
+                  else
+                     for F of Info (X).Fields loop
+                        Walk (F.Ty);
+                     end loop;
+                  end if;
+               when others =>
+                  Bad := True;
+            end case;
+         end Walk;
+      begin
+         if not Is_Aggregate (T) then
+            return False;
+         end if;
+         Walk (T);
+         return not Bad and then Count in 1 .. 4;
+      end Is_HFA;
+
+      --  이 기계의 부동소수점 명령 폭 (fe8s7이면 0)
+      function Fp_Bits (T : Type_Id) return Natural is
+        (if Types.Get (T).Exp_Bits = 8 and then Types.Get (T).Sig_Bits = 7
+         then 0 else 8 * Types.Get (T).Cells);
+
+      --  인자·결과 레지스터에서의 폭 (fe8s7은 h 레지스터, AAPCS64)
+      function Reg_Bits (T : Type_Id) return Positive is
+        (if Fp_Bits (T) = 0 then 16 else Fp_Bits (T));
+
+      function Sign_Mask (T : Type_Id) return Interfaces.Unsigned_64 is
+        (Interfaces.Shift_Left (1, 8 * Types.Get (T).Cells - 1));
+
+      function Inf_Bits (T : Type_Id) return Interfaces.Unsigned_64 is
+        (Interfaces.Shift_Left
+           (Interfaces.Shift_Left (1, Types.Get (T).Exp_Bits) - 1,
+            Types.Get (T).Sig_Bits));
+
+      function Quiet_Bit (T : Type_Id) return Interfaces.Unsigned_64 is
+        (Interfaces.Shift_Left (1, Types.Get (T).Sig_Bits - 1));
+
+      --  R := R의 fe8s23 비트를 fe8s7로 (가장 가까운 짝수). NaN이 아니어야
+      --  한다. R + 1을 쓴다.
+      procedure Round_To_Bf16 (R : Temp) is
+      begin
+         M.Load_Immediate (R + 1, 16);
+         M.Arith (Shift_Right_Logical, R + 1, R, R + 1, Word);
+         M.Load_Immediate (R + 2, 1);
+         M.Arith (Bit_And, R + 1, R + 1, R + 2, Word);
+         M.Arith (Add, R, R, R + 1, Word);
+         M.Load_Immediate (R + 1, 16#7FFF#);
+         M.Arith (Add, R, R, R + 1, Word);
+         M.Load_Immediate (R + 1, 16);
+         M.Arith (Shift_Right_Logical, R, R, R + 1, Word);
+      end Round_To_Bf16;
+
+      --  R := fe8s7 비트 R을 fe8s23으로 (정확하다)
+      procedure Widen_Bf16 (R : Temp) is
+      begin
+         M.Load_Immediate (R + 1, 16);
+         M.Arith (Shift_Left, R, R, R + 1, Word);
+      end Widen_Bf16;
+
+      --  V가 NaN이 아니면 Not_Nan으로. X, Y를 쓴다.
+      procedure Branch_If_Not_Nan (T : Type_Id; V, X, Y : Temp;
+                                   Not_Nan : Label) is
+      begin
+         M.Load_Immediate (X, Sign_Mask (T) - 1);
+         M.Arith (Bit_And, X, V, X, Word);
+         M.Load_Immediate (Y, Inf_Bits (T));
+         M.Compare_And_Branch (X, Y, Ls, Not_Nan);
+      end Branch_If_Not_Nan;
+
+      --  R := R Op (R + 1) (Add, Sub, Mul, Div). NaN 결과는 잉여 0인 quiet
+      --  NaN이고 부호는 §5.4.4대로. R .. R + 5를 쓴다.
+      procedure Float_Op (Op : Arith_Op; T : Type_Id; R : Temp;
+                          At_N : Node_Id) is
+         Bits : constant Natural := Fp_Bits (T);
+         Done, Have_Sign : constant Label := M.New_Label;
+         A    : constant Temp := R + 2;
+         B    : constant Temp := R + 3;
+         Sg   : constant Temp := R + 4;
+         Sc   : constant Temp := R + 5;
+      begin
+         Check_Temp (At_N, Sc);
+         M.Move (A, R);
+         M.Move (B, R + 1);
+         --  NaN이 나오면 쓸 부호
+         M.Load_Immediate (Sc, Sign_Mask (T));
+         if Op in Mul | Div then
+            M.Arith (Bit_Xor, Sg, A, B, Word);
+            M.Arith (Bit_And, Sg, Sg, Sc, Word);
+         else
+            M.Arith (Bit_And, Sg, A, Sc, Word);
+            --  앞쪽이 NaN이면 앞쪽 부호, 뒤쪽만 NaN이면 뒤쪽 부호
+            M.Load_Immediate (Sc, Sign_Mask (T) - 1);
+            M.Arith (Bit_And, Sc, A, Sc, Word);
+            M.Load_Immediate (R, Inf_Bits (T));
+            M.Compare_And_Branch (Sc, R, Hi, Have_Sign);
+            M.Load_Immediate (Sc, Sign_Mask (T) - 1);
+            M.Arith (Bit_And, Sc, B, Sc, Word);
+            M.Compare_And_Branch (Sc, R, Ls, Have_Sign);
+            M.Load_Immediate (Sc, Sign_Mask (T));
+            M.Arith (Bit_And, Sg, B, Sc, Word);
+            if Op = Sub then
+               M.Arith (Bit_Xor, Sg, Sg, Sc, Word);
+            end if;
+            M.Place (Have_Sign);
+         end if;
+         if Bits = 0 then
+            M.Move (R, A);
+            Widen_Bf16 (R);
+            M.Move (R + 1, B);
+            Widen_Bf16 (R + 1);
+            M.Float_Arith (Op, R, R, R + 1, 32);
+         else
+            M.Float_Arith (Op, R, A, B, Bits);
+         end if;
+         declare
+            Ok : constant Label := M.New_Label;
+         begin
+            Branch_If_Not_Nan
+              ((if Bits = 0 then Float_Type (8, 23) else T), R, A, B, Ok);
+            M.Load_Immediate (R, Inf_Bits (T) + Quiet_Bit (T));
+            M.Arith (Bit_Or, R, R, Sg, Word);
+            M.Jump (Done);
+            M.Place (Ok);
+            if Bits = 0 then
+               Round_To_Bf16 (R);
+            end if;
+         end;
+         M.Place (Done);
+      end Float_Op;
+
+      --  R을 전순서 키로 (§5.4.3): 부호 없이 비교하면 그 순서다. R + 1,
+      --  R + 2를 쓴다.
+      procedure Total_Key (T : Type_Id; R, X, Y : Temp) is
+         W : constant Natural := 8 * Types.Get (T).Cells;
+      begin
+         if W < 64 then
+            M.Load_Immediate (X, U64 (64 - W));
+            M.Arith (Shift_Left, R, R, X, Word);
+         end if;
+         M.Load_Immediate (X, 63);
+         M.Arith (Shift_Right_Arith, X, R, X, Word);
+         M.Load_Immediate (Y, Interfaces.Shift_Left (1, 63));
+         M.Arith (Bit_Or, X, X, Y, Word);
+         M.Arith (Bit_Xor, R, R, X, Word);
+      end Total_Key;
+
+      --  R := 부동소수점 R의 S → T 변환 (§6.9.3–§6.9.5). R .. R + 4를 쓴다.
+      procedure Convert (S, T : Type_Id; R : Temp; At_N : Node_Id) is
+      begin
+         Check_Temp (At_N, R + 4);
+         if Is_Float (S) and then Is_Float (T) then
+            if S = T then
+               return;
+            end if;
+            declare
+               Done   : constant Label := M.New_Label;
+               Normal : constant Label := M.New_Label;
+               SR     : constant Natural := Types.Get (S).Sig_Bits - 1;
+               TR     : constant Natural := Types.Get (T).Sig_Bits - 1;
+               Fb     : constant Natural := Fp_Bits (S);
+               Tb     : constant Natural := Fp_Bits (T);
+            begin
+               --  NaN: 부호와 종류를 지키고 잉여를 늘이거나 포화 (§6.9.5)
+               Branch_If_Not_Nan (S, R, R + 1, R + 2, Normal);
+               M.Load_Immediate (R + 1, U64 (8 * Types.Get (S).Cells - 1));
+               M.Arith (Shift_Right_Logical, R + 2, R, R + 1, Word);
+               M.Load_Immediate (R + 1, U64 (8 * Types.Get (T).Cells - 1));
+               M.Arith (Shift_Left, R + 2, R + 2, R + 1, Word);  --  부호
+               M.Load_Immediate (R + 1, Quiet_Bit (S));
+               M.Arith (Bit_And, R + 3, R, R + 1, Word);
+               M.Load_Immediate (R + 1, U64 (SR));
+               M.Arith (Shift_Right_Logical, R + 3, R + 3, R + 1, Word);
+               M.Load_Immediate (R + 1, U64 (TR));
+               M.Arith (Shift_Left, R + 3, R + 3, R + 1, Word);  --  종류
+               M.Arith (Bit_Or, R + 2, R + 2, R + 3, Word);
+               M.Load_Immediate (R + 1, Quiet_Bit (S) - 1);
+               M.Arith (Bit_And, R, R, R + 1, Word);              --  잉여
+               if TR < SR then
+                  declare
+                     Fits : constant Label := M.New_Label;
+                  begin
+                     M.Load_Immediate (R + 1, Quiet_Bit (T) - 1);
+                     M.Compare_And_Branch (R, R + 1, Ls, Fits);
+                     M.Move (R, R + 1);
+                     M.Place (Fits);
+                  end;
+               end if;
+               M.Arith (Bit_Or, R, R, R + 2, Word);
+               M.Load_Immediate (R + 1, Inf_Bits (T));
+               M.Arith (Bit_Or, R, R, R + 1, Word);
+               M.Jump (Done);
+               M.Place (Normal);
+               if Fb /= 0 and then Tb /= 0 then
+                  M.Float_Convert (R, R, Fb, Tb);
+               elsif Fb = 0 then
+                  Widen_Bf16 (R);
+                  if Tb /= 32 then
+                     M.Float_Convert (R, R, 32, Tb);
+                  end if;
+               else
+                  --  fe8s7으로: 64는 round-to-odd로 32를 거친다
+                  if Fb = 64 then
+                     M.Float_Convert (R, R, 64, 32, To_Odd => True);
+                  elsif Fb = 16 then
+                     M.Float_Convert (R, R, 16, 32);
+                  end if;
+                  Round_To_Bf16 (R);
+               end if;
+               M.Place (Done);
+            end;
+         elsif Is_Float (T) then
+            --  정수 → 부동소수점: 반올림 (§6.9.3)
+            declare
+               Wide : constant Boolean := KSA.Size (S) = 8;
+            begin
+               if Fp_Bits (T) /= 0 then
+                  M.Float_From_Int (R, R, Is_Signed (S), Wide, Fp_Bits (T));
+               elsif Wide then
+                  Unimplemented (At_N, "conversions of 64-bit integers to"
+                                 & " fe8s7 (§6.9.3)");
+               else
+                  --  32비트 이하는 fe11s52에서 정확하다
+                  M.Float_From_Int (R, R, Is_Signed (S), False, 64);
+                  M.Float_Convert (R, R, 64, 32, To_Odd => True);
+                  Round_To_Bf16 (R);
+               end if;
+            end;
+         else
+            --  부동소수점 → 정수: 자르고 포화, NaN은 0 (§6.9.4)
+            declare
+               Size : constant Natural := KSA.Size (T);
+               Sh   : constant Scalar := Shape (At_N, T);
+               Bits : Natural := Fp_Bits (S);
+            begin
+               if Bits = 0 then
+                  Widen_Bf16 (R);
+                  Bits := 32;
+               end if;
+               M.Int_From_Float (R, R, Sh.Signed, Size = 8, Bits);
+               if Size < 4 then
+                  declare
+                     W     : constant Natural := 8 * Size;
+                     Max_V : constant Interfaces.Unsigned_64 :=
+                       (if Sh.Signed then Interfaces.Shift_Left (1, W - 1) - 1
+                        else Interfaces.Shift_Left (1, W) - 1);
+                     Low   : constant Label := M.New_Label;
+                     Done  : constant Label := M.New_Label;
+                  begin
+                     --  32비트로 포화한 값을 더 좁은 타입의 범위로
+                     if Sh.Signed then
+                        M.Normalize (R, (4, True));
+                     end if;
+                     M.Load_Immediate (R + 1, Max_V);
+                     M.Compare_And_Branch
+                       (R, R + 1, (if Sh.Signed then Le else Ls), Low);
+                     M.Move (R, R + 1);
+                     M.Jump (Done);
+                     M.Place (Low);
+                     if Sh.Signed then
+                        M.Load_Immediate
+                          (R + 1, 0 - Interfaces.Shift_Left (1, W - 1));
+                        M.Compare_And_Branch (R, R + 1, Ge, Done);
+                        M.Move (R, R + 1);
+                     end if;
+                     M.Place (Done);
+                  end;
+               end if;
+               M.Normalize (R, Sh);
+            end;
+         end if;
+      end Convert;
+
       --  대입 연산자의 연산
       function Base_Op (Op : Token_Kind) return Token_Kind is
         (case Op is
@@ -546,6 +872,10 @@ package body Emit is
          Done : constant Label := M.New_Label;
       begin
          Check_Temp (At_N, Y);
+         if Is_Float (T) then
+            Float_Op (Arith_Of (Op), T, R, At_N);
+            return;
+         end if;
          if Kind (T) = Ty_Ref then
             --  비관리 참조 산술: 셀 오프셋은 뒤쪽 × 크기 (§8.5)
             declare
@@ -1299,8 +1629,15 @@ package body Emit is
             if Class_Of (FT.Params (I)) = Aggregate_Class then
                Unimplemented (No_Node, "dispatch through a protocol type with"
                               & " composite arguments (§9.5.4)");
+            elsif Is_Float (FT.Params (I)) then
+               Unimplemented (No_Node, "dispatch through a protocol type with"
+                              & " floating-point arguments (§9.5.4)");
             end if;
          end loop;
+         if Is_Float (FT.Ret) then
+            Unimplemented (No_Node, "dispatch through a protocol type with a"
+                           & " floating-point result (§9.5.4)");
+         end if;
          if Class_Of (FT.Ret) = Aggregate_Class then
             Unimplemented (No_Node, "dispatch through a protocol type with a"
                            & " composite result (§9.5.4)");
@@ -1412,9 +1749,12 @@ package body Emit is
             declare
                A : constant Node_Id := Item (Rec.List, I);
             begin
-               if Class_Of (Type_Of (A)) = Aggregate_Class then
+               if Class_Of (Type_Of (A)) = Aggregate_Class
+                 or else Is_Float (Type_Of (A))
+               then
                   Unimplemented (A, "dispatch through a protocol type with"
-                                 & " composite arguments (§9.5.4)");
+                                 & " composite or floating-point arguments"
+                                 & " (§9.5.4)");
                elsif Class_Of (Type_Of (A)) = Scalar_Class then
                   Value (A, 0);
                   M.Store_Frame (0, Dyn_Args (A), Word);
@@ -1612,7 +1952,11 @@ package body Emit is
                      (if Args (I).Variadic or else L.By_Reference then Word
                       else Shape (Arg, T)));
                when Calling.In_Register =>
-                  M.Move_To_Argument (L.Index, Ptr);
+                  if L.Fp then
+                     M.Move_To_Fp_Argument (L.Index, Ptr, Reg_Bits (T));
+                  else
+                     M.Move_To_Argument (L.Index, Ptr);
+                  end if;
             end case;
          end Place_Argument;
 
@@ -1633,7 +1977,9 @@ package body Emit is
          for I in 1 .. Count loop
             Args (I) := (Size      => KSA.Size (Arg_Type (I)),
                          Variadic  => I > Natural (Fn.Params.Length),
-                         Aggregate => Is_Aggregate (Arg_Type (I)));
+                         Aggregate => Is_Aggregate (Arg_Type (I)),
+                         Float     => Is_Float (Arg_Type (I))
+                                      and then Convention.Hard_Float);
             if Args (I).Variadic and then Args (I).Aggregate then
                Unimplemented (Item (Rec.List, I),
                               "variadic arguments of composite types");
@@ -1641,7 +1987,15 @@ package body Emit is
             if Class_Of (Arg_Type (I)) = Scalar_Class then
                Args (I).Size := Shape (Item (Rec.List, I), Arg_Type (I)).Size;
             end if;
+            if Is_HFA (Arg_Type (I)) then
+               Unimplemented (Item (Rec.List, I), "passing homogeneous"
+                              & " floating-point aggregates (AAPCS64)");
+            end if;
          end loop;
+         if Is_HFA (Fn.Ret) then
+            Unimplemented (N, "returning homogeneous floating-point"
+                           & " aggregates (AAPCS64)");
+         end if;
          Convention.Lay_Out (Args, Locs, Stack);
          Convention.Return_Location
            (KSA.Size (Fn.Ret), Is_Aggregate (Fn.Ret), Ret_Regs,
@@ -1724,6 +2078,10 @@ package body Emit is
                   M.Store_Field (R + 1, R, 8 * K, Word);
                end loop;
             end if;
+         elsif Want_Result and then Is_Float (Fn.Ret)
+           and then Convention.Hard_Float
+         then
+            M.Move_From_Fp_Argument (R, 0, Reg_Bits (Fn.Ret));
          elsif Want_Result and then Class_Of (Fn.Ret) = Scalar_Class then
             M.Move_From_Result (R);
             M.Normalize (R, Shape (N, Fn.Ret));
@@ -1735,7 +2093,9 @@ package body Emit is
 
       procedure Literal (N : Node_Id; R : Temp) is
          use Ada.Numerics.Big_Numbers.Big_Integers;
-         V : Big_Integer := Check.Int_Value (N);
+         V : Big_Integer :=
+           (if Is_Float (Type_Of (N)) then Check.Literal_Bits (N)
+            else Check.Int_Value (N));
       begin
          if V < 0 then
             V := V + 2 ** 64;
@@ -2499,7 +2859,7 @@ package body Emit is
             return;
          end if;
          case Rec.Kind is
-            when N_Int_Lit | N_Char_Lit =>
+            when N_Int_Lit | N_Char_Lit | N_Float_Lit =>
                Literal (N, R);
 
             when N_String_Lit =>
@@ -2659,8 +3019,15 @@ package body Emit is
                case Rec.Op is
                   when P_Minus =>
                      Value (Rec.A, R);
-                     M.Unary (Neg, R, R);
-                     M.Normalize (R, Shape (N, T));
+                     if Is_Float (T) then
+                        --  부호 비트만 뒤집는다
+                        Check_Temp (N, R + 1);
+                        M.Load_Immediate (R + 1, Sign_Mask (T));
+                        M.Arith (Bit_Xor, R, R, R + 1, Word);
+                     else
+                        M.Unary (Neg, R, R);
+                        M.Normalize (R, Shape (N, T));
+                     end if;
                   when P_Plus =>
                      Value (Rec.A, R);
                   when P_Bang =>
@@ -2700,6 +3067,11 @@ package body Emit is
                      Value (Rec.A, R);
                      Check_Temp (N, R + 1);
                      Value (Rec.B, R + 1);
+                     if Is_Float (Type_Of (Rec.A)) then
+                        Check_Temp (N, R + 3);
+                        Total_Key (Type_Of (Rec.A), R, R + 2, R + 3);
+                        Total_Key (Type_Of (Rec.A), R + 1, R + 2, R + 3);
+                     end if;
                      M.Compare_And_Set
                        (R, R, R + 1,
                         Comparison (Rec.Op, Is_Signed (Type_Of (Rec.A))));
@@ -2770,6 +3142,9 @@ package body Emit is
                   end;
                elsif Is_Variant (Type_Of (Rec.A)) then
                   Extract_Discriminant (N, R);
+               elsif Is_Float (T) or else Is_Float (Type_Of (Rec.A)) then
+                  Value (Rec.A, R);
+                  Convert (Type_Of (Rec.A), T, R, N);
                else
                   Value (Rec.A, R);
                   if Is_Int (T) then
@@ -2872,6 +3247,11 @@ package body Emit is
                Value (Rec.A, R);
                Check_Temp (N, R + 1);
                Value (Rec.B, R + 1);
+               if Is_Float (Type_Of (Rec.A)) then
+                  Check_Temp (N, R + 3);
+                  Total_Key (Type_Of (Rec.A), R, R + 2, R + 3);
+                  Total_Key (Type_Of (Rec.A), R + 1, R + 2, R + 3);
+               end if;
                M.Compare_And_Branch
                  (R, R + 1, (if When_Pass then C else Negate (C)), Target);
             end;
@@ -3284,7 +3664,11 @@ package body Emit is
                            if Drops then
                               M.Load_Frame (0, Ret_Slot, Word);
                            end if;
-                           M.Move_To_Result (0);
+                           if Is_Float (T) and then Convention.Hard_Float then
+                              M.Move_To_Fp_Argument (0, 0, Reg_Bits (T));
+                           else
+                              M.Move_To_Result (0);
+                           end if;
                         end if;
                      end;
                   else
@@ -3391,7 +3775,9 @@ package body Emit is
                end if;
                Args (I) := (Size      => KSA.Size (T),
                             Variadic  => False,
-                            Aggregate => Is_Aggregate (T));
+                            Aggregate => Is_Aggregate (T),
+                            Float     => Is_Float (T)
+                                         and then Convention.Hard_Float);
                if Class_Of (T) = Scalar_Class then
                   Args (I).Size := Shape (P, T).Size;
                end if;
@@ -3403,6 +3789,16 @@ package body Emit is
          Allocate_Frame (Rec.B);
          if not Flag_Slots.Is_Empty then
             Ret_Slot := Allocate_Slot (16, 8);
+         end if;
+         for I in 1 .. Count loop
+            if Is_HFA (Type_Of (Item (Rec.List, I))) then
+               Unimplemented (Item (Rec.List, I), "passing homogeneous"
+                              & " floating-point aggregates (AAPCS64)");
+            end if;
+         end loop;
+         if Is_HFA (Ret) then
+            Unimplemented (N, "returning homogeneous floating-point"
+                           & " aggregates (AAPCS64)");
          end if;
          Convention.Lay_Out (Args, Locs, Stack);
 
@@ -3449,7 +3845,12 @@ package body Emit is
                elsif Class_Of (T) = Scalar_Class then
                   case L.Kind is
                      when Calling.In_Register =>
-                        M.Store_Incoming (L.Index, Slot, Shape (P, T));
+                        if L.Fp then
+                           M.Move_From_Fp_Argument (0, L.Index, Reg_Bits (T));
+                           M.Store_Frame (0, Slot, Shape (P, T));
+                        else
+                           M.Store_Incoming (L.Index, Slot, Shape (P, T));
+                        end if;
                      when Calling.On_Stack =>
                         M.Load_Incoming (0, L.Offset, Shape (P, T));
                         M.Store_Frame (0, Slot, Shape (P, T));
