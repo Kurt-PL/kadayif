@@ -214,7 +214,7 @@ package body Flow is
             Pattern_Syms (R.P, Into);
          when N_Pat_Or =>
             Pattern_Syms (R.A, Into);
-         when N_Pat_Composite | N_Pat_Anon =>
+         when N_Pat_Composite | N_Pat_Anon | N_Pat_Slice =>
             for I in 1 .. R.List.Count loop
                Pattern_Syms (Item (R.List, I), Into);
             end loop;

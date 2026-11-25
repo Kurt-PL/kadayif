@@ -1,0 +1,16 @@
+// 망라하지 않는다: 길이 1이 빠졌다
+fn a(s: &[ui1]) -> si4 { return match s { [?, ?, ...] -> 1~si4; [] -> 0~si4; }; }
+// 망라한다: 길이 0, 1, 2 이상
+fn b(s: &[ui1]) -> si4 { return match s { [] -> 0~si4; [?] -> 1~si4; [?, ...] -> 2~si4; }; }
+// 쓸모없는 갈래
+fn c(s: &[ui1]) -> si4 { return match s { [...] -> 0~si4; [?] -> 1~si4; }; }
+// 배열 길이와 맞지 않는다
+fn d(v: [si4; 2]) -> si4 { let [p, q, r] = v; return p; }
+// '...'가 둘
+fn e(s: &[ui1]) -> si4 { return match s { [..., ?, ...] -> 0~si4; ? -> 1~si4; }; }
+// 문자열 패턴은 ui1 원소
+fn f(s: &[si4]) -> si4 { return match s { "ab" -> 0~si4; ? -> 1~si4; }; }
+// 배열이 아닌 것
+fn g(v: si4) -> si4 { return match v { [?] -> 1~si4; ? -> 0~si4; }; }
+// 배열: 길이가 정해져 망라한다
+fn h(v: [ui1; 2]) -> si4 { return match v { [0~ui1, ?] -> 0~si4; [?, ?] -> 1~si4; }; }

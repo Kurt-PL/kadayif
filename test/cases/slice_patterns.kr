@@ -1,0 +1,48 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+fn method(m: &[ui1]) -> si4 {
+    return match m {
+        "GET"  -> 1~si4;
+        "POST" -> 2~si4;
+        let cmd -> 100~si4 + cmd.len as si4;
+    };
+}
+
+fn format(b: &[ui1]) -> si4 {
+    return match b {
+        [0x7F~ui1, 0x45~ui1, 0x4C~ui1, 0x46~ui1, ...] -> 1~si4;
+        [0x4D~ui1, 0x5A~ui1, ...] -> 2~si4;
+        [..., 0xFF~ui1] -> 3~si4;
+        ? -> 0~si4;
+    };
+}
+
+fn kind(c: ui1) -> si4 {
+    return match c { 'a'..='z' -> 1~si4; '0'..='9' -> 2~si4; ? -> 0~si4; };
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(method("GET") as saddr);                       // 1
+    show(method("POST") as saddr);                      // 2
+    show(method("PATCH") as saddr);                     // 105
+    let elf = [0x7F~ui1, 0x45~ui1, 0x4C~ui1, 0x46~ui1, 2~ui1];
+    show(format(&elf) as saddr);                        // 1
+    let mz = [0x4D~ui1, 0x5A~ui1];
+    show(format(&mz) as saddr);                         // 2
+    let ff = [1~ui1, 2~ui1, 0xFF~ui1];
+    show(format(&ff) as saddr);                         // 3
+    show(format("x") as saddr);                         // 0
+    let packet = [0xDE~ui1, 0xAD~ui1, 0x12~ui1, 0x34~ui1];
+    let [0xDE~ui1, 0xAD~ui1, hi, lo] = packet else { return 1~ui1; };
+    show((hi as saddr) * 256 + lo as saddr);            // 4660
+    let [first, ..., last] = [5~si4, 6~si4, 7~si4];
+    show((first + last) as saddr);                      // 12
+    show(kind('k') as saddr);                           // 1
+    return 0;
+}

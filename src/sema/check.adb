@@ -4273,6 +4273,59 @@ package body Check is
          when N_Pat_Wild =>
             Unimplemented (P, "wild patterns (§4.11.1)");
 
+         when N_Pat_Slice | N_Pat_String =>
+            --  slice 패턴과 문자열 리터럴 패턴 (§7.4.2): 배열, 또는 slice
+            --  참조의 referent (모든 길이의 배열)
+            if Kind (T) /= Ty_Slice then
+               Transparent;
+            elsif Get (T).Ref_Tribe = Unmanaged then
+               Require_Airside (P, "matching through an unmanaged"
+                                & " reference");
+            end if;
+            declare
+               ET    : Type_Id := Error_Type;
+               Fixed : Integer := -1;
+               Count : Natural := 0;
+               Rests : Natural := 0;
+            begin
+               if Kind (T) = Ty_Array then
+                  ET := Get (T).Target;
+                  Fixed := Get (T).Length;
+               elsif Kind (T) = Ty_Slice then
+                  ET := Get (T).Target;
+               elsif Kind (T) /= Ty_Error then
+                  Error (P, "a slice pattern needs an array matched type,"
+                         & " found " & Quote (T));
+               end if;
+               if R.Kind = N_Pat_String then
+                  Count := Length (R.Text);
+                  if Kind (ET) /= Ty_Error and then ET /= Builtin ("ui1") then
+                     Error (P, "a string literal pattern needs 'ui1' elements,"
+                            & " found " & Quote (ET));
+                  end if;
+               else
+                  for I in 1 .. R.List.Count loop
+                     if Kind (Item (R.List, I)) = N_Pat_Rest then
+                        Rests := Rests + 1;
+                        if Rests > 1 then
+                           Error (Item (R.List, I), "a slice pattern has at"
+                                  & " most one '...'");
+                        end if;
+                     else
+                        Count := Count + 1;
+                        Check_Pattern (Item (R.List, I), ET, Follow);
+                     end if;
+                  end loop;
+               end if;
+               if Fixed >= 0
+                 and then ((Rests = 0 and then Count /= Fixed)
+                           or else Count > Fixed)
+               then
+                  Error (P, "this slice pattern matches no value of "
+                         & Quote (T));
+               end if;
+            end;
+
          when N_Pat_Anon =>
             Transparent;
             if Kind (T) = Ty_Error then
@@ -4437,7 +4490,9 @@ package body Check is
    ---------------------------------------------------------------------
    --  망라성과 쓸모 (§4.11.4, §7.4.1): 행렬 위의 쓸모 판정
 
-   type Pat_Kind is (Pk_Any, Pk_Ctor, Pk_Ints, Pk_Alt);
+   --  Pk_Slice: slice 참조의 referent에 맞추는 slice 패턴. Args는 앞쪽 A개와
+   --  뒤쪽 B개, Ctor = 1이면 '...'가 있다.
+   type Pat_Kind is (Pk_Any, Pk_Ctor, Pk_Ints, Pk_Alt, Pk_Slice);
    type Pat_Rec is record
       Kind   : Pat_Kind := Pk_Any;
       Ctor   : Natural := 0;
@@ -4473,7 +4528,7 @@ package body Check is
       case Kind (T) is
          when Ty_Verdict =>
             return 2;
-         when Ty_Anon =>
+         when Ty_Anon | Ty_Array =>
             return 1;
          when Ty_Composite =>
             if not Is_Variant (T) then
@@ -4504,6 +4559,9 @@ package body Check is
         and then C > Natural (Info (T).Variants.Length)
       then
          return R;  --  암묵의 wild 변형: 필드가 없다
+      elsif Kind (T) = Ty_Array then
+         R.Append (Get (T).Target, Ada.Containers.Count_Type (Get (T).Length));
+         return R;
       end if;
       for F of Ctor_Fields (T, (if Is_Variant (T) or else Kind (T) = Ty_Verdict
                                 then C else 0))
@@ -4542,6 +4600,51 @@ package body Check is
                                 Hi => (if R.Flags (F_Closed) then Hi
                                        else Hi - 1),
                                 others => <>));
+            end;
+         when N_Pat_Slice | N_Pat_String =>
+            declare
+               Pre, Suf : Id_Vectors.Vector;
+               Has_Rest : Boolean := False;
+               Rec      : Pat_Rec;
+            begin
+               if R.Kind = N_Pat_String then
+                  for C of To_String (R.Text) loop
+                     Pre.Append (New_Pat ((Kind => Pk_Ints,
+                                           Lo => To_Big_Integer
+                                                   (Character'Pos (C)),
+                                           Hi => To_Big_Integer
+                                                   (Character'Pos (C)),
+                                           others => <>)));
+                  end loop;
+               else
+                  for I in 1 .. R.List.Count loop
+                     if Kind (Item (R.List, I)) = N_Pat_Rest then
+                        Has_Rest := True;
+                     elsif Has_Rest then
+                        Suf.Append (To_Pat (Item (R.List, I)));
+                     else
+                        Pre.Append (To_Pat (Item (R.List, I)));
+                     end if;
+                  end loop;
+               end if;
+               if Kind (T) = Ty_Array then
+                  --  길이가 정해졌다: 생성자 하나
+                  Rec := (Kind => Pk_Ctor, Ctor => 1, others => <>);
+                  Rec.Args := Pre;
+                  for I in 1 .. Get (T).Length - Natural (Pre.Length)
+                                - Natural (Suf.Length)
+                  loop
+                     Rec.Args.Append (Any_Pat);
+                  end loop;
+                  Rec.Args.Append_Vector (Suf);
+                  return New_Pat (Rec);
+               end if;
+               Rec := (Kind => Pk_Slice, Ctor => (if Has_Rest then 1 else 0),
+                       A => Natural (Pre.Length), B => Natural (Suf.Length),
+                       others => <>);
+               Rec.Args := Pre;
+               Rec.Args.Append_Vector (Suf);
+               return New_Pat (Rec);
             end;
          when N_Pat_Anon | N_Pat_Composite =>
             declare
@@ -4695,6 +4798,34 @@ package body Check is
 
    package Big_Sets is new Ada.Containers.Ordered_Sets (Big_Integer);
 
+   --  slice 패턴 X가 길이 L을 덮는가, 그리고 길이 L로 펼친 원소 패턴들
+   function Slice_Covers (X : Pat_Rec; L : Natural) return Boolean is
+     (case X.Kind is
+        when Pk_Any   => True,
+        when Pk_Slice =>
+          (if X.Ctor = 1 then L >= X.A + X.B else L = X.A),
+        when others   => False);
+
+   function Slice_Expand (X : Pat_Rec; L : Natural) return Id_Vectors.Vector
+   is
+      R : Id_Vectors.Vector;
+   begin
+      if X.Kind = Pk_Any then
+         R.Append (Any_Pat, Ada.Containers.Count_Type (L));
+         return R;
+      end if;
+      for I in 1 .. X.A loop
+         R.Append (X.Args (I));
+      end loop;
+      for I in 1 .. L - X.A - X.B loop
+         R.Append (Any_Pat);
+      end loop;
+      for I in 1 .. X.B loop
+         R.Append (X.Args (X.A + I));
+      end loop;
+      return R;
+   end Slice_Expand;
+
    --  Q가 M의 어느 행도 덮지 않는 값을 덮는가 (Maranget의 U)
    function Useful (M : Row_Vectors.Vector; Q : Id_Vectors.Vector;
                     Ts : Type_Vectors.Vector) return Boolean
@@ -4710,7 +4841,51 @@ package body Check is
          Rest_T : constant Type_Vectors.Vector := Tail (Ts);
          Rows : constant Row_Vectors.Vector := Expand (M);
       begin
+         if Kind (T) = Ty_Slice and then H.Kind in Pk_Any | Pk_Slice then
+            --  길이마다 생성자 하나. 어느 패턴의 길이보다 긴 길이 하나가
+            --  그보다 긴 모든 길이를 대표한다.
+            declare
+               Lmax : Natural := (if H.Kind = Pk_Slice then H.A + H.B else 0);
+               ET   : constant Type_Id := Get (T).Target;
+            begin
+               for Row of Rows loop
+                  if P (Row (1)).Kind = Pk_Slice then
+                     Lmax := Natural'Max (Lmax, P (Row (1)).A + P (Row (1)).B);
+                  end if;
+               end loop;
+               for L in 0 .. Lmax + 1 loop
+                  if Slice_Covers (H, L) then
+                     declare
+                        Spec : Row_Vectors.Vector;
+                        Q2   : Id_Vectors.Vector := Slice_Expand (H, L);
+                        Ts2  : Type_Vectors.Vector;
+                     begin
+                        for Row of Rows loop
+                           if Slice_Covers (P (Row (1)), L) then
+                              declare
+                                 New_Row : Id_Vectors.Vector :=
+                                   Slice_Expand (P (Row (1)), L);
+                              begin
+                                 New_Row.Append_Vector (Tail (Row));
+                                 Spec.Append (New_Row);
+                              end;
+                           end if;
+                        end loop;
+                        Q2.Append_Vector (Rest_Q);
+                        Ts2.Append (ET, Ada.Containers.Count_Type (L));
+                        Ts2.Append_Vector (Rest_T);
+                        if Useful (Spec, Q2, Ts2) then
+                           return True;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+               return False;
+            end;
+         end if;
          case H.Kind is
+            when Pk_Slice =>
+               return False;   --  위에서 다룬다
             when Pk_Alt =>
                declare
                   A : Id_Vectors.Vector := Q;

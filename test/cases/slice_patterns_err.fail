@@ -1,0 +1,6 @@
+error - this match is not exhaustive at test/cases/slice_patterns_err.kr on 2:33
+error - this alternative matches no value that the preceding alternatives do not cover at test/cases/slice_patterns_err.kr on 6:59
+error - this slice pattern matches no value of '[si4; 2]' at test/cases/slice_patterns_err.kr on 8:32
+error - a slice pattern has at most one '...' at test/cases/slice_patterns_err.kr on 10:52
+error - a string literal pattern needs 'ui1' elements, found 'si4' at test/cases/slice_patterns_err.kr on 12:43
+error - a slice pattern needs an array matched type, found 'si4' at test/cases/slice_patterns_err.kr on 14:40

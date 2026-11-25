@@ -2178,6 +2178,75 @@ package body Emit is
                      end;
                   end loop;
                end;
+            when N_Pat_Slice | N_Pat_String =>
+               --  slice 패턴 (§7.4.2): 길이를 본 뒤 앞쪽부터 원소마다
+               declare
+                  ET    : constant Type_Id := Types.Get (MT).Target;
+                  Size  : constant Natural := KSA.Size (ET);
+                  Slice : constant Boolean := Kind (MT) = Ty_Slice;
+                  Len   : constant Temp := X + 1;
+                  Base  : constant Temp := X + 2;
+                  El    : constant Temp := X + 3;
+                  Text  : constant String := To_String (Rec.Text);
+                  Rest  : Natural := 0;
+                  Count : Natural := 0;
+               begin
+                  Check_Temp (P, X + 4);
+                  if Rec.Kind = N_Pat_String then
+                     Count := Text'Length;
+                  else
+                     for I in 1 .. Rec.List.Count loop
+                        if Kind (Item (Rec.List, I)) = N_Pat_Rest then
+                           Rest := I;
+                        else
+                           Count := Count + 1;
+                        end if;
+                     end loop;
+                  end if;
+                  if Slice then
+                     M.Load_Field (Len, X, 8, Word);
+                     M.Load_Immediate (El, Interfaces.Unsigned_64 (Count));
+                     M.Compare_And_Branch
+                       (Len, El, (if Rest /= 0 then Lo else Ne), Fail);
+                     M.Load_Field (Base, X, 0, Word);
+                  else
+                     M.Move (Base, X);
+                  end if;
+                  if Rec.Kind = N_Pat_String then
+                     for K in 0 .. Count - 1 loop
+                        M.Load_Field (El, Base, K, (1, False));
+                        M.Load_Immediate
+                          (X + 4, Interfaces.Unsigned_64
+                                    (Character'Pos (Text (Text'First + K))));
+                        M.Compare_And_Branch (El, X + 4, Ne, Fail);
+                     end loop;
+                  else
+                     for I in 1 .. Rec.List.Count loop
+                        if I /= Rest then
+                           if Rest = 0 or else I < Rest then
+                              M.Add_Immediate (El, Base, (I - 1) * Size);
+                           elsif Slice then
+                              --  뒤쪽: 길이에서 센다
+                              M.Load_Immediate
+                                (El, Interfaces.Unsigned_64
+                                       (Rec.List.Count - I + 1));
+                              M.Arith (Sub, El, Len, El, Word);
+                              M.Load_Immediate
+                                (X + 4, Interfaces.Unsigned_64 (Size));
+                              M.Arith (Mul, El, El, X + 4, Word);
+                              M.Arith (Add, El, Base, El, Word);
+                           else
+                              M.Add_Immediate
+                                (El, Base,
+                                 (Types.Get (MT).Length
+                                  - (Rec.List.Count - I + 1)) * Size);
+                           end if;
+                           Match_Pattern (Item (Rec.List, I), ET, El, True,
+                                          Fail);
+                        end if;
+                     end loop;
+                  end if;
+               end;
             when others =>
                Unimplemented (P, "this pattern");
          end case;

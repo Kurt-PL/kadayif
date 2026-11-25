@@ -100,6 +100,9 @@ package AST is
       N_Pat_Range,     --  A, B: 리터럴 패턴, F_Closed면 ..=
       N_Pat_Bind,      --  Name, F_Mut, P: @ 뒤
       N_Pat_Or,        --  A, B
+      N_Pat_Slice,     --  List: 원소 패턴과 N_Pat_Rest (§7.4.2)
+      N_Pat_Rest,      --  ...
+      N_Pat_String,    --  Text: 셀 값 열 (문자열 리터럴 패턴)
       N_Match,         --  A: 맞출 식, List: N_Alt
       N_Alt,           --  P: 패턴, A: filter clause, B: 식
 

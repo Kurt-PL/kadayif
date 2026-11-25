@@ -757,6 +757,39 @@ package body Derivation is
                   Lower_Pattern (Item (R.List, I), Project (V, I, FT, P), FT);
                end;
             end loop;
+         when N_Pat_Slice =>
+            --  배열이면 원소 경로로, slice 참조면 그 참조를 거친 원소로
+            declare
+               ET    : constant Type_Id := Get (T).Target;
+               Rest  : Natural := 0;
+            begin
+               for I in 1 .. R.List.Count loop
+                  if Kind (Item (R.List, I)) = N_Pat_Rest then
+                     Rest := I;
+                  end if;
+               end loop;
+               if Kind (T) = Ty_Slice and then Holds_Refs (ET) then
+                  Diagnostics.Unimplemented
+                    (R.Pos, "chain rules of slice patterns over references"
+                     & " (§7.4.2, §8.1.1)");
+                  return;
+               end if;
+               for I in 1 .. R.List.Count loop
+                  if I /= Rest then
+                     declare
+                        Pos : constant Natural :=
+                          (if Rest = 0 or else I < Rest then I
+                           else Get (T).Length - (R.List.Count - I));
+                     begin
+                        Lower_Pattern
+                          (Item (R.List, I),
+                           (if Kind (T) = Ty_Array
+                            then Project (V, Elem_Base + Pos, ET, P) else 0),
+                           ET);
+                     end;
+                  end if;
+               end loop;
+            end;
          when N_Pat_Composite =>
             declare
                Base : constant Natural :=

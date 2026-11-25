@@ -1,6 +1,7 @@
 with Ada.Strings.Unbounded;
 with Declarations;
 with Parser;
+with Scanner;
 with Tokens;
 
 package body Patterns is
@@ -38,7 +39,13 @@ package body Patterns is
                L.A := Declarations.Parse_Path (In_Type => True);
             end if;
          when T_Char =>
-            Unimplemented ("character literal patterns (§4.11)");
+            if Sign then
+               Fail ("a character literal pattern carries no sign");
+            end if;
+            L.Kind := N_Char_Lit;
+            L.Text := Ada.Strings.Unbounded.To_Unbounded_String
+              (Scanner.Literal_Content (Source, Current));
+            Advance;
          when T_Float =>
             Unimplemented ("floating radix point literal patterns (§4.11)");
          when others =>
@@ -140,9 +147,38 @@ package body Patterns is
                return Add (N);
             end;
          when P_LBracket =>
-            Unimplemented ("slice patterns (§7.4.2)");
+            --  slice_pat (§7.4.2)
+            declare
+               N     : Node := Fresh (N_Pat_Slice);
+               Items : Id_Vectors.Vector;
+            begin
+               Advance;
+               while Peek /= P_RBracket loop
+                  if Peek = P_Ellipsis then
+                     declare
+                        Rest : constant Node := Fresh (N_Pat_Rest);
+                     begin
+                        Advance;
+                        Items.Append (Add (Rest));
+                     end;
+                  else
+                     Items.Append (Parse_Pattern (Governed));
+                  end if;
+                  exit when not Skip (P_Comma);
+               end loop;
+               Expect (P_RBracket);
+               N.List := Make_List (Items);
+               return Add (N);
+            end;
          when T_String | T_Raw_String =>
-            Unimplemented ("string literal patterns (§7.4.2)");
+            declare
+               N : Node := Fresh (N_Pat_String);
+            begin
+               N.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                 (Scanner.Literal_Content (Source, Current));
+               Advance;
+               return Add (N);
+            end;
          when P_Minus | P_Plus | T_Int | T_Char | T_Float =>
             declare
                Lo : constant Node_Id := Parse_Literal;
