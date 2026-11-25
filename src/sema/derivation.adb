@@ -34,7 +34,16 @@ package body Derivation is
    --  도우미
 
    function Get (N : Node_Id) return Node is (Nodes (Positive (N)));
-   function Type_Of (N : Node_Id) return Type_Id is (Type_Id (Get (N).Ty));
+   --  제네릭 프레임을 한 자격 있는 해석으로 볼 때의 타입 매개변수와 인자
+   Rep_Params, Rep_Args : Type_Vectors.Vector;
+   Rep_Note : Unbounded_String;
+
+   function Resolve (T : Type_Id) return Type_Id is
+     (if Rep_Params.Is_Empty or else T = No_Type then T
+      else Substitute (T, Rep_Params, Rep_Args));
+
+   function Type_Of (N : Node_Id) return Type_Id is
+     (Resolve (Type_Id (Get (N).Ty)));
 
    function Img (N : Integer) return String is
      (Ada.Strings.Fixed.Trim (N'Image, Ada.Strings.Left));
@@ -472,8 +481,8 @@ package body Derivation is
                            Sym => Sym,
                            Scope => Current_Scope, Order => Next_Order,
                            Param => Param,
-                           Ty => Type_Id (Symbols.Get
-                                            (Symbols.Symbol_Id (Sym)).Ty),
+                           Ty => Resolve (Type_Id (Symbols.Get
+                                            (Symbols.Symbol_Id (Sym)).Ty)),
                            others => <>)));
       end if;
       return Sym_Objects (Sym);
@@ -2915,7 +2924,7 @@ package body Derivation is
    function Open_Values (L : List_Id) return Boolean is
      (for some I in 1 .. L.Count => Open_Values (Item (L, I)));
 
-   procedure Check_Body (Fn : Node_Id) is
+   procedure Check_Once (Fn : Node_Id) is
       R : constant Node := Get (Fn);
    begin
       Objs.Clear;
@@ -2940,18 +2949,8 @@ package body Derivation is
       Let_Object := 0;
       Current_Scope := 0;
 
-      Self_Fn := Type_Id (Symbols.Get (Symbols.Symbol_Id (R.Sym)).Ty);
-      --  §4.10: 제네릭 프레임은 모든 자격 있는 해석에서 chain rules를
-      --  지켜야 한다. 참조일 수 있는 타입 매개변수가 값으로 나오지 않고
-      --  참조의 referent로만 나오면, 그 안의 참조에는 그 타입의 값을
-      --  적재해야만 닿으므로 판정이 해석에 따라 달라지지 않는다.
-      if Open_Values (R.B) or else Open_Values (R.List) then
-         Diagnostics.Unimplemented
-           (R.Pos, "chain rules of generic subroutines that handle values"
-            & " of type parameters that may be references (§4.10,"
-            & " §8.1.1)");
-         return;
-      end if;
+      Self_Fn := Resolve (Type_Id (Symbols.Get
+                                     (Symbols.Symbol_Id (R.Sym)).Ty));
       Self_Params := R.List;
       Start_Node := Fn;
       Untethered_Any := New_Obj ((Kind => O_Untethered_Any, others => <>));
@@ -3166,8 +3165,97 @@ package body Derivation is
                   & " across visits here (§8.1.1)");
                exit;
             end if;
-            Diagnostics.Error (Get (X.At_N).Pos, To_String (X.Message));
+            Diagnostics.Error (Get (X.At_N).Pos,
+                               To_String (X.Message & Rep_Note));
          end loop;
+      end;
+   end Check_Once;
+
+   --  §4.10, §8.1: 제네릭 프레임은 모든 자격 있는 해석에서 chain rules를
+   --  지켜야 한다. 참조일 수 있는 타입 매개변수가 referent로만 나오면
+   --  그 안의 참조에는 그 타입의 값을 적재해야만 닿으므로 판정이 해석에
+   --  따라 달라지지 않는다. 값으로 나오면 그 값은 본문이 들여다볼 수 없는
+   --  묶음이고, 본문이 그것으로 하는 일(옮기기, 복사, 인자, 반환, 저장)은
+   --  그 안의 참조마다 똑같다. 그래서 매개변수마다 참조가 없는 타입과
+   --  tribe·mut이 다른 참조 하나씩을 대표로 삼아 그 모든 조합에서 본다.
+   --  대표는 모두 자격 있는 해석이므로 거기서 찾은 위반은 위반이다.
+   procedure Check_Body (Fn : Node_Id) is
+      R  : constant Node := Get (Fn);
+      FT : constant Type_Rec :=
+        Get (Type_Id (Symbols.Get (Symbols.Symbol_Id (R.Sym)).Ty));
+      Open : Type_Vectors.Vector;
+      Max_Combos : constant := 125;
+   begin
+      Rep_Params.Clear;
+      Rep_Args.Clear;
+      Rep_Note := Null_Unbounded_String;
+      if Open_Values (R.B) or else Open_Values (R.List) then
+         for P of FT.Generics loop
+            if Open_Value (P) then
+               Open.Append (P);
+            end if;
+         end loop;
+      end if;
+      if Open.Is_Empty then
+         Check_Once (Fn);
+         return;
+      end if;
+      declare
+         Base : constant Type_Id := Builtin ("ui1");
+         function Cands (P : Type_Id) return Type_Vectors.Vector is
+            V : Type_Vectors.Vector;
+         begin
+            V.Append (Base);
+            V.Append (Ref (Base, Shared));
+            V.Append (Ref (Base, Shared, (Mut => True, others => <>)));
+            if not Get (P).Bound_Copyable then
+               V.Append (Ref (Base, Exclusive));
+               V.Append (Ref (Base, Exclusive, (Mut => True, others => <>)));
+            end if;
+            return V;
+         end Cands;
+         Total : Natural := 1;
+         Failures : constant Natural := Diagnostics.Failures;
+      begin
+         for P of Open loop
+            Total := Total * Natural (Cands (P).Length);
+         end loop;
+         if Total > Max_Combos then
+            Diagnostics.Unimplemented
+              (R.Pos, "chain rules of generic subroutines with this many"
+               & " type parameters that may be references (§4.10,"
+               & " §8.1.1)");
+            return;
+         end if;
+         for K in 0 .. Total - 1 loop
+            declare
+               Code_K : Natural := K;
+            begin
+               Rep_Params := Open;
+               Rep_Args.Clear;
+               Rep_Note := To_Unbounded_String (" (where");
+               for P of Open loop
+                  declare
+                     C : constant Type_Vectors.Vector := Cands (P);
+                     A : constant Type_Id :=
+                       C (Code_K mod Natural (C.Length) + 1);
+                  begin
+                     Code_K := Code_K / Natural (C.Length);
+                     Rep_Args.Append (A);
+                     Append (Rep_Note,
+                             (if Rep_Args.Length > 1 then "," else "")
+                             & " " & Idents.Image (Get (P).Param_Name)
+                             & " is '" & Image (A) & "'");
+                  end;
+               end loop;
+               Append (Rep_Note, ")");
+               Check_Once (Fn);
+               exit when Diagnostics.Failures /= Failures;
+            end;
+         end loop;
+         Rep_Params.Clear;
+         Rep_Args.Clear;
+         Rep_Note := Null_Unbounded_String;
       end;
    end Check_Body;
 

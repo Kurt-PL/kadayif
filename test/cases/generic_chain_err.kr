@@ -1,0 +1,12 @@
+// routes 없이 v를 *p에 남긴다: T가 참조이면 위반
+fn bad_put[T](p: $mut T, v: T) { *p = v; }
+
+// static만 return으로 간다고 했는데 x를 반환한다
+fn keep[T](x: T) -> T routes(static -> return) { return x; }
+
+// 호출하는 쪽: 반환값이 지역 객체를 가리킨다
+fn id[T](x: T) -> T { return x; }
+fn escape() -> &si4 {
+    let x: si4 = 1~si4;
+    return id(&x);
+}

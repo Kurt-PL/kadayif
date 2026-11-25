@@ -15,7 +15,7 @@ enum slot { empty, full { noisy } }
 
 fn make(id: si4) -> noisy { return noisy.{ .id = id }; }
 
-fn drop(x: pair) {}
+fn drop[T](x: T) {}
 
 fn early(flag: si4) -> si4 {
     let g = make(30~si4);

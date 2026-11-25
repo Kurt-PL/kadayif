@@ -1,0 +1,26 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+// 타입 매개변수의 값: 모든 자격 있는 해석에서 chain rules를 지킨다 (§4.10)
+fn id[T](x: T) -> T { return x; }
+fn twice[T](x: T) -> T { let a = x; return a; }
+fn put[T](p: $mut T, v: T) routes(v -> *p) { *p = v; }
+fn drop[T](x: T) {}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a: si4 = 5~si4;
+    let b: si4 = 9~si4;
+    let r = id(&a);
+    show(*r as saddr);                  // 5
+    show(twice(7~si4) as saddr);        // 7
+    let mut slot: &si4 = &a;
+    put($mut slot, &b);
+    show(*slot as saddr);               // 9
+    drop(&a);
+    return 0;
+}
