@@ -1,0 +1,4 @@
+#extern io { fn puts(%ui1) -> si4; }
+fn noisy() -> si4 { airside { io::puts("x\0".ptr); } return 1~si4; }
+const bad = noisy();
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 { return 0; }

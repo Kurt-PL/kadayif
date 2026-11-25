@@ -800,7 +800,24 @@ package body Declarations is
             when K_Fn | K_Extern | K_Variadic | K_Airside =>
                return Parse_Subroutine (Is_Proto => False, Pub => Pub);
             when K_Const =>
-               Unimplemented ("const declarations (§4.4)");
+               --  const_decl (§4.4): 초기식은 번역 시점에 평가한다
+               declare
+                  N : Node := Fresh (N_Static);
+               begin
+                  Advance;
+                  N.Flags (F_Pub) := Pub;
+                  N.Flags (F_Const) := True;
+                  if not Skip (P_Question) then
+                     N.Name := Take_Ident;
+                  end if;
+                  if Skip (P_Colon) then
+                     N.A := Parse_Type;
+                  end if;
+                  Expect (P_Eq);
+                  N.B := Expressions.Parse_Expression;
+                  Expect (P_Semi);
+                  return Add (N);
+               end;
             when K_Struct =>
                return Parse_Struct (Pub);
             when K_Enum | K_Contract =>

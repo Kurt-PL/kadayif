@@ -6,7 +6,6 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Derivation;
 with Diagnostics;
-with Evaluator;
 with Flow;
 with Idents;
 with KSA;
@@ -1310,6 +1309,122 @@ package body Check is
    end Finish_Composite;
 
    procedure Declare_Static (N : Node_Id);
+   procedure Check_Static (N : Node_Id);
+
+   ---------------------------------------------------------------------
+   --  번역 시점 평가의 뿌리 (§6.11)
+
+   package Node_Sets is new Ada.Containers.Ordered_Sets (Node_Id);
+   In_Check  : Node_Sets.Set;     --  초기식을 검사하는 중인 static·const
+   Root_Set  : Node_Sets.Set;
+   Root_List : Id_Vectors.Vector;
+   package Cell_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Evaluator.Byte_Vectors.Vector, "<", Evaluator.Byte_Vectors."=");
+   Root_Values : Cell_Maps.Map;
+
+   procedure Add_Root (N : Node_Id; T : Type_Id) is
+   begin
+      if Has_Refs (T) then
+         Unimplemented (N, "translation-time evaluation of values that hold"
+                        & " references (§6.11)");
+      elsif Kind (T) = Ty_Composite and then Info (T).Destruct /= 0 then
+         Unimplemented (N, "translation-time evaluation of values with"
+                        & " destructors (§6.11)");
+      elsif not Root_Set.Contains (N) then
+         Root_Set.Include (N);
+         Root_List.Append (N);
+      end if;
+   end Add_Root;
+
+   function Is_Root (N : Node_Id) return Boolean is (Root_Set.Contains (N));
+
+   function Root_Expr (N : Node_Id) return Node_Id is
+     (if Kind (N) = N_Const_Block then Get (N).A else Get (N).B);
+
+   function Root_Type (N : Node_Id) return Type_Id is (Type_Of (N));
+
+   procedure Set_Value (N : Node_Id; Cells : Evaluator.Byte_Vectors.Vector)
+   is
+   begin
+      Root_Values.Include (N, Cells);
+   end Set_Value;
+
+   function Value_Of (N : Node_Id) return Evaluator.Byte_Vectors.Vector is
+     (Root_Values (N));
+
+   --  뿌리가 평가하는 동안 읽을 수 있는 다른 뿌리: 식과, 식에서 이름으로
+   --  닿는 서브루틴 본문에 나오는 뿌리 static·const와 const 블록
+   procedure Root_Deps (E : Node_Id; Self : Node_Id;
+                        Seen : in out Node_Sets.Set;
+                        Into : in out Node_Sets.Set) is
+   begin
+      if E = No_Node then
+         return;
+      end if;
+      declare
+         R : constant Node := Get (E);
+      begin
+         if R.Kind = N_Const_Block and then E /= Self then
+            if Root_Set.Contains (E) then
+               Into.Include (E);
+            end if;
+            return;
+         elsif R.Kind = N_Name and then R.Sym /= 0 then
+            declare
+               S : constant Symbol := Symbols.Get (Symbol_Id (R.Sym));
+            begin
+               if S.Kind = Sym_Static and then S.Decl /= 0
+                 and then Root_Set.Contains (Node_Id (S.Decl))
+               then
+                  Into.Include (Node_Id (S.Decl));
+               elsif S.Kind = Sym_Fn and then S.Decl /= 0
+                 and then not Seen.Contains (Node_Id (S.Decl))
+               then
+                  Seen.Include (Node_Id (S.Decl));
+                  Root_Deps (Get (Node_Id (S.Decl)).B, Self, Seen, Into);
+               end if;
+            end;
+         end if;
+         Root_Deps (R.A, Self, Seen, Into);
+         Root_Deps (R.B, Self, Seen, Into);
+         Root_Deps (R.C, Self, Seen, Into);
+         Root_Deps (R.D, Self, Seen, Into);
+         Root_Deps (R.P, Self, Seen, Into);
+         for I in 1 .. R.List.Count loop
+            Root_Deps (Item (R.List, I), Self, Seen, Into);
+         end loop;
+      end;
+   end Root_Deps;
+
+   function Roots return Id_Vectors.Vector is
+      Order : Id_Vectors.Vector;
+      Done, Active : Node_Sets.Set;
+
+      procedure Visit (N : Node_Id) is
+         Seen, Deps : Node_Sets.Set;
+      begin
+         if Done.Contains (N) then
+            return;
+         elsif Active.Contains (N) then
+            Error (N, "this translation-time evaluation reads its own value"
+                   & " (§6.11)");
+            return;
+         end if;
+         Active.Include (N);
+         Root_Deps (Root_Expr (N), N, Seen, Deps);
+         for D of Deps loop
+            Visit (D);
+         end loop;
+         Active.Exclude (N);
+         Done.Include (N);
+         Order.Append (N);
+      end Visit;
+   begin
+      for N of Root_List loop
+         Visit (N);
+      end loop;
+      return Order;
+   end Roots;
 
    --  protocol 선언 (§9.3): selftype은 그 protocol을 bound로 갖는 타입
    --  매개변수이고, 항목은 그것을 첫 타입 매개변수로 갖는 제네릭이다
@@ -1688,6 +1803,13 @@ package body Check is
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) in N_Struct | N_Enum | N_Contract then
             Finish_Composite (Item (U.List, I));
+         end if;
+      end loop;
+
+      --  static·const의 초기식 (§4.4, §4.5, §6.11)
+      for I in 1 .. U.List.Count loop
+         if Kind (Item (U.List, I)) = N_Static then
+            Check_Static (Item (U.List, I));
          end if;
       end loop;
    end Collect;
@@ -3437,9 +3559,23 @@ package body Check is
             Nodes (Positive (N)).Sym := Index;
             return Field_Of (Base, Index).Ty;
          end;
-      elsif Kind (Base) in Ty_Array | Ty_Slice and then Name = "ptr" then
-         --  투영 (§8.2.5). 공유 참조를 거치면 mut이 붙지 않는다.
-         return Ref (Get (Base).Target, Unmanaged);
+      elsif Kind (Base) = Ty_Slice and then Name = "ptr" then
+         --  slice 참조의 .ptr은 volatile, atomic, mut을 물려받는다 (§8.2.5)
+         return Ref (Get (Base).Target, Unmanaged, Get (Base).Mods);
+      elsif Kind (Base) = Ty_Array and then Name = "ptr" then
+         --  투영 (§8.2.5): 수신자를 거친 접근이 지니는 수식자, 그리고
+         --  수신자를 거쳐 배열에 저장할 수 있으면 mut
+         declare
+            RT : constant Type_Id := Type_Of (R.A);
+            M  : Modifiers;
+         begin
+            if Kind (RT) = Ty_Ref then
+               M := Get (RT).Mods;
+            elsif Is_Object_Expr (R.A) then
+               M.Mut := Storable (R.A);
+            end if;
+            return Ref (Get (Base).Target, Unmanaged, M);
+         end;
       elsif Kind (Base) in Ty_Array | Ty_Slice and then Name = "len" then
          return Uaddr;
       end if;
@@ -4762,6 +4898,31 @@ package body Check is
       T : Type_Id := Void;
    begin
       case R.Kind is
+         when N_Const_Block =>
+            --  번역 시점에 평가하는 블록: 그 값은 express로 (§6.11, §7.8)
+            T := Check_Expr (R.A, Expected);
+            if Kind (T) not in Ty_Error | Ty_Void | Ty_Never then
+               Add_Root (N, T);
+            end if;
+
+         when N_Eval_Cond =>
+            --  두 갈래의 공통 타입 (§6.11)
+            declare
+               TB : Type_Id := Check_Expr (R.B, Expected);
+               TC : Type_Id := (if R.C = No_Node then Void
+                                else Check_Expr (R.C, Expected));
+            begin
+               if Kind (R.B) = N_Block and then Diverges (R.B) then
+                  TB := Never;
+               end if;
+               if R.C /= No_Node and then Kind (R.C) = N_Block
+                 and then Diverges (R.C)
+               then
+                  TC := Never;
+               end if;
+               T := Common (TB, TC, (if R.C = No_Node then N else R.C));
+            end;
+
          when N_Array_Con | N_Repeat =>
             declare
                Elem_E : constant Type_Id :=
@@ -4836,6 +4997,11 @@ package body Check is
                   when V_Symbol =>
                      case Symbols.Get (V.Sym).Kind is
                         when Sym_Static =>
+                           if Symbols.Get (V.Sym).Ty = 0 then
+                              --  아직 검사하지 않은 static·const
+                              Check_Static
+                                (Node_Id (Symbols.Get (V.Sym).Decl));
+                           end if;
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
                            if Symbols.Get (V.Sym).Mutable then
                               Require_Airside
@@ -5346,53 +5512,90 @@ package body Check is
    --  본문 분석 (§10.2 4단계)
 
    --  static 선언 (§4.5): 초기식은 번역 시점에 평가한다 (§6.11)
+   --  static·const 선언의 이름만 먼저 들인다: 초기식은 모든 선언 뒤에
+   --  (§4.4, §4.5)
    procedure Declare_Static (N : Node_Id) is
       R     : constant Node := Get (N);
-      T     : Type_Id;
       Sym   : Symbol;
-      Cells : Evaluator.Byte_Vectors.Vector;
-      Ok    : Boolean;
-      Why   : Unbounded_String;
    begin
       if R.Flags (F_Extern) then
          Unimplemented (N, "extern static declarations (§4.2.2, §4.5)");
          return;
-      elsif R.Name = Idents.No_Ident then
+      elsif R.Name = Idents.No_Ident and then not R.Flags (F_Const) then
          Unimplemented (N, "static declarations as '?' (§4.5)");
          return;
+      elsif R.Name = Idents.No_Ident then
+         return;   --  const ?: 이름을 들이지 않는다
       end if;
+      Sym.Kind := Sym_Static;
+      Sym.Name := R.Name;
+      Sym.Pos := R.Pos;
+      Sym.Ty := 0;
+      Sym.Decl := Natural (N);
+      Sym.Mutable := R.Flags (F_Mut);
+      Sym.Pub := R.Flags (F_Pub);
+      Nodes (Positive (N)).Sym := Natural (Add (Sym));
+      Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+   end Declare_Static;
+
+   --  초기식을 검사하고 번역 시점에 평가한다 (§6.11). 다른 static·const가
+   --  이것을 읽으면 그 자리에서 먼저 검사한다.
+   procedure Check_Static (N : Node_Id) is
+      R     : constant Node := Get (N);
+      T     : Type_Id;
+      Cells : Evaluator.Byte_Vectors.Vector;
+      Ok    : Boolean;
+      Why   : Unbounded_String;
+      What  : constant String :=
+        (if R.Flags (F_Const) then "a translation-time constant"
+         else "a static binding");
+      Saved_Ret     : constant Type_Id := Fn_Ret;
+      Saved_Airside : constant Natural := Airside_Depth;
+      Saved_Body    : constant Node_Id := Body_Block;
+   begin
+      if R.Flags (F_Extern) or else R.Ty /= 0 then
+         return;
+      elsif In_Check.Contains (N) then
+         Error (N, "the initializer of this declaration reads its own value");
+         Nodes (Positive (N)).Ty := Natural (Error_Type);
+         return;
+      end if;
+      In_Check.Include (N);
       Fn_Ret := Void;
       Airside_Depth := 0;
+      Body_Block := No_Node;
       if R.A /= No_Node and then Annotation (R.A) /= No_Type then
          T := Check_Annotated (R.B, Annotation (R.A));
       else
          T := Check_Expr (R.B, No_Type);
       end if;
+      Fn_Ret := Saved_Ret;
+      Airside_Depth := Saved_Airside;
+      Body_Block := Saved_Body;
+      In_Check.Exclude (N);
       if Kind (T) = Ty_Error then
          null;
       elsif Kind (T) in Ty_Void | Ty_Never then
-         Error (N, "a static binding cannot hold " & Quote (T));
+         Error (N, What & " cannot hold " & Quote (T));
       elsif Has_Exclusive (T) then
-         Error (N, "the type of a static declaration shall not be or have"
-                & " an exclusive reference type");
+         Error (N, "the type of " & What & " shall not be or have an"
+                & " exclusive reference type");
       else
          Evaluator.Evaluate (R.B, T, Cells, Ok, Why);
          if not Ok then
-            Unimplemented (R.B, "translation-time evaluation of "
-                           & To_String (Why) & " (§6.11)");
+            Add_Root (N, T);
          end if;
       end if;
-      Sym.Kind := Sym_Static;
-      Sym.Name := R.Name;
-      Sym.Pos := R.Pos;
-      Sym.Ty := Natural (T);
-      Sym.Decl := Natural (N);
-      Sym.Mutable := R.Flags (F_Mut);
-      Sym.Pub := R.Flags (F_Pub);
-      Nodes (Positive (N)).Sym := Natural (Add (Sym));
       Nodes (Positive (N)).Ty := Natural (T);
-      Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
-   end Declare_Static;
+      if R.Sym /= 0 then
+         declare
+            Sym : Symbol := Symbols.Get (Symbol_Id (R.Sym));
+         begin
+            Sym.Ty := Natural (T);
+            Symbols.Table.Replace_Element (R.Sym, Sym);
+         end;
+      end if;
+   end Check_Static;
 
    procedure Analyse_Fn (N : Node_Id) is
       Failures_Before : constant Natural := Diagnostics.Failures;

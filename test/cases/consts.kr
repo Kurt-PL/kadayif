@@ -1,0 +1,58 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+// 번역 시점에 서브루틴을 부른다 (§4.4, §6.11)
+fn fib(n: si4) -> si4 {
+    let mut a: si4 = 0~si4;
+    let mut b: si4 = 1~si4;
+    let mut i: si4 = 0~si4;
+    while i < n {
+        let t = a + b;
+        a = b;
+        b = t;
+        i += 1~si4;
+    }
+    return a;
+}
+
+fn make_squares() -> [ui4; 8] {
+    let mut t = [0~ui4; 8];
+    let mut p = t.ptr;
+    let mut i: ui4 = 0~ui4;
+    while i < 8~ui4 {
+        airside { *p = i * i; }
+        p += 1;
+        i += 1~ui4;
+    }
+    return t;
+}
+
+const squares = make_squares();
+
+const max_size: uaddr = 1024;
+const f20 = fib(20~si4);
+const doubled: si4 = f20 * 2~si4;     // 다른 const를 읽는다
+static big = fib(30~si4);
+const later_first = twice_of(f20);
+fn twice_of(x: si4) -> si4 { return x * 2~si4; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(max_size as saddr);                        // 1024
+    show(f20 as saddr);                             // 6765
+    show(doubled as saddr);                         // 13530
+    show(big as saddr);                             // 832040
+    show(later_first as saddr);                     // 13530
+    airside { show(*(squares.ptr + 7) as saddr); }  // 49
+    let c = const { express fib(10~si4) + 1~si4; };
+    show(c as saddr);                               // 56
+    let m = xlat? then 1~si4 else 2~si4;
+    show(m as saddr);                               // 2 (프로그램 기계)
+    let t = const { express xlat? then 1~si4 else 2~si4; };
+    show(t as saddr);                               // 1 (번역 기계)
+    return 0;
+}

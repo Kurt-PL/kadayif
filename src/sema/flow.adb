@@ -510,6 +510,18 @@ package body Flow is
             when N_Repeat =>
                Walk (R.A, S);
 
+            when N_Const_Block =>
+               null;   --  번역 시점에 따로 평가한다 (§6.11)
+
+            when N_Eval_Cond =>
+               declare
+                  Else_St : State := S;
+               begin
+                  Walk (R.B, S);
+                  Walk (R.C, Else_St);
+                  S := Merge (S, Else_St);
+               end;
+
             when N_Call | N_Construct | N_Anon | N_Block | N_Array_Con =>
                if R.Kind = N_Call then
                   Walk (R.A, S);

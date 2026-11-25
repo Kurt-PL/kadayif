@@ -1,0 +1,3 @@
+const a: si4 = b + 1~si4;
+const b: si4 = a;
+fn f() -> si4 { return a; }

@@ -251,7 +251,8 @@ package body Emit is
       M          : in out Instruction_Set.ISA'Class;
       Convention : Calling.Convention'Class;
       Obj        : in out Sections.Object;
-      OK         : out Boolean)
+      OK         : out Boolean;
+      Helper     : Boolean := False)
    is
       use type Targets.Format_Kind;
 
@@ -291,6 +292,12 @@ package body Emit is
 
       function Static_Label (Sym : Natural) return String is
         (Data_Label ("kstatic" & Img (Sym)));
+
+      --  번역 시점 평가의 뿌리가 담기는 곳 (§6.11)
+      function Root_Label (N : Node_Id) return String is
+        (if Kind (N) = N_Static and then Get (N).Sym /= 0
+         then Static_Label (Get (N).Sym)
+         else Data_Label ("kroot" & Img (Natural (N))));
 
       procedure Bind_Slot (Sym : Natural; T : Type_Id) is
          S : Symbol := Symbols.Get (Symbol_Id (Sym));
@@ -1675,6 +1682,8 @@ package body Emit is
                M.Load_Frame (X, Callee_Slots (N), Word);
                M.Call_Register (X);
             end;
+         elsif Helper and then Symbols.Get (Callee).Imported then
+            M.Call (Asm_Symbol ("kxe_forbidden"));
          elsif Types.Get (Type_Id (Symbols.Get (Callee).Ty)).Generics.Is_Empty
          then
             M.Call (Link_Symbol (Callee));
@@ -2419,7 +2428,10 @@ package body Emit is
                  and then Symbols.Get (Symbol_Id (Rec.Sym)).Kind = Sym_Fn
                then
                   --  서브루틴을 가리키는 값 (§5.10)
-                  if Symbols.Get (Symbol_Id (Rec.Sym)).Imported then
+                  if Helper and then Symbols.Get (Symbol_Id (Rec.Sym)).Imported
+                  then
+                     M.Data_Address (R, Asm_Symbol ("kxe_forbidden"));
+                  elsif Symbols.Get (Symbol_Id (Rec.Sym)).Imported then
                      M.Import_Address
                        (R, Link_Symbol (Symbol_Id (Rec.Sym)));
                   else
@@ -2450,6 +2462,25 @@ package body Emit is
 
             when N_Anon =>
                Construct_Anon (N, R);
+
+            when N_Const_Block =>
+               --  번역 시점에 평가한 값 (§6.11)
+               M.Data_Address (R, Root_Label (N));
+               if Class_Of (T) = Scalar_Class then
+                  M.Load_Field (R, R, 0, Shape (N, T));
+               end if;
+
+            when N_Eval_Cond =>
+               --  도우미는 번역 기계에서 평가한다 (§6.11)
+               declare
+                  Lead : constant Boolean := Helper and then Rec.Op = K_Xlat;
+               begin
+                  if Lead then
+                     Value (Rec.B, R);
+                  elsif Rec.C /= No_Node then
+                     Value (Rec.C, R);
+                  end if;
+               end;
 
             when N_Array_Con | N_Repeat =>
                --  원소는 위치 × 원소 크기에 (§5.7, §6.2.5)
@@ -3125,6 +3156,14 @@ package body Emit is
             when N_Int_Lit | N_Char_Lit | N_String_Lit | N_Name =>
                null;
 
+            when N_Const_Block =>
+               null;   --  번역 시점에 평가했다
+            when N_Eval_Cond =>
+               if Helper and then Rec.Op = K_Xlat then
+                  Effect (Rec.B);
+               elsif Rec.C /= No_Node then
+                  Effect (Rec.C);
+               end if;
             when N_Array_Con =>
                for I in 1 .. Rec.List.Count loop
                   Effect (Item (Rec.List, I));
@@ -3277,6 +3316,37 @@ package body Emit is
 
       --  permanent object: 다중 대입이면 __data, 주소를 담으면 로더가
       --  rebase하는 읽기 전용 데이터, 아니면 __const (§4.5)
+      --  뿌리의 값: 도우미에서는 kxe_main이 채울 쓰기 가능한 자리, 아니면
+      --  평가한 셀
+      procedure Root_Data (N : Node_Id) is
+         T     : constant Type_Id := Check.Root_Type (N);
+         Where : constant Sections.Section_Kind :=
+           (if Helper
+              or else (Kind (N) = N_Static and then Get (N).Flags (F_Mut))
+            then Sections.Data else Sections.Const);
+      begin
+         if Kind (N) = N_Static and then Get (N).Sym = 0 and then not Helper
+         then
+            return;   --  const ?: 담을 곳이 없다
+         end if;
+         while Sections.Size (Obj, Where) mod Natural'Max (1, KSA.Align (T))
+           /= 0
+         loop
+            Sections.Append (Obj, Where, 0);
+         end loop;
+         Sections.Define (Obj, Root_Label (N), Where,
+                          Sections.Size (Obj, Where), False);
+         if Helper then
+            for I in 1 .. Natural'Max (KSA.Size (T), 1) loop
+               Sections.Append (Obj, Where, 0);
+            end loop;
+         else
+            for B of Check.Value_Of (N) loop
+               Sections.Append (Obj, Where, B);
+            end loop;
+         end if;
+      end Root_Data;
+
       procedure Static_Data (N : Node_Id) is
          Rec   : constant Node := Get (N);
          T     : constant Type_Id := Type_Of (N);
@@ -3285,6 +3355,12 @@ package body Emit is
          Good  : Boolean;
          Why   : Unbounded_String;
       begin
+         if Check.Is_Root (N) then
+            Root_Data (N);
+            return;
+         elsif Rec.Sym = 0 then
+            return;
+         end if;
          Evaluator.Evaluate (Rec.B, T, Cells, Addrs, Good, Why);
          if not Good then
             Unimplemented (N, "translation-time evaluation of "
@@ -3327,13 +3403,89 @@ package body Emit is
          end;
       end Static_Data;
 
+      --  도우미의 진입점: 뿌리를 읽히는 순서대로 평가해 자리에 두고 그
+      --  셀을 표준 출력에 쓴다 (§6.11)
+      procedure Helper_Main is
+         Order : constant Id_Vectors.Vector := Check.Roots;
+      begin
+         Frame_Top := 0;
+         Node_Temps.Clear;
+         Arg_Copies.Clear;
+         Scrut_Slots.Clear;
+         Dyn_Temps.Clear;
+         Dyn_Slots.Clear;
+         Dyn_Args.Clear;
+         Flag_Slots.Clear;
+         Live.Clear;
+         Params_Live.Clear;
+         Consumed.Clear;
+         Drop_Temps.Clear;
+         Value_Slots.Clear;
+         Spill_Slots.Clear;
+         Callee_Slots.Clear;
+         for N of Order loop
+            Allocate_Frame (Check.Root_Expr (N));
+         end loop;
+         M.Begin_Function (Asm_Symbol (Helper_Entry), Global => True,
+                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
+         for N of Order loop
+            declare
+               E : constant Node_Id := Check.Root_Expr (N);
+               T : constant Type_Id := Check.Root_Type (N);
+            begin
+               case Class_Of (T) is
+                  when Nothing =>
+                     Effect (E);
+                  when Scalar_Class =>
+                     Value (E, 0);
+                     M.Data_Address (1, Root_Label (N));
+                     M.Store_Field (0, 1, 0, Shape (E, T));
+                  when Aggregate_Class =>
+                     Consume (E);
+                     Value (E, 0);
+                     M.Data_Address (1, Root_Label (N));
+                     M.Copy_Memory (1, 0, KSA.Size (T));
+               end case;
+               if KSA.Size (T) > 0 then
+                  M.Load_Immediate (0, 1);
+                  M.Move_To_Argument (0, 0);
+                  M.Data_Address (0, Root_Label (N));
+                  M.Move_To_Argument (1, 0);
+                  M.Load_Immediate (0, Interfaces.Unsigned_64 (KSA.Size (T)));
+                  M.Move_To_Argument (2, 0);
+                  M.Call (Asm_Symbol ("write"));
+               end if;
+            end;
+         end loop;
+         M.Load_Immediate (0, 0);
+         M.Move_To_Result (0);
+         M.End_Function;
+         --  프로그램 기계 환경의 서브루틴 대신 (§10.5)
+         M.Begin_Function (Asm_Symbol ("kxe_forbidden"), Global => False,
+                           Frame_Size => 0);
+         M.Load_Immediate (0, Forbidden_Exit);
+         M.Move_To_Argument (0, 0);
+         M.Call (Asm_Symbol ("_exit"));
+         M.End_Function;
+      end Helper_Main;
+
       U : constant Node := Get (Unit);
    begin
+      Destroy_Types.Clear;
+      String_Count := 1;
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Static then
             Static_Data (Item (U.List, I));
          end if;
       end loop;
+      for N of Check.Roots loop
+         if Kind (N) = N_Const_Block then
+            Root_Data (N);
+         end if;
+      end loop;
+      if Helper then
+         Helper_Main;
+      end if;
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Fn
            and then not Types.Get (Type_Id (Symbols.Get

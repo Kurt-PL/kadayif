@@ -1,18 +1,11 @@
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
-_kf_show:
+_kf_one:
 	stp x29, x30, [sp, #-16]!
 	mov x29, sp
-	sub sp, sp, #16
-	stur x0, [x29, #-8]
-	adrp x9, l_kstr1@PAGE
-	add x9, x9, l_kstr1@PAGEOFF
-	ldur x10, [x29, #-8]
-	sub sp, sp, #16
+	mov x9, #1
 	mov x0, x9
-	str x10, [sp]
-	bl _printf
-	add sp, sp, #16
+	b Lk1
 Lk1:
 	mov sp, x29
 	ldp x29, x30, [sp], #16
@@ -23,54 +16,21 @@ Lk1:
 _main:
 	stp x29, x30, [sp, #-16]!
 	mov x29, sp
-	sub sp, sp, #96
+	sub sp, sp, #16
 	stur x0, [x29, #-8]
 	stur x1, [x29, #-16]
 	mov x9, #0
-	stur w9, [x29, #-20]
-	mov x9, #0
-	stur w9, [x29, #-24]
-Lk6:
-	ldursw x9, [x29, #-20]
-	mov x10, #5
-	cmp x9, x10
-	b.ge Lk9
-	ldursw x9, [x29, #-24]
-	ldursw x10, [x29, #-20]
-	add x9, x9, x10
-	sxtw x9, w9
-Lk10:
-	stur w9, [x29, #-24]
-Lk7:
-	ldursw x9, [x29, #-20]
-	mov x10, #1
-	add x9, x9, x10
-	sxtw x9, w9
-Lk11:
-	stur w9, [x29, #-20]
-	b Lk6
-Lk9:
-Lk8:
-	stur w9, [x29, #-28]
-	ldursw x9, [x29, #-24]
 	mov x0, x9
-	bl _kf_show
-	ldursw x9, [x29, #-20]
-	mov x0, x9
-	bl _kf_show
-	ldursw x9, [x29, #-28]
-	mov x0, x9
-	bl _kf_show
-	mov x9, #0
-	mov x0, x9
-	b Lk4
-Lk4:
+	b Lk3
+Lk3:
 	mov sp, x29
 	ldp x29, x30, [sp], #16
 	ret
 
 .section __TEXT,__const
 	.p2align 4
-l_kstr1:
-	.byte 37, 108, 100, 10, 0
+l_kstatic2:
+	.byte 1, 0, 0, 0
+l_kstatic3:
+	.byte 2, 0, 0, 0
 

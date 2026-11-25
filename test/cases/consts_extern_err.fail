@@ -1,0 +1,1 @@
+error - a translation-time evaluation shall not invoke a subroutine declared in an #extern namespace without (xlat) (§10.5)

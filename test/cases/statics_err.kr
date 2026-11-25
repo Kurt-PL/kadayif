@@ -18,5 +18,4 @@ fn excl() { airside { let e = $mut count; *e = 1~si4; } }
 // 복사할 수 없는 값을 permanent object에서 꺼낼 수 없다 (§8.7)
 fn take() -> box { return owned; }
 
-// 초기식은 번역 시점에 평가한다: 호출은 아직 다루지 않는다
-static later = seven();
+

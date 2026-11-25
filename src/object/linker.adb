@@ -1,5 +1,4 @@
 with Ada.Directories;
-with Ada.Strings.Unbounded;
 with Diagnostics;
 with MachO.Executable;
 
@@ -39,7 +38,8 @@ package body Linker is
       end loop;
       return MachO.Executable.Write
         (Obj, Output,
-         Entry_Name => MachO.Symbol ("main"),
+         Entry_Name => MachO.Symbol
+                         (Ada.Strings.Unbounded.To_String (Opts.Entry_Point)),
          Identifier => Ada.Directories.Simple_Name (Output),
          Dylibs     => Dylibs,
          Rpaths     => Opts.Rpaths);

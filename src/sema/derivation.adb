@@ -983,6 +983,42 @@ package body Derivation is
          when N_While | N_Loop =>
             return Lower_Loop (N);
 
+         when N_Const_Block =>
+            --  번역 시점에 평가한 값: 참조를 담지 않는다 (§6.11)
+            return 0;
+
+         when N_Eval_Cond =>
+            --  어느 갈래를 고를지는 기계가 정한다: 둘 다 가능한 선택
+            declare
+               Dst    : constant Natural :=
+                 (if Holds_Refs (T) then New_Reg else 0);
+               Else_L : constant Natural := New_Label;
+               Done_L : constant Natural := New_Label;
+
+               procedure Arm (E : Node_Id) is
+                  X : Natural;
+               begin
+                  if E = No_Node then
+                     return;
+                  end if;
+                  X := Lower (E);
+                  if Dst /= 0 and then X /= 0 then
+                     Emit ((Op => Op_Move, Node => E, Dst => Dst, Src => X,
+                            others => <>));
+                  end if;
+               end Arm;
+            begin
+               Emit ((Op => Op_Branch, Node => N, Target => Else_L,
+                      others => <>));
+               Arm (R.B);
+               Emit ((Op => Op_Jump, Node => N, Target => Done_L,
+                      others => <>));
+               Place_Label (Else_L);
+               Arm (R.C);
+               Place_Label (Done_L);
+               return Dst;
+            end;
+
          when N_Block =>
             if R.Flags (F_Target) then
                --  express가 겨누는 블록 (§7.8)

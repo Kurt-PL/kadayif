@@ -4,6 +4,7 @@
 --  검사하면서 노드마다 Ty와 Sym을 채운다.
 with Ada.Numerics.Big_Numbers.Big_Integers;
 with AST;
+with Evaluator;
 with Symbols;
 with Types;
 
@@ -36,5 +37,18 @@ package Check is
 
    --  N이 서브루틴 본문 끝까지 실행이 이어지지 못하게 하는가 (§2.4)
    function Diverges (N : AST.Node_Id) return Boolean;
+
+   --  번역 시점 평가 (§6.11). 상수로 접히지 않아 실행해서 평가할 뿌리:
+   --  초기식을 가진 static·const 선언(N_Static)과 const 블록. 서로 읽는
+   --  순서대로 (읽히는 쪽이 먼저).
+   function Roots return AST.Id_Vectors.Vector;
+   --  뿌리의 식과 타입
+   function Root_Expr (N : AST.Node_Id) return AST.Node_Id;
+   function Root_Type (N : AST.Node_Id) return Types.Type_Id;
+   function Is_Root (N : AST.Node_Id) return Boolean;
+   --  평가한 값 (KSA 레이아웃의 셀)
+   procedure Set_Value
+     (N : AST.Node_Id; Cells : Evaluator.Byte_Vectors.Vector);
+   function Value_Of (N : AST.Node_Id) return Evaluator.Byte_Vectors.Vector;
 
 end Check;

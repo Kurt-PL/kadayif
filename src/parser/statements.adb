@@ -322,9 +322,47 @@ package body Statements is
                return Add (N);
             end;
          when K_Const =>
-            Unimplemented ("const blocks (§6.11)");
+            declare
+               N : Node := Fresh (N_Const_Block);
+            begin
+               Advance;
+               if Peek = P_Colon_Colon then
+                  Unimplemented ("const blocks that name a machine (§6.11)");
+               end if;
+               N.A := Parse_Block;
+               return Add (N);
+            end;
          when K_Xlat | K_Arbit =>
-            Unimplemented ("xlat? and arbit? conditionals (§6.11)");
+            --  eval_cond (§6.11)
+            declare
+               N : Node := Fresh (N_Eval_Cond);
+            begin
+               N.Op := Peek;
+               Advance;
+               Expect (P_Question);
+               if Skip (K_Then) then
+                  N.B := Expressions.Parse_Expression;
+                  Ends_With_Block := False;
+                  Expect (K_Else);
+                  if Peek = P_LBrace then
+                     N.C := Parse_Block;
+                     Ends_With_Block := True;
+                  else
+                     N.C := Expressions.Parse_Expression;
+                  end if;
+               else
+                  N.B := Parse_Block;
+                  if Skip (K_Else) then
+                     if Peek = P_LBrace then
+                        N.C := Parse_Block;
+                     else
+                        N.C := Expressions.Parse_Expression;
+                        Ends_With_Block := False;
+                     end if;
+                  end if;
+               end if;
+               return Add (N);
+            end;
          when K_Instruct =>
             Unimplemented ("instruct blocks (§6.12)");
          when K_Contract =>

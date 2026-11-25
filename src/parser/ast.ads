@@ -133,7 +133,9 @@ package AST is
       N_Return,      --  A: 값
       N_Break,       --  A: 값, Name: 레이블
       N_Continue,    --  Name: 레이블
-      N_Express);    --  A: 값, Name: 레이블 (§7.8)
+      N_Express,     --  A: 값, Name: 레이블 (§7.8)
+      N_Const_Block, --  A: 블록 (§6.11)
+      N_Eval_Cond);  --  Op: K_Xlat 또는 K_Arbit, B: 앞 갈래, C: else 갈래
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 
@@ -144,7 +146,8 @@ package AST is
       F_Static, F_Return, F_Self, F_Ellipsis, F_Bind, F_Closed, F_Let,
       F_Transparent,
       F_Target,      --  express나 값 있는 break가 겨누는 구성 (§7.7, §7.8)
-      F_Paren);      --  괄호로 감쌌다: (e.f)(x)는 메서드 호출이 아니다
+      F_Paren,       --  괄호로 감쌌다: (e.f)(x)는 메서드 호출이 아니다
+      F_Const);      --  N_Static: const 선언 (§4.4)
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 
