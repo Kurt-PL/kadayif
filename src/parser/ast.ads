@@ -157,7 +157,8 @@ package AST is
       F_Transparent,
       F_Target,      --  express나 값 있는 break가 겨누는 구성 (§7.7, §7.8)
       F_Paren,       --  괄호로 감쌌다: (e.f)(x)는 메서드 호출이 아니다
-      F_Const);      --  N_Static: const 선언 (§4.4)
+      F_Const,       --  N_Static: const 선언 (§4.4)
+      F_Local);      --  블록 안에 나온 항목 (§4.1)
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 
@@ -183,6 +184,18 @@ package AST is
    package Id_Vectors is new Ada.Containers.Vectors (Positive, Node_Id);
 
    Nodes : Node_Vectors.Vector;
+
+   --  블록 안의 항목 (§4.1): 단위 수준으로 끌어올리되 이름은 그 블록에서만
+   --  보인다. Chain은 항목을 둘러싼 블록들 (바깥쪽부터).
+   Local_Items  : Id_Vectors.Vector;
+   Open_Blocks  : Id_Vectors.Vector;
+   type Chain_Entry is record
+      Item  : Node_Id;
+      Chain : Id_Vectors.Vector;
+   end record;
+   package Chain_Vectors is new Ada.Containers.Vectors (Positive, Chain_Entry);
+   Chains : Chain_Vectors.Vector;
+   function Chain_Of (Item : Node_Id) return Id_Vectors.Vector;
 
    function Add (N : Node) return Node_Id;
 

@@ -45,7 +45,10 @@ package body Statements is
    function Parse_Block return Node_Id is
       N     : Node := Fresh (N_Block);
       Items : Id_Vectors.Vector;
+      --  블록의 번호를 먼저 정한다: 안의 항목이 그것을 가리킨다
+      Self  : constant Node_Id := Add (N);
    begin
+      Open_Blocks.Append (Self);
       Expect (P_LBrace);
       while Peek /= P_RBrace loop
          if Peek = T_EOF then
@@ -83,7 +86,21 @@ package body Statements is
                Items.Append (Add (L));
             end;
          elsif Declarations.Starts_Item then
-            Unimplemented ("items within blocks (§4.1)");
+            --  블록 안의 항목 (§4.1)
+            declare
+               It : constant Node_Id := Declarations.Parse_Item;
+            begin
+               if Kind (It) not in N_Fn | N_Struct | N_Enum | N_Contract
+                                 | N_Static | N_Type_Alias
+                 or else (Kind (It) = N_Fn
+                          and then Nodes (Positive (It)).Flags (F_Static))
+               then
+                  Unimplemented ("this kind of item within a block (§4.1)");
+               end if;
+               Nodes (Positive (It)).Flags (F_Local) := True;
+               Local_Items.Append (It);
+               Chains.Append (Chain_Entry'(It, Open_Blocks));
+            end;
          elsif Starts_Control then
             declare
                Block_Form : Boolean;
@@ -107,8 +124,10 @@ package body Statements is
          end if;
       end loop;
       Expect (P_RBrace);
+      Open_Blocks.Delete_Last;
       N.List := Make_List (Items);
-      return Add (N);
+      Nodes (Positive (Self)) := N;
+      return Self;
    end Parse_Block;
 
    --  if_head, if_lead, else_branch / else_value (§7.3)

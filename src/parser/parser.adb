@@ -138,6 +138,8 @@ package body Parser is
                Recover (Item_Start);
          end;
       end loop;
+      --  블록 안의 항목도 단위의 항목으로 (§4.1)
+      Items.Append_Vector (AST.Local_Items);
       Unit.List := AST.Make_List (Items);
       return AST.Add (Unit);
    end Parse;

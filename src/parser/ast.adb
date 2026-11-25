@@ -21,4 +21,14 @@ package body AST is
    function Item (L : List_Id; Index : Positive) return Node_Id is
      (Lists (L.First + Index - 1));
 
+   function Chain_Of (Item : Node_Id) return Id_Vectors.Vector is
+   begin
+      for E of Chains loop
+         if E.Item = Item then
+            return E.Chain;
+         end if;
+      end loop;
+      return Id_Vectors.Empty_Vector;
+   end Chain_Of;
+
 end AST;

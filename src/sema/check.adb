@@ -975,6 +975,70 @@ package body Check is
    end New_Fn_Symbol;
 
    --  복합 타입 선언 1단계: 이름만 들인다 (선언 순서와 상관없이 참조)
+   ---------------------------------------------------------------------
+   --  블록 안의 항목 (§4.1): 이름은 그 블록에서만 보인다
+
+   type Local_Name is record
+      Name : Idents.Ident;
+      Sym  : Symbol_Id;
+   end record;
+   package Local_Name_Vectors is new Ada.Containers.Vectors
+     (Positive, Local_Name);
+   package Block_Local_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Local_Name_Vectors.Vector, "<", Local_Name_Vectors."=");
+   Block_Locals  : Block_Local_Maps.Map;
+   Context_Chain : Id_Vectors.Vector;
+
+   procedure Declare_Item_Name (N : Node_Id; Name : Idents.Ident;
+                                S : Symbol_Id) is
+   begin
+      if not Get (N).Flags (F_Local) then
+         Names.Declare_Global (Name, S);
+         return;
+      end if;
+      declare
+         Chain : constant Id_Vectors.Vector := Chain_Of (N);
+         B     : constant Node_Id := Chain.Last_Element;
+         L     : Local_Name_Vectors.Vector :=
+           (if Block_Locals.Contains (B) then Block_Locals (B)
+            else Local_Name_Vectors.Empty_Vector);
+      begin
+         if (for some X of L => X.Name = Name) then
+            Names.Report_Clash (Get (N).Pos, Name);
+         end if;
+         L.Append (Local_Name'(Name, S));
+         Block_Locals.Include (B, L);
+      end;
+   end Declare_Item_Name;
+
+   procedure Declare_Block_Locals (B : Node_Id) is
+   begin
+      if Block_Locals.Contains (B) then
+         for X of Block_Locals (B) loop
+            Names.Declare_Local (X.Name, X.Sym);
+         end loop;
+      end if;
+   end Declare_Block_Locals;
+
+   --  항목 N을 다루는 동안 그것을 둘러싼 블록들의 항목 이름이 보이게
+   procedure Set_Context (N : Node_Id) is
+      Want : constant Id_Vectors.Vector :=
+        (if N = No_Node or else not Get (N).Flags (F_Local)
+         then Id_Vectors.Empty_Vector else Chain_Of (N));
+   begin
+      if Id_Vectors."=" (Want, Context_Chain) then
+         return;
+      end if;
+      for I in 1 .. Natural (Context_Chain.Length) loop
+         Names.Pop_Scope;
+      end loop;
+      Context_Chain := Want;
+      for B of Want loop
+         Names.Push_Scope;
+         Declare_Block_Locals (B);
+      end loop;
+   end Set_Context;
+
    procedure Declare_Composite (N : Node_Id) is
       R : constant Node := Get (N);
       C : Composite_Info;
@@ -995,7 +1059,7 @@ package body Check is
       S.Pub := R.Flags (F_Pub);
       S.Ty := Natural (New_Composite (C));
       Nodes (Positive (N)).Sym := Natural (Add (S));
-      Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+      Declare_Item_Name (N, R.Name, Symbol_Id (Get (N).Sym));
    end Declare_Composite;
 
    function Form_Of (R : Node) return Form_Kind is
@@ -1745,6 +1809,7 @@ package body Check is
    begin
       --  1단계: 이름
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          declare
             N : constant Node_Id := Item (U.List, I);
             R : constant Node := Get (N);
@@ -1765,7 +1830,7 @@ package body Check is
                   S.Pub := R.Flags (F_Pub);
                   S.Ty := 0;
                   Nodes (Positive (N)).Sym := Natural (Add (S));
-                  Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+                  Declare_Item_Name (N, R.Name, Symbol_Id (Get (N).Sym));
                end;
             elsif R.Kind = N_Protocol then
                declare
@@ -1777,7 +1842,7 @@ package body Check is
                   S.Decl := Natural (N);
                   S.Pub := R.Flags (F_Pub);
                   Nodes (Positive (N)).Sym := Natural (Add (S));
-                  Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+                  Declare_Item_Name (N, R.Name, Symbol_Id (Get (N).Sym));
                end;
             end if;
          end;
@@ -1785,6 +1850,7 @@ package body Check is
 
       --  2단계: 타입의 내용
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) in N_Struct | N_Enum | N_Contract then
             Define_Composite (Item (U.List, I));
          end if;
@@ -1792,6 +1858,7 @@ package body Check is
 
       --  별칭이 가리키는 타입 (값 경로가 그 타입을 쓰기 전에)
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) = N_Type_Alias then
             declare
                Ignored : constant Type_Id :=
@@ -1815,6 +1882,7 @@ package body Check is
       --  protocol의 bound와 항목 (§9.3): impl 블록보다 먼저
       Impl_Generics.Clear;
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) = N_Protocol then
             Declare_Protocol (Item (U.List, I));
          end if;
@@ -1822,6 +1890,7 @@ package body Check is
 
       --  3단계: 서브루틴과 #extern
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          declare
             N : constant Node_Id := Item (U.List, I);
             R : constant Node := Get (N);
@@ -1908,6 +1977,17 @@ package body Check is
                      S : constant Symbol_Id := New_Fn_Symbol (N, False);
                   begin
                      Nodes (Positive (N)).Sym := Natural (S);
+                     if R.Flags (F_Local) then
+                        --  블록마다 같은 이름이 있을 수 있다
+                        declare
+                           Sym : Symbol := Symbols.Get (S);
+                        begin
+                           Sym.Link_Name := To_Unbounded_String
+                             ("kf_" & Idents.Image (R.Name) & "_"
+                              & Img (Natural (N)));
+                           Symbols.Table.Replace_Element (Positive (S), Sym);
+                        end;
+                     end if;
                      if R.Flags (F_Static) then
                         --  trap 처리기: 이름을 들이지 않는다 (§7.10.1)
                         if Handler /= No_Node then
@@ -1916,7 +1996,7 @@ package body Check is
                         end if;
                         Handler := N;
                      else
-                        Names.Declare_Global (R.Name, S);
+                        Declare_Item_Name (N, R.Name, S);
                      end if;
                   end;
                when N_Extern =>
@@ -1959,6 +2039,7 @@ package body Check is
 
       --  protocol impl의 대상은 protocol의 bound도 만족해야 한다 (§9.4)
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          declare
             R : constant Node := Get (Item (U.List, I));
          begin
@@ -1982,6 +2063,7 @@ package body Check is
 
       --  4단계: 레이아웃과 기본값
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) in N_Struct | N_Enum | N_Contract then
             Finish_Composite (Item (U.List, I));
          end if;
@@ -1989,10 +2071,12 @@ package body Check is
 
       --  static·const의 초기식 (§4.4, §4.5, §6.11)
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) = N_Static then
             Check_Static (Item (U.List, I));
          end if;
       end loop;
+      Set_Context (No_Node);
    end Collect;
 
    ---------------------------------------------------------------------
@@ -5594,6 +5678,7 @@ package body Check is
          when N_Block =>
             Targets.Append (Loop_Entry'(N, R.Name, Expected, True));
             Names.Push_Scope;
+            Declare_Block_Locals (N);
             for I in 1 .. R.List.Count loop
                declare
                   Item_N : constant Node_Id := Item (R.List, I);
@@ -6012,11 +6097,8 @@ package body Check is
       if R.Flags (F_Extern) then
          Unimplemented (N, "extern static declarations (§4.2.2, §4.5)");
          return;
-      elsif R.Name = Idents.No_Ident and then not R.Flags (F_Const) then
-         Unimplemented (N, "static declarations as '?' (§4.5)");
-         return;
       elsif R.Name = Idents.No_Ident then
-         return;   --  const ?: 이름을 들이지 않는다
+         return;   --  static ?, const ?: 이름을 들이지 않는다 (§4.4, §4.5)
       end if;
       Sym.Kind := Sym_Static;
       Sym.Name := R.Name;
@@ -6026,7 +6108,7 @@ package body Check is
       Sym.Mutable := R.Flags (F_Mut);
       Sym.Pub := R.Flags (F_Pub);
       Nodes (Positive (N)).Sym := Natural (Add (Sym));
-      Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+      Declare_Item_Name (N, R.Name, Symbol_Id (Get (N).Sym));
    end Declare_Static;
 
    --  초기식을 검사하고 번역 시점에 평가한다 (§6.11). 다른 static·const가
@@ -6147,6 +6229,7 @@ package body Check is
       U : constant Node := Get (Unit);
    begin
       for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) = N_Impl then
             declare
                Imp : constant Node := Get (Item (U.List, I));
@@ -6201,6 +6284,7 @@ package body Check is
             end;
          end if;
       end loop;
+      Set_Context (No_Node);
    end Analyse;
 
 end Check;
