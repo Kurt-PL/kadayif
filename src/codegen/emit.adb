@@ -384,6 +384,12 @@ package body Emit is
                                                       16), 8),
                            Natural'Max (8, KSA.Align (Type_Of (N)))));
                   end if;
+               when N_Cast =>
+                  if R.Flags (F_Reinterpret)
+                    and then Is_Aggregate (Type_Of (N))
+                  then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  end if;
                when N_Binary =>
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include
@@ -2737,7 +2743,32 @@ package body Emit is
                end case;
 
             when N_Cast =>
-               if Is_Variant (Type_Of (Rec.A)) then
+               if Rec.Flags (F_Reinterpret) then
+                  --  비트를 그대로 (§6.9.8)
+                  declare
+                     ST : constant Type_Id := Type_Of (Rec.A);
+                  begin
+                     case Class_Of (ST) is
+                        when Nothing =>
+                           Effect (Rec.A);
+                        when Scalar_Class =>
+                           Value (Rec.A, R);
+                           if Is_Aggregate (T) then
+                              Check_Temp (N, R + 1);
+                              M.Frame_Address (R + 1, Node_Temps (N));
+                              M.Store_Field (R, R + 1, 0, Shape (N, ST));
+                              M.Move (R, R + 1);
+                           elsif Class_Of (T) = Scalar_Class then
+                              M.Normalize (R, Shape (N, T));
+                           end if;
+                        when Aggregate_Class =>
+                           Value (Rec.A, R);
+                           if Class_Of (T) = Scalar_Class then
+                              M.Load_Field (R, R, 0, Shape (N, T));
+                           end if;
+                     end case;
+                  end;
+               elsif Is_Variant (Type_Of (Rec.A)) then
                   Extract_Discriminant (N, R);
                else
                   Value (Rec.A, R);

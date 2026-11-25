@@ -1,0 +1,3 @@
+fn f(x: si4) -> si8 { airside { return x as! si8; } }
+fn g(x: si4) -> ui4 { return x as! ui4; }
+fn h(p: %si4, q: %si4) -> si4 { if p == q { return 1~si4; } return 0~si4; }

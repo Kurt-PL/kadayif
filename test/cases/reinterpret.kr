@@ -1,0 +1,17 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+struct rgba { r: ui1, g: ui1, b: ui1, a: ui1 } with copyable;
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside {
+        let x: si4 = -1~si4;
+        show((x as! ui4) as saddr);                    // 4294967295
+        let c = rgba.{ .r = 1~ui1, .g = 2~ui1, .b = 3~ui1, .a = 4~ui1 };
+        show((c as! ui4) as saddr);                    // 67305985
+        let back = 0x0A0B0C0D~ui4 as! rgba;
+        show(back.r as saddr);                         // 13
+        let p: %si4 = %x;
+        let bits = p as! uaddr;
+        show((bits == p as uaddr) as ui1 as saddr);    // 1
+    }
+    return 0;
+}

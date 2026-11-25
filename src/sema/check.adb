@@ -3291,7 +3291,8 @@ package body Check is
          when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
             Operands (No_Type);
             if Kind (L) /= Ty_Error and then not Int_Like (L) then
-               Unimplemented (N, "comparison of " & Quote (L) & " (§6.7)");
+               Error (N, "the operands of '" & Spelling (R.Op) & "' shall"
+                      & " satisfy 'numeric', and " & Quote (L) & " does not");
                return Error_Type;
             end if;
             return Bool;
@@ -3697,8 +3698,24 @@ package body Check is
                               return Type_Id is
    begin
       if Get (N).Flags (F_Reinterpret) then
-         Unimplemented (N, "bitwise reinterpretation (§6.9.8)");
-         return Error_Type;
+         --  Γ 열을 그대로 두고 해석만 바꾼다 (§6.9.8)
+         if Kind (Source) = Ty_Error or else Kind (Target) = Ty_Error then
+            return Error_Type;
+         end if;
+         Require_Airside (N, "a reinterpretation");
+         if Is_Open (Source) or else Is_Open (Target) then
+            Unimplemented (N, "reinterpretations of open types (§6.9.8)");
+            return Error_Type;
+         elsif Kind (Source) in Ty_Void | Ty_Never | Ty_Dyn
+           or else Kind (Target) in Ty_Void | Ty_Never | Ty_Dyn
+           or else KSA.Size (Source) /= KSA.Size (Target)
+         then
+            Error (N, "a reinterpretation keeps the size: " & Quote (Source)
+                   & " has" & KSA.Size (Source)'Image & " cells and "
+                   & Quote (Target) & " has" & KSA.Size (Target)'Image);
+            return Error_Type;
+         end if;
+         return Target;
       elsif Kind (Source) = Ty_Error or else Kind (Target) = Ty_Error then
          return Error_Type;
       elsif Is_Int (Source) and then Is_Int (Target) then

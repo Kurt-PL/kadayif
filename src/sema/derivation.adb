@@ -934,6 +934,12 @@ package body Derivation is
             end;
 
          when N_Cast =>
+            if R.Flags (F_Reinterpret) and then Holds_Refs (T) then
+               Diagnostics.Unimplemented
+                 (R.Pos, "chain rules of references made by reinterpretation"
+                  & " (§6.9.8, §8.1.1)");
+               return 0;
+            end if;
             declare
                V : constant Natural := Lower (R.A);
             begin

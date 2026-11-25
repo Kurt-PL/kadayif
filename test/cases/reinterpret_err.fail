@@ -1,0 +1,3 @@
+error - a reinterpretation keeps the size: 'si4' has 4 cells and 'si8' has 8 at test/cases/reinterpret_err.kr on 1:42
+error - a reinterpretation requires airside at test/cases/reinterpret_err.kr on 2:32
+error - the operands of '==' shall satisfy 'numeric', and '%si4' does not at test/cases/reinterpret_err.kr on 3:38
