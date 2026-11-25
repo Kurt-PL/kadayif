@@ -1,0 +1,4 @@
+type bad[T] = si4;
+type loop1 = loop2;
+type loop2 = loop1;
+fn f(x: bad[si4]) {}

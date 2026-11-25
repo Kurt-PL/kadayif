@@ -141,7 +141,8 @@ package AST is
       N_Cas,         --  A: 대상, B: 기대값, C: 새 값 (§8.6)
       N_Extract,     --  contract A else[.D] C (§7.2.3)
       N_Propagate,   --  A? (§6.3.4)
-      N_Trap);       --  trap: 구현이 주는 fn() -> ! (§7.10)
+      N_Trap,        --  trap: 구현이 주는 fn() -> ! (§7.10)
+      N_Type_Alias); --  Name, P: generic_clause, A: 타입 (§4.9)
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 

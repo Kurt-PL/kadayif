@@ -467,6 +467,57 @@ package body Check is
      (if Call_Instances.Contains (N) then Call_Instances (N)
       else Type_Vectors.Empty_Vector);
 
+   ---------------------------------------------------------------------
+   --  타입 별칭 (§4.9): 쓰는 자리마다 가리키는 타입으로 바뀐다
+
+   package Alias_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Type_Vectors.Vector, "<", Type_Vectors."=");
+   Alias_Generics : Alias_Maps.Map;
+   Alias_Active   : Id_Vectors.Vector;
+
+   function Is_Alias (S : Symbol_Id) return Boolean is
+     (S /= No_Symbol and then Symbols.Get (S).Kind = Sym_Type
+      and then Symbols.Get (S).Decl /= 0
+      and then Kind (Node_Id (Symbols.Get (S).Decl)) = N_Type_Alias);
+
+   --  T 안에 매개변수 P가 나오는가
+   function Occurs (P, T : Type_Id) return Boolean is
+     (T = P or else Substitute (T, Type_Vectors.To_Vector (P, 1),
+                                Type_Vectors.To_Vector (Void, 1)) /= T);
+
+   function Alias_Type (S : Symbol_Id) return Type_Id is
+      D : constant Node_Id := Node_Id (Symbols.Get (S).Decl);
+   begin
+      if Symbols.Get (S).Ty /= 0 then
+         return Type_Id (Symbols.Get (S).Ty);
+      elsif Alias_Active.Contains (D) then
+         Error (D, "this type alias refers to itself");
+         return Error_Type;
+      end if;
+      Alias_Active.Append (D);
+      declare
+         G   : constant Type_Vectors.Vector := Make_Generics (Get (D).P, D);
+         T   : Type_Id;
+         Sym : Symbol := Symbols.Get (S);
+      begin
+         Push_Generics (G);
+         T := Resolve_Type (Get (D).A);
+         Pop_Generics (G);
+         for P of G loop
+            if not Occurs (P, T) then
+               Error (D, "the generic parameter '"
+                      & Idents.Image (Get (P).Param_Name)
+                      & "' does not appear in the aliased type");
+            end if;
+         end loop;
+         Alias_Generics.Include (D, G);
+         Sym.Ty := Natural (T);
+         Symbols.Table.Replace_Element (Positive (S), Sym);
+         Alias_Active.Delete_Last;
+         return T;
+      end;
+   end Alias_Type;
+
    function Resolve_Path_Type (N : Node_Id) return Type_Id is
       Path : constant Node := Get (N);
    begin
@@ -482,6 +533,26 @@ package body Check is
          if Seg.List.Count = 0 and then Generic_Lookup (Seg.Name) /= No_Type
          then
             return Generic_Lookup (Seg.Name);
+         elsif Is_Alias (Names.Lookup (Seg.Name)) then
+            declare
+               S    : constant Symbol_Id := Names.Lookup (Seg.Name);
+               T0   : constant Type_Id := Alias_Type (S);
+               G    : constant Type_Vectors.Vector :=
+                 (if Alias_Generics.Contains (Node_Id (Symbols.Get (S).Decl))
+                  then Alias_Generics (Node_Id (Symbols.Get (S).Decl))
+                  else Type_Vectors.Empty_Vector);
+               Args : Type_Vectors.Vector;
+            begin
+               if Seg.List.Count /= Natural (G.Length) then
+                  Error (N, "'" & Name & "' takes" & G.Length'Image
+                         & " generic arguments");
+                  return Error_Type;
+               end if;
+               for I in 1 .. Seg.List.Count loop
+                  Args.Append (Resolve_Type (Item (Seg.List, I)));
+               end loop;
+               return (if G.Is_Empty then T0 else Substitute (T0, G, Args));
+            end;
          elsif Name /= "verdict" and then Seg.List.Count > 0
            and then Names.Lookup (Seg.Name) /= No_Symbol
            and then Symbols.Get (Names.Lookup (Seg.Name)).Kind = Sym_Type
@@ -1683,6 +1754,19 @@ package body Check is
             end if;
             if R.Kind in N_Struct | N_Enum | N_Contract then
                Declare_Composite (N);
+            elsif R.Kind = N_Type_Alias then
+               declare
+                  S : Symbol;
+               begin
+                  S.Kind := Sym_Type;
+                  S.Name := R.Name;
+                  S.Pos := R.Pos;
+                  S.Decl := Natural (N);
+                  S.Pub := R.Flags (F_Pub);
+                  S.Ty := 0;
+                  Nodes (Positive (N)).Sym := Natural (Add (S));
+                  Names.Declare_Global (R.Name, Symbol_Id (Get (N).Sym));
+               end;
             elsif R.Kind = N_Protocol then
                declare
                   S : Symbol;
@@ -1703,6 +1787,18 @@ package body Check is
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) in N_Struct | N_Enum | N_Contract then
             Define_Composite (Item (U.List, I));
+         end if;
+      end loop;
+
+      --  별칭이 가리키는 타입 (값 경로가 그 타입을 쓰기 전에)
+      for I in 1 .. U.List.Count loop
+         if Kind (Item (U.List, I)) = N_Type_Alias then
+            declare
+               Ignored : constant Type_Id :=
+                 Alias_Type (Symbol_Id (Get (Item (U.List, I)).Sym));
+            begin
+               null;
+            end;
          end if;
       end loop;
 

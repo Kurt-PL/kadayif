@@ -823,7 +823,21 @@ package body Declarations is
             when K_Enum | K_Contract =>
                return Parse_Variant_Type (Pub);
             when K_Type =>
-               Unimplemented ("type aliases (§4.9)");
+               --  type_alias_decl (§4.9)
+               declare
+                  N : Node := Fresh (N_Type_Alias);
+               begin
+                  Advance;
+                  N.Flags (F_Pub) := Pub;
+                  N.Name := Take_Ident;
+                  if Peek = P_LBracket then
+                     N.P := Parse_Generic_Clause;
+                  end if;
+                  Expect (P_Eq);
+                  N.A := Parse_Type;
+                  Expect (P_Semi);
+                  return Add (N);
+               end;
             when K_Use =>
                Unimplemented ("use declarations (§4.13.2)");
             when K_Module =>

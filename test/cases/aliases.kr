@@ -1,0 +1,35 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+type byte = ui1;
+type index = uaddr;
+type pair[A, B] = .{A, B};
+type grid[T] = [[T; 2]; 2];
+type pt = point;
+type ref_of[T] = &T;
+
+struct point { x: si4, y: si4 } with copyable;
+
+fn takes_ui1(x: ui1) -> saddr { return x as saddr; }
+fn sum(p: pair[byte, si4]) -> si4 { return p.0 as si4 + p.1; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let b: byte = 42~ui1;
+    show(takes_ui1(b));                          // 42
+    let p1: pair[byte, si4] = .{ 1~ui1, 2~si4 };
+    let p2: pair[ui1, si4] = p1;                 // 같은 타입
+    show(sum(p2) as saddr);                      // 3
+    let g: grid[si4] = [[1~si4, 2~si4], [3~si4, 4~si4]];
+    show(g.len as saddr);                        // 2
+    let q: pt = point.{ .x = 5~si4, .y = 6~si4 };
+    let r: ref_of[pt] = &q;
+    show((r.x + r.y) as saddr);                  // 11
+    let i: index = 7;
+    show(i as saddr);                            // 7
+    return 0;
+}
