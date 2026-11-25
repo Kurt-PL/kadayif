@@ -364,6 +364,12 @@ package body Emit is
                                                       16), 8),
                            Natural'Max (8, KSA.Align (Type_Of (N)))));
                   end if;
+               when N_Binary =>
+                  if Is_Aggregate (Type_Of (N)) then
+                     Node_Temps.Include
+                       (N, Allocate_Slot (Natural'Max (KSA.Size (Type_Of (N)),
+                                                       16), 8));
+                  end if;
                when N_Unwritten =>
                   --  한 번도 쓰지 않은 자리 (§6.2.7)
                   if Class_Of (Type_Of (N)) /= Nothing then
@@ -464,7 +470,290 @@ package body Emit is
            when P_Pipe | P_Pipe_Eq       => Bit_Or,
            when others                   => Bit_Xor);
 
-      --  E의 값을 Dst + Offset에 둔다 (스칼라는 저장, 집합체는 복사)
+      --  대입 연산자의 연산
+      function Base_Op (Op : Token_Kind) return Token_Kind is
+        (case Op is
+           when P_Plus_Eq       => P_Plus,
+           when P_Minus_Eq      => P_Minus,
+           when P_Star_Eq       => P_Star,
+           when P_Slash_Eq      => P_Slash,
+           when P_Percent_Eq    => P_Percent,
+           when P_Amp_Eq        => P_Amp,
+           when P_Pipe_Eq       => P_Pipe,
+           when P_Caret_Eq      => P_Caret,
+           when P_Shl_Eq        => P_Shl,
+           when P_Shr_Eq        => P_Shr,
+           when P_Plus_Pipe_Eq  => P_Plus_Pipe,
+           when P_Minus_Pipe_Eq => P_Minus_Pipe,
+           when P_Star_Pipe_Eq  => P_Star_Pipe,
+           when P_Slash_Pipe_Eq => P_Slash_Pipe,
+           when others          => Op);
+
+      --  R := R Op (R + 1). T는 스칼라 타입이다. R + 2, R + 3을 쓴다.
+      procedure Binary_Op (Op0 : Token_Kind; T : Type_Id; R : Temp;
+                           At_N : Node_Id)
+      is
+         Op   : constant Token_Kind := Base_Op (Op0);
+         B    : constant Temp := R + 1;
+         X    : constant Temp := R + 2;
+         Y    : constant Temp := R + 3;
+         Done : constant Label := M.New_Label;
+      begin
+         Check_Temp (At_N, Y);
+         if Kind (T) = Ty_Ref then
+            --  비관리 참조 산술: 셀 오프셋은 뒤쪽 × 크기 (§8.5)
+            declare
+               Size : constant Natural := KSA.Size (Types.Get (T).Target);
+            begin
+               if Size /= 1 then
+                  M.Load_Immediate (X, Interfaces.Unsigned_64 (Size));
+                  M.Arith (Mul, B, B, X, Word);
+               end if;
+               M.Arith ((if Op = P_Plus then Add else Sub), R, R, B, Word);
+            end;
+            return;
+         end if;
+         declare
+            S      : constant Scalar := Shape (At_N, T);
+            W      : constant Natural := 8 * S.Size;
+            Top    : constant Interfaces.Unsigned_64 :=
+              Interfaces.Shift_Left (1, W - 1);
+            Max_V  : constant Interfaces.Unsigned_64 :=
+              (if S.Signed then Top - 1 else Top - 1 + Top);
+            Min_V  : constant Interfaces.Unsigned_64 :=
+              (if S.Signed then 0 - Top else 0);
+            C_Le   : constant Condition := (if S.Signed then Le else Ls);
+
+            --  R을 값 집합 안으로 (W < 64에서 정확한 결과)
+            procedure Clamp is
+               Low : constant Label := M.New_Label;
+            begin
+               M.Load_Immediate (X, Max_V);
+               M.Compare_And_Branch (R, X, C_Le, Low);
+               M.Move (R, X);
+               M.Jump (Done);
+               M.Place (Low);
+               if S.Signed then
+                  M.Load_Immediate (X, Min_V);
+                  M.Compare_And_Branch (R, X, Ge, Done);
+                  M.Move (R, X);
+               end if;
+            end Clamp;
+
+            --  넘치면: 참인 결과의 부호(Sign_Of < 0)에 따라 MIN 또는 MAX
+            procedure Overflowed (Sign_Of : Temp) is
+               Neg : constant Label := M.New_Label;
+            begin
+               M.Load_Immediate (X, 0);
+               M.Compare_And_Branch (Sign_Of, X, Lt, Neg);
+               M.Load_Immediate (R, Max_V);
+               M.Jump (Done);
+               M.Place (Neg);
+               M.Load_Immediate (R, Min_V);
+               M.Jump (Done);
+            end Overflowed;
+         begin
+            case Op is
+               when P_Shl | P_Shr =>
+                  --  음수 횟수는 반대 방향, W 이상은 모두 밀려난다 (§6.6.2)
+                  declare
+                     Up, Down, Other, Do_Down : constant Label :=
+                       M.New_Label;
+                  begin
+                     if S.Signed then
+                        M.Load_Immediate (X, 0);
+                        M.Compare_And_Branch (B, X, Lt, Other);
+                     end if;
+                     M.Jump ((if Op = P_Shl then Up else Down));
+                     M.Place (Other);
+                     M.Unary (Neg, B, B);
+                     M.Jump ((if Op = P_Shl then Down else Up));
+                     M.Place (Up);
+                     M.Load_Immediate (X, Interfaces.Unsigned_64 (W));
+                     declare
+                        Fits : constant Label := M.New_Label;
+                     begin
+                        M.Compare_And_Branch (B, X, Lo, Fits);
+                        M.Load_Immediate (R, 0);
+                        M.Jump (Done);
+                        M.Place (Fits);
+                     end;
+                     M.Arith (Shift_Left, R, R, B, Word);
+                     M.Normalize (R, S);
+                     M.Jump (Done);
+                     M.Place (Down);
+                     M.Load_Immediate (X, Interfaces.Unsigned_64 (W));
+                     M.Compare_And_Branch (B, X, Lo, Do_Down);
+                     if S.Signed then
+                        M.Load_Immediate (B, 63);
+                     else
+                        M.Load_Immediate (R, 0);
+                        M.Jump (Done);
+                     end if;
+                     M.Place (Do_Down);
+                     M.Arith ((if S.Signed then Shift_Right_Arith
+                               else Shift_Right_Logical), R, R, B, Word);
+                  end;
+
+               when P_Minus_Pipe =>
+                  if not S.Signed then
+                     declare
+                        Ok : constant Label := M.New_Label;
+                     begin
+                        M.Compare_And_Branch (R, B, Hs, Ok);
+                        M.Load_Immediate (R, 0);
+                        M.Jump (Done);
+                        M.Place (Ok);
+                        M.Arith (Sub, R, R, B, Word);
+                     end;
+                  elsif W < 64 then
+                     M.Arith (Sub, R, R, B, Word);
+                     Clamp;
+                  else
+                     declare
+                        Ok : constant Label := M.New_Label;
+                     begin
+                        M.Arith (Sub, Y, R, B, Word);       --  r
+                        M.Arith (Bit_Xor, B, R, B, Word);   --  a ^ b
+                        M.Arith (Bit_Xor, X, R, Y, Word);   --  a ^ r
+                        M.Arith (Bit_And, B, B, X, Word);
+                        M.Load_Immediate (X, 0);
+                        M.Compare_And_Branch (B, X, Ge, Ok);
+                        Overflowed (R);
+                        M.Place (Ok);
+                        M.Move (R, Y);
+                     end;
+                  end if;
+
+               when P_Plus_Pipe =>
+                  if W < 64 then
+                     M.Arith (Add, R, R, B, Word);
+                     Clamp;
+                  elsif not S.Signed then
+                     declare
+                        Ok : constant Label := M.New_Label;
+                     begin
+                        M.Arith (Add, Y, R, B, Word);
+                        M.Compare_And_Branch (Y, R, Hs, Ok);
+                        M.Load_Immediate (R, Max_V);
+                        M.Jump (Done);
+                        M.Place (Ok);
+                        M.Move (R, Y);
+                     end;
+                  else
+                     declare
+                        Ok : constant Label := M.New_Label;
+                     begin
+                        M.Arith (Add, Y, R, B, Word);       --  r
+                        M.Arith (Bit_Xor, B, B, Y, Word);   --  b ^ r
+                        M.Arith (Bit_Xor, X, R, Y, Word);   --  a ^ r
+                        M.Arith (Bit_And, B, B, X, Word);
+                        M.Load_Immediate (X, 0);
+                        M.Compare_And_Branch (B, X, Ge, Ok);
+                        Overflowed (R);
+                        M.Place (Ok);
+                        M.Move (R, Y);
+                     end;
+                  end if;
+
+               when P_Star_Pipe =>
+                  if W < 64 then
+                     M.Arith (Mul, R, R, B, Word);
+                     Clamp;
+                  elsif not S.Signed then
+                     M.Arith (Mul_High, X, R, B, S);
+                     M.Arith (Mul, R, R, B, Word);
+                     M.Load_Immediate (Y, 0);
+                     M.Compare_And_Branch (X, Y, Eq, Done);
+                     M.Load_Immediate (R, Max_V);
+                  else
+                     declare
+                        Ok : constant Label := M.New_Label;
+                     begin
+                        M.Arith (Mul_High, X, R, B, S);     --  높은 쪽
+                        M.Arith (Mul, Y, R, B, Word);       --  낮은 쪽
+                        M.Arith (Bit_Xor, R, R, B, Word);   --  참인 부호
+                        M.Load_Immediate (B, 63);
+                        M.Arith (Shift_Right_Arith, B, Y, B, Word);
+                        M.Compare_And_Branch (X, B, Eq, Ok);
+                        Overflowed (R);
+                        M.Place (Ok);
+                        M.Move (R, Y);
+                     end;
+                  end if;
+
+               when P_Slash_Pipe =>
+                  if S.Signed and then W = 64 then
+                     declare
+                        Ok : constant Label := M.New_Label;
+                     begin
+                        M.Load_Immediate (X, Interfaces.Unsigned_64'Last);
+                        M.Compare_And_Branch (B, X, Ne, Ok);
+                        M.Load_Immediate (X, Min_V);
+                        M.Compare_And_Branch (R, X, Ne, Ok);
+                        M.Load_Immediate (R, Max_V);
+                        M.Jump (Done);
+                        M.Place (Ok);
+                     end;
+                  end if;
+                  M.Arith (Div, R, R, B, S);
+                  if S.Signed and then W < 64 then
+                     M.Load_Immediate (X, Max_V);
+                     M.Compare_And_Branch (R, X, Le, Done);
+                     M.Move (R, X);
+                  end if;
+
+               when others =>
+                  M.Arith (Arith_Of (Op), R, R, B, S);
+                  M.Normalize (R, S);
+            end case;
+         end;
+         M.Place (Done);
+      end Binary_Op;
+
+      --  R := (R Op (R + 1))의 .{낮은 쪽, 높은 쪽}을 Slot에 둔 주소 (§6.5.3)
+      procedure Widening_Op (Op : Token_Kind; T : Type_Id; R : Temp;
+                             Slot : Natural; At_N : Node_Id)
+      is
+         S  : constant Scalar := Shape (At_N, T);
+         W  : constant Natural := 8 * S.Size;
+         B  : constant Temp := R + 1;
+         X  : constant Temp := R + 2;
+         Y  : constant Temp := R + 3;
+         Hi : constant Natural := S.Size;   --  두 번째 필드의 오프셋
+      begin
+         Check_Temp (At_N, Y);
+         if W < 64 then
+            --  W ≤ 32: 64비트 안에서 정확하다
+            M.Arith ((if Op = P_Plus_At then Add else Mul), R, R, B, Word);
+            M.Load_Immediate (X, Interfaces.Unsigned_64 (W));
+            M.Arith ((if S.Signed then Shift_Right_Arith
+                      else Shift_Right_Logical), X, R, X, Word);
+            M.Normalize (X, S);
+            M.Normalize (R, S);
+         elsif Op = P_Star_At then
+            M.Arith (Mul_High, X, R, B, S);
+            M.Arith (Mul, R, R, B, Word);
+         else
+            Check_Temp (At_N, Y + 1);
+            M.Arith (Add, Y, R, B, Word);             --  낮은 쪽
+            M.Compare_And_Set (X, Y, R, Lo);          --  올림수
+            if S.Signed then
+               --  높은 쪽 = 부호 확장한 a, b의 높은 워드 + 올림수
+               M.Load_Immediate (Y + 1, 63);
+               M.Arith (Shift_Right_Arith, R, R, Y + 1, Word);
+               M.Arith (Shift_Right_Arith, B, B, Y + 1, Word);
+               M.Arith (Add, X, X, R, Word);
+               M.Arith (Add, X, X, B, Word);
+            end if;
+            M.Move (R, Y);
+         end if;
+         M.Frame_Address (Y, Slot);
+         M.Store_Field (R, Y, 0, S);
+         M.Store_Field (X, Y, Hi, S);
+         M.Move (R, Y);
+      end Widening_Op;
+
       ------------------------------------------------------------------
       --  소멸 (§2.2.6, §8.8)
       --
@@ -600,6 +889,7 @@ package body Emit is
          end case;
       end Through_Unmanaged;
 
+      --  E의 값을 Dst + Offset에 둔다 (스칼라는 저장, 집합체는 복사)
       procedure Store_Value
         (E : Node_Id; Dst : Temp; Offset : Natural; R : Temp)
       is
@@ -2108,12 +2398,35 @@ package body Emit is
                      Success_Flag (Rec.A, R);
                      Success_Flag (Rec.B, R + 1);
                      M.Arith (Bit_Xor, R, R, R + 1, (1, False));
-                  when others =>
+                  when P_Plus_At | P_Star_At =>
                      Value (Rec.A, R);
                      Check_Temp (N, R + 1);
                      Value (Rec.B, R + 1);
-                     M.Arith (Arith_Of (Rec.Op), R, R, R + 1, Shape (N, T));
-                     M.Normalize (R, Shape (N, T));
+                     Widening_Op (Rec.Op, Type_Of (Rec.A), R, Node_Temps (N),
+                                  N);
+                  when others =>
+                     if Kind (T) = Ty_Slice then
+                        --  비관리 slice 참조: .ptr만 옮기고 .len은 그대로
+                        Value (Rec.A, R);
+                        Check_Temp (N, R + 2);
+                        M.Frame_Address (R + 1, Node_Temps (N));
+                        M.Copy_Memory (R + 1, R, 16);
+                        M.Load_Field (R, R + 1, 0, Word);
+                        M.Save_Temp (R + 1);
+                        Value (Rec.B, R + 1);
+                        Binary_Op
+                          (Rec.Op, Types.Ref (Types.Get (T).Target,
+                                              Types.Unmanaged),
+                           R, N);
+                        M.Restore_Temp (R + 1);
+                        M.Store_Field (R, R + 1, 0, Word);
+                        M.Move (R, R + 1);
+                     else
+                        Value (Rec.A, R);
+                        Check_Temp (N, R + 1);
+                        Value (Rec.B, R + 1);
+                        Binary_Op (Rec.Op, T, R, N);
+                     end if;
                end case;
 
             when N_Cast =>
@@ -2282,6 +2595,15 @@ package body Emit is
             then
                Address (Rec.A, 0);
             end if;
+         elsif Kind (T) = Ty_Slice and then Rec.Op /= P_Eq then
+            --  비관리 slice 참조의 .ptr을 옮긴다 (§8.5)
+            Check_Temp (N, 4);
+            Address (Rec.A, 0);
+            M.Load_Field (1, 0, 0, Word);
+            Value (Rec.B, 2);
+            Binary_Op (Rec.Op, Types.Ref (Types.Get (T).Target,
+                                          Types.Unmanaged), 1, N);
+            M.Store_Field (1, 0, 0, Word);
          elsif Is_Aggregate (T) then
             --  객체를 정하고, 오른쪽을 평가하고, 복사한다 (§6.8.1)
             Address (Rec.A, 0);
@@ -2298,8 +2620,7 @@ package body Emit is
                else
                   M.Load_Frame (0, Slot_Of (Rec.A), S);
                   Value (Rec.B, 1);
-                  M.Arith (Arith_Of (Rec.Op), 0, 0, 1, S);
-                  M.Normalize (0, S);
+                  Binary_Op (Rec.Op, T, 0, N);
                end if;
                M.Store_Frame (0, Slot_Of (Rec.A), S);
             end;
@@ -2314,8 +2635,7 @@ package body Emit is
                   M.Load_Field (1, 0, 0, S);
                   Check_Temp (N, 2);
                   Value (Rec.B, 2);
-                  M.Arith (Arith_Of (Rec.Op), 1, 1, 2, S);
-                  M.Normalize (1, S);
+                  Binary_Op (Rec.Op, T, 1, N);
                end if;
                M.Store_Field (1, 0, 0, S);
             end;

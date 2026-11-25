@@ -62,6 +62,14 @@ package body AArch64.Encode is
      ((if Signed then 16#9AC0_0C00# else 16#9AC0_0800#)
       or Shift_Left (W (Rm), 16) or Operands (Rd, Rn));
 
+   function Shift_Var (Kind : Natural; Rd, Rn, Rm : Reg) return Word is
+     ((16#9AC0_2000# + Word (Kind) * 16#400#)
+      or Shift_Left (W (Rm), 16) or Operands (Rd, Rn));
+
+   function Mul_High (Rd, Rn, Rm : Reg; Signed : Boolean) return Word is
+     ((if Signed then 16#9B40_7C00# else 16#9BC0_7C00#)
+      or Shift_Left (W (Rm), 16) or Operands (Rd, Rn));
+
    --  64비트 비트마스크 즉치값: N=1, immr=0, imms=Width-1
    function And_Low_Mask (Rd, Rn : Reg; Width : Positive) return Word is
      (16#9240_0000# or Shift_Left (W (Width - 1), 10) or Operands (Rd, Rn));

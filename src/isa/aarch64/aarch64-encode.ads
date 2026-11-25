@@ -39,6 +39,10 @@ package AArch64.Encode is
    function Msub (Rd, Rn, Rm, Ra : Reg) return Word;
    function Div (Rd, Rn, Rm : Reg; Signed : Boolean) return Word;
 
+   --  lslv, lsrv, asrv (Kind 0, 1, 2), umulh, smulh
+   function Shift_Var (Kind : Natural; Rd, Rn, Rm : Reg) return Word;
+   function Mul_High (Rd, Rn, Rm : Reg; Signed : Boolean) return Word;
+
    --  and Xd, Xn, #(2^Width - 1)
    function And_Low_Mask (Rd, Rn : Reg; Width : Positive) return Word;
    --  sxtb/sxth/sxtw Xd, Wn: 하위 Width비트 부호 확장

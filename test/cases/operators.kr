@@ -1,0 +1,73 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+fn showu(v: uaddr) {
+    airside { io::printf("%lu\n\0".ptr, v); }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    // 시프트 (§6.6.2)
+    let x: si4 = -1~si4;
+    show((x >> 4~si4) as saddr);              // -1
+    let y: ui1 = 0x80~ui1;
+    show((y << 1~ui1) as saddr);              // 0
+    show((y >> 1~ui1) as saddr);              // 64
+    let z: ui4 = 1~ui4;
+    show((z << 32~ui4) as saddr);             // 0
+    show((z << 100~ui4) as saddr);            // 0
+    show((x >> 32~si4) as saddr);             // -1
+    let v: si4 = 64~si4;
+    let sh: si4 = -4~si4;
+    show((v << sh) as saddr);                 // 4
+    let mut m: ui4 = 3~ui4;
+    m <<= 4~ui4;
+    show(m as saddr);                         // 48
+
+    // 포화 (§6.5.2)
+    show((250~ui1 +| 10~ui1) as saddr);       // 255
+    show((5~ui1 -| 10~ui1) as saddr);         // 0
+    show((100~si1 +| 100~si1) as saddr);      // 127
+    show((-100~si1 -| 100~si1) as saddr);     // -128
+    show((-128~si1 /| -1~si1) as saddr);      // 127
+    show((7~si4 /| 0~si4) as saddr);          // 0
+    let big: si8 = 0x7FFF_FFFF_FFFF_FFF0~si8;
+    show((big +| 100~si8) as saddr);          // 9223372036854775807
+    show((-big -| 100~si8) as saddr);         // -9223372036854775808
+    show((big *| -2~si8) as saddr);           // -9223372036854775808
+    show((3~si8 *| -2~si8) as saddr);         // -6
+    let ub: uaddr = 0xFFFF_FFFF_FFFF_FFF0;
+    showu(ub +| 100);                          // 18446744073709551615
+    showu(ub *| 2);                            // 18446744073709551615
+    showu(ub -| 100);                          // 18446744073709551500
+    let mut sat: ui1 = 200~ui1;
+    sat +|= 100~ui1;
+    show(sat as saddr);                       // 255
+
+    // 확장 (§6.5.3)
+    let .{ low, high } = 0xFFFF_FFFF~ui4 +@ 2~ui4;
+    show(low as saddr);                       // 1
+    show(high as saddr);                      // 1
+    let .{ lo, hi } = 0x1_0000~ui4 *@ 0x1_0000~ui4;
+    show(lo as saddr);                        // 0
+    show(hi as saddr);                        // 1
+    let .{ l8, h8 } = ub *@ 16;
+    showu(l8);                                // 18446744073709551360
+    showu(h8);                                // 15
+    let .{ sl, shh } = -1~si8 +@ -1~si8;
+    show(sl as saddr);                        // -2
+    show(shh as saddr);                       // -1
+
+    // 비관리 참조 산술 (§8.5)
+    let pair = .{ 10~si4, 20~si4 };
+    let base: %si4 = %pair.0;
+    let next: %si4 = base + 1;
+    airside { show(*next as saddr); }         // 20
+    let mut cur: %si4 = next;
+    cur -= 1;
+    airside { show(*cur as saddr); }          // 10
+    return 0;
+}

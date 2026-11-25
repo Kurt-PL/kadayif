@@ -464,6 +464,19 @@ package body AArch64 is
          when Bit_And => Rr ("and", E.Op_And);
          when Bit_Or  => Rr ("orr", E.Op_Orr);
          when Bit_Xor => Rr ("eor", E.Op_Eor);
+         when Shift_Left =>
+            Put (M, "lsl " & Operands,
+                 E.Shift_Var (0, Phys (Dst), Phys (Left), Phys (Right)));
+         when Shift_Right_Logical =>
+            Put (M, "lsr " & Operands,
+                 E.Shift_Var (1, Phys (Dst), Phys (Left), Phys (Right)));
+         when Shift_Right_Arith =>
+            Put (M, "asr " & Operands,
+                 E.Shift_Var (2, Phys (Dst), Phys (Left), Phys (Right)));
+         when Mul_High =>
+            Put (M, (if Ty.Signed then "smulh " else "umulh ") & Operands,
+                 E.Mul_High (Phys (Dst), Phys (Left), Phys (Right),
+                             Ty.Signed));
       end case;
    end Arith;
 

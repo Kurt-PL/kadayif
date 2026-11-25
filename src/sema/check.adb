@@ -2741,6 +2741,12 @@ package body Check is
       end case;
    end Check_Unary;
 
+   function Is_Unmanaged_Ref (T : Type_Id) return Boolean is
+     (Kind (T) in Ty_Ref | Ty_Slice and then Get (T).Ref_Tribe = Unmanaged
+      and then not Is_Dyn_Ref (T));
+
+   function Element_Of (T : Type_Id) return Type_Id is (Get (T).Target);
+
    function Check_Binary (N : Node_Id; Expected : Type_Id) return Type_Id is
       R : constant Node := Get (N);
       L, Rt : Type_Id;
@@ -2767,30 +2773,61 @@ package body Check is
       end Operands;
 
    begin
+      if R.Op in P_Plus | P_Minus and then not Undetermined (R.A) then
+         L := Check_Expr (R.A, No_Type);
+         if Is_Unmanaged_Ref (L) then
+            --  비관리 참조 산술: 뒤쪽은 uaddr (§8.5)
+            Check_Against (R.B, Uaddr);
+            if KSA.Size (Element_Of (L)) = 0 then
+               Diagnostics.Warn
+                 (R.Pos, "the referent type of this arithmetic has size 0");
+            end if;
+            return L;
+         end if;
+         Rt := Check_Expr (R.B, L);
+         if Kind (L) = Ty_Error or else Kind (Rt) = Ty_Error then
+            return Error_Type;
+         elsif L /= Rt then
+            Error (N, "operands of '" & Spelling (R.Op) & "' have types "
+                   & Quote (L) & " and " & Quote (Rt));
+            return Error_Type;
+         elsif not Int_Like (L) then
+            Error (N, "operands of '" & Spelling (R.Op)
+                   & "' shall be integers or, for the leading operand,"
+                   & " an unmanaged reference");
+            return Error_Type;
+         end if;
+         return L;
+      end if;
       case R.Op is
          when P_Plus | P_Minus | P_Star | P_Slash | P_Percent
-            | P_Amp | P_Pipe | P_Caret =>
+            | P_Amp | P_Pipe | P_Caret | P_Shl | P_Shr
+            | P_Plus_Pipe | P_Minus_Pipe | P_Star_Pipe | P_Slash_Pipe =>
             Operands (if Int_Like (Expected) then Expected else No_Type);
             if Kind (L) /= Ty_Error and then not Int_Like (L) then
-               if Kind (L) = Ty_Ref and then R.Op in P_Plus | P_Minus then
-                  Unimplemented (N, "unmanaged reference arithmetic (§8.5)");
-               else
-                  Error (N, "operands of '" & Spelling (R.Op)
-                         & "' shall be integers");
-               end if;
+               Error (N, "operands of '" & Spelling (R.Op)
+                      & "' shall be integers");
                return Error_Type;
             end if;
             return L;
 
-         when P_Plus_Pipe | P_Minus_Pipe | P_Star_Pipe | P_Slash_Pipe =>
-            Unimplemented (N, "saturating integer arithmetic (§6.5.2)");
-            return Error_Type;
          when P_Plus_At | P_Star_At =>
-            Unimplemented (N, "widening integer arithmetic (§6.5.3)");
-            return Error_Type;
-         when P_Shl | P_Shr =>
-            Unimplemented (N, "shift operators (§6.6.2)");
-            return Error_Type;
+            --  결과는 .{T, T}: 낮은 쪽, 높은 쪽 (§6.5.3)
+            Operands (No_Type);
+            if Kind (L) = Ty_Error then
+               return Error_Type;
+            elsif not Int_Like (L) then
+               Error (N, "operands of '" & Spelling (R.Op)
+                      & "' shall be integers");
+               return Error_Type;
+            end if;
+            declare
+               Two : Type_Vectors.Vector;
+            begin
+               Two.Append (L);
+               Two.Append (L);
+               return Anon (Two);
+            end;
 
          when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
             Operands (No_Type);
@@ -3179,17 +3216,14 @@ package body Check is
    begin
       if R.Op = P_Eq then
          Check_Against (R.B, L);
-      elsif R.Op in P_Plus_Eq | P_Minus_Eq | P_Star_Eq | P_Slash_Eq
-                  | P_Percent_Eq | P_Amp_Eq | P_Pipe_Eq | P_Caret_Eq
-      then
-         if Kind (L) /= Ty_Error and then not Is_Int (L) then
+      elsif R.Op in P_Plus_Eq | P_Minus_Eq and then Is_Unmanaged_Ref (L) then
+         Check_Against (R.B, Uaddr);   --  §8.5
+      else
+         if Kind (L) /= Ty_Error and then not Int_Like (L) then
             Error (N, "operands of '" & Spelling (R.Op)
                    & "' shall be integers");
          end if;
          Check_Against (R.B, L);
-      else
-         Unimplemented (N, "compound assignment '" & Spelling (R.Op)
-                        & "' (§6.8.2)");
       end if;
    end Check_Assign_Rest;
 

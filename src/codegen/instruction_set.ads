@@ -28,7 +28,11 @@ package Instruction_Set is
         when Lt => Ge, when Ge => Lt, when Le => Gt, when Gt => Le,
         when Lo => Hs, when Hs => Lo, when Ls => Hi, when Hi => Ls);
 
-   type Arith_Op is (Add, Sub, Mul, Div, Remainder, Bit_And, Bit_Or, Bit_Xor);
+   --  Shift_*는 64비트 레지스터 전체를 (횟수 mod 64)만큼 민다.
+   --  Mul_High는 64비트 곱의 위쪽 64비트 (Ty.Signed로 부호를 정한다).
+   type Arith_Op is (Add, Sub, Mul, Div, Remainder, Bit_And, Bit_Or, Bit_Xor,
+                     Shift_Left, Shift_Right_Logical, Shift_Right_Arith,
+                     Mul_High);
    type Unary_Op is (Neg, Bit_Not);
 
    type ISA is abstract tagged limited null record;
