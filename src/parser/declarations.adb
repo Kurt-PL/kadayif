@@ -960,7 +960,18 @@ package body Declarations is
             when K_Instruct =>
                Unimplemented ("global instruct blocks (§4.14)");
             when K_Trap =>
-               Unimplemented ("trap handlers (§7.10.1)");
+               --  trap 처리기: fn() -> !의 본문 (§7.10.1)
+               declare
+                  N     : Node := Fresh (N_Fn);
+                  Never : constant Node := Fresh (N_Never_Type);
+               begin
+                  Advance;
+                  N.Name := Idents.Intern ("trap");
+                  N.Flags (F_Static) := True;   --  처리기 표시
+                  N.A := Add (Never);
+                  N.B := Statements.Parse_Block;
+                  return Add (N);
+               end;
             when others =>
                Fail ("expected item");
          end case;

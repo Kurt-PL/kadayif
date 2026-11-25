@@ -17,6 +17,7 @@ package Emit is
    --  차례로 평가해 그 셀을 표준 출력에 쓴다. 프로그램 기계 환경의
    --  서브루틴을 부르면 종료 코드 Forbidden_Exit로 끝난다 (§10.5).
    Forbidden_Exit : constant := 70;
+   Trap_Exit      : constant := 71;   --  번역 시점 평가가 trap을 불렀다
    Helper_Entry   : constant String := "kxe_main";
 
    procedure Generate

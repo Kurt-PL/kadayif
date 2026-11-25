@@ -124,6 +124,12 @@ package body Pipeline is
             & " without (xlat) (§10.5)");
          Clean;
          return False;
+      elsif Code = Emit.Trap_Exit then
+         Diagnostics.Report
+           (Diagnostics.Error, "a translation-time evaluation invoked trap"
+            & " (§7.10.2)");
+         Clean;
+         return False;
       elsif Code /= 0 then
          Diagnostics.Report
            (Diagnostics.Error, "a translation-time evaluation failed (exit"

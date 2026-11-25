@@ -64,6 +64,7 @@ package AArch64 is
    overriding procedure Compare_Swap
      (M : in out Machine; Expected, New_Value, Addr : Temp;
       Size : Positive);
+   overriding procedure Halt (M : in out Machine);
    overriding procedure Import_Address
      (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Data_Address

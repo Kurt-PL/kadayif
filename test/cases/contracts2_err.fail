@@ -1,0 +1,3 @@
+error - a translation unit shall declare at most one trap handler at test/cases/contracts2_err.kr on 4:1
+error - the failure payload 'ui1' of the operand shall be that of the return type, 'si4' at test/cases/contracts2_err.kr on 1:60
+error - '?' shall appear only where the enclosing subroutine returns a contract type at test/cases/contracts2_err.kr on 2:45

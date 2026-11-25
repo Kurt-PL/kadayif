@@ -1342,6 +1342,47 @@ package body Check is
    procedure Declare_Static (N : Node_Id);
    procedure Check_Static (N : Node_Id);
 
+   Handler : Node_Id := No_Node;
+   function Trap_Handler return Node_Id is (Handler);
+
+   --  fn() -> ! (§7.10)
+   function Trap_Type return Type_Id is
+      Rec : Type_Rec;
+   begin
+      Rec.Kind := Ty_Fn;
+      Rec.Ret := Never;
+      return Make (Rec);
+   end Trap_Type;
+
+   --  검사 중에 만드는 식별자 패턴과 이름 식
+   function Fresh_Pat (Name : Idents.Ident; At_N : Node_Id) return Node_Id is
+      P : Node;
+   begin
+      P.Kind := N_Pat_Ident;
+      P.Pos := Get (At_N).Pos;
+      P.Name := Name;
+      P.Flags (F_Bind) := True;
+      return Add (P);
+   end Fresh_Pat;
+
+   function Fresh_Name (Name : Idents.Ident; At_N : Node_Id) return Node_Id
+   is
+      Seg  : Node;
+      Path : Node;
+      N    : Node;
+   begin
+      Seg.Kind := N_Segment;
+      Seg.Pos := Get (At_N).Pos;
+      Seg.Name := Name;
+      Path.Kind := N_Path;
+      Path.Pos := Seg.Pos;
+      Path.List := Make_List (Id_Vectors.To_Vector (Add (Seg), 1));
+      N.Kind := N_Name;
+      N.Pos := Seg.Pos;
+      N.A := Add (Path);
+      return Add (N);
+   end Fresh_Name;
+
    ---------------------------------------------------------------------
    --  번역 시점 평가의 뿌리 (§6.11)
 
@@ -1771,7 +1812,16 @@ package body Check is
                      S : constant Symbol_Id := New_Fn_Symbol (N, False);
                   begin
                      Nodes (Positive (N)).Sym := Natural (S);
-                     Names.Declare_Global (R.Name, S);
+                     if R.Flags (F_Static) then
+                        --  trap 처리기: 이름을 들이지 않는다 (§7.10.1)
+                        if Handler /= No_Node then
+                           Error (N, "a translation unit shall declare at"
+                                  & " most one trap handler");
+                        end if;
+                        Handler := N;
+                     else
+                        Names.Declare_Global (R.Name, S);
+                     end if;
                   end;
                when N_Extern =>
                   if R.Flags (F_Xlat) then
@@ -4957,6 +5007,64 @@ package body Check is
       T : Type_Id := Void;
    begin
       case R.Kind is
+         when N_Trap =>
+            T := Trap_Type;   --  §7.10
+
+         when N_Extract | N_Propagate =>
+            --  contract e else[.f] X  ≡  if e -> v then v else[.f] X
+            --  (§7.2.3). e?는 X가 return (실패 변형).{ f }인 것 (§6.3.4).
+            declare
+               V : constant Idents.Ident := Idents.Intern ("contract payload");
+               F : constant Idents.Ident := Idents.Intern ("contract failure");
+               E : constant Node_Id := R.A;
+               ST : Type_Id;
+               X  : Node := Get (N);
+            begin
+               if R.Kind = N_Propagate then
+                  if not Is_Contract (Fn_Ret) then
+                     Error (N, "'?' shall appear only where the enclosing"
+                            & " subroutine returns a contract type");
+                     ST := Check_Expr (E, No_Type);
+                     T := Error_Type;
+                     goto Done;
+                  end if;
+                  declare
+                     Ret  : Node;
+                     Con  : Node;
+                     Fail : constant Positive :=
+                       (if Kind (Fn_Ret) = Ty_Verdict then 2
+                        else 3 - Success_Variant (Fn_Ret));
+                  begin
+                     Con.Kind := N_Construct;
+                     Con.Pos := R.Pos;
+                     Con.Sym := Fail;
+                     Con.Ty := Natural (Fn_Ret);
+                     Con.List := Make_List
+                       (Id_Vectors.To_Vector (Fresh_Name (F, N), 1));
+                     Ret.Kind := N_Return;
+                     Ret.Pos := R.Pos;
+                     Ret.A := Add (Con);
+                     X.C := Add (Ret);
+                     X.D := Fresh_Pat (F, N);
+                  end;
+               end if;
+               X.Kind := N_If;
+               X.P := Fresh_Pat (V, N);
+               X.B := Fresh_Name (V, N);
+               Nodes (Positive (N)) := X;
+               T := Check_Expr (N, Expected);
+               ST := Type_Of (E);
+               if R.Kind = N_Propagate and then Is_Contract (ST)
+                 and then Payload (ST, False) /= Payload (Fn_Ret, False)
+               then
+                  Error (N, "the failure payload "
+                         & Quote (Payload (ST, False)) & " of the operand"
+                         & " shall be that of the return type, "
+                         & Quote (Payload (Fn_Ret, False)));
+               end if;
+            end;
+            <<Done>>
+
          when N_Fence =>
             T := Void;   --  §8.4.2
 
@@ -5156,7 +5264,21 @@ package body Check is
                end case;
             end;
          when N_Construct =>
-            T := Check_Construct (N, Expected);
+            if R.A = No_Node and then R.Ty /= 0 then
+               --  '?'가 만든 실패 변형 (§6.3.4): 타입과 변형이 정해졌다
+               T := Type_Id (R.Ty);
+               for I in 1 .. R.List.Count loop
+                  --  실패 갈래의 바인딩: 맞지 않으면 '?'가 따로 알린다
+                  declare
+                     Ignored : constant Type_Id :=
+                       Check_Expr (Item (R.List, I), No_Type);
+                  begin
+                     null;
+                  end;
+               end loop;
+            else
+               T := Check_Construct (N, Expected);
+            end if;
          when N_Wild_Construct =>
             T := Check_Wild (N);
          when N_Unwritten =>

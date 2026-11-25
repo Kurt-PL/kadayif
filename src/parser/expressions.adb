@@ -212,7 +212,12 @@ package body Expressions is
                return Add (N);
             end;
          when K_Trap =>
-            Unimplemented ("trap (§7.10)");
+            declare
+               N : constant Node := Fresh (N_Trap);
+            begin
+               Advance;
+               return Add (N);
+            end;
          when K_Unwritten =>
             declare
                N : constant Node := Fresh (N_Unwritten);
@@ -330,7 +335,14 @@ package body Expressions is
                end;
 
             when P_Question =>
-               Unimplemented ("contract propagation (§6.3.4)");
+               --  contract propagation (§6.3.4)
+               declare
+                  N : Node := Fresh (N_Propagate);
+               begin
+                  Advance;
+                  N.A := E;
+                  E := Add (N);
+               end;
             when P_LBracket =>
                Unimplemented ("generic arguments (§4.10)");
             when others =>

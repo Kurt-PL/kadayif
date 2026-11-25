@@ -410,6 +410,11 @@ package body AArch64 is
    --  le-taureau의 oracle 매핑: guard()는 dmb ish, 싣기를 전하는 성분은
    --  dmb ishld, 쓰기를 전하는 성분은 dmb ishld; dmb ishst. 붙잡는
    --  성분은 더 값싼 매핑을 정하지 않았으므로 dmb ish로 (더 강하다).
+   overriding procedure Halt (M : in out Machine) is
+   begin
+      Put (M, "brk #1", E.Brk);
+   end Halt;
+
    overriding procedure Fence (M : in out Machine; P : Fence_Properties) is
    begin
       if P.Hold_Loads or else P.Hold_Stores then

@@ -2494,6 +2494,9 @@ package body Emit is
             when N_Fence =>
                null;
 
+            when N_Trap =>
+               M.Data_Address (R, Asm_Symbol ("ktrap"));
+
             when N_Const_Block =>
                --  번역 시점에 평가한 값 (§6.11)
                M.Data_Address (R, Root_Label (N));
@@ -3535,6 +3538,23 @@ package body Emit is
       if Helper then
          Helper_Main;
       end if;
+      --  trap이 이름 붙이는 서브루틴 (§7.10)
+      if Helper then
+         --  번역 시점 평가에서는 번역 실패다 (§7.10.2)
+         M.Begin_Function (Asm_Symbol ("ktrap"), Global => False,
+                           Frame_Size => 0);
+         M.Load_Immediate (0, Trap_Exit);
+         M.Move_To_Argument (0, 0);
+         M.Call (Asm_Symbol ("_exit"));
+         M.End_Function;
+      elsif Check.Trap_Handler /= No_Node then
+         Function_Body (Check.Trap_Handler, "ktrap");
+      else
+         M.Begin_Function (Asm_Symbol ("ktrap"), Global => False,
+                           Frame_Size => 0);
+         M.Halt;
+         M.End_Function;
+      end if;
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Fn
            and then not Types.Get (Type_Id (Symbols.Get
@@ -3542,6 +3562,10 @@ package body Emit is
                       .Generics.Is_Empty
          then
             null;  --  제네릭 서브루틴은 인스턴스로만 만든다
+         elsif Kind (Item (U.List, I)) = N_Fn
+           and then Item (U.List, I) = Check.Trap_Handler
+         then
+            null;   --  ktrap으로 낸다
          elsif Kind (Item (U.List, I)) = N_Fn then
             Function_Body (Item (U.List, I));
          elsif Kind (Item (U.List, I)) = N_Impl then

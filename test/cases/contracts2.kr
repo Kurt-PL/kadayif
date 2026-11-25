@@ -1,0 +1,42 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+    fn exit(si4) -> !;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+fn half(x: si4) -> verdict[si4, ui1] {
+    if x % 2~si4 == 0~si4 { return verdict::Pass.{ x / 2~si4 }; }
+    return verdict::Fail.{ 7~ui1 };
+}
+
+// 전파 (§6.3.4)
+fn quarter(x: si4) -> verdict[si4, ui1] {
+    let h = half(x)?;
+    let q = half(h)?;
+    return verdict::Pass.{ q };
+}
+
+fn code(v: verdict[si4, ui1]) -> si4 {
+    // 추출 (§7.2.3)
+    return contract v else.e { express e as si4 + 100~si4; };
+}
+
+trap {
+    show(99);
+    airside { io::exit(3~si4); }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(code(quarter(12~si4)) as saddr);          // 3
+    show(code(quarter(6~si4)) as saddr);           // 107
+    let d = contract half(5~si4) else -1~si4;
+    show(d as saddr);                              // -1
+    let e = contract half(8~si4) else { return 1~ui1; };
+    show(e as saddr);                              // 4
+    if argc > 3 { trap(); }
+    let t: fn() -> ! = trap;
+    t();                                           // 99, exit 3
+}

@@ -107,6 +107,9 @@ package Instruction_Set is
      (M : in out ISA; Expected, New_Value, Addr : Temp; Size : Positive)
    is abstract;
 
+   --  실행을 멈춘다 (trap의 기본 동작, §7.10)
+   procedure Halt (M : in out ISA) is abstract;
+
    --  가져온 서브루틴의 주소 (§5.10)
    procedure Import_Address (M : in out ISA; Dst : Temp; Symbol : String)
    is abstract;

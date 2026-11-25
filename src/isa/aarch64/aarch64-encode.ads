@@ -43,6 +43,8 @@ package AArch64.Encode is
    function Shift_Var (Kind : Natural; Rd, Rn, Rm : Reg) return Word;
    function Mul_High (Rd, Rn, Rm : Reg; Signed : Boolean) return Word;
 
+   function Brk return Word is (16#D420_0020#);   --  brk #1
+
    --  dmb ish (Kind 0), dmb ishld (1), dmb ishst (2)
    function Dmb (Kind : Natural) return Word;
    --  cas{b,h,,} Rs, Rt, [Rn] (LSE, 순서 없음): Size는 셀 수

@@ -23,7 +23,10 @@ package body Statements is
       or else (Peek = K_Const and then Peek (1) in P_LBrace | P_Colon_Colon)
       or else (Peek in K_Xlat | K_Arbit and then Peek (1) = P_Question)
       or else Peek = K_Instruct
-      or else (Peek = K_Contract and then Peek (1) not in T_Ident | P_Bang));
+      or else (Peek = K_Contract
+               and then not (Peek (1) = T_Ident
+                             and then Peek (2) in P_LBrace | P_LBracket
+                                                | P_Semi | K_With)));
 
    --  label_ref = '.', ws, identifier ;
    function Parse_Label_Ref return Idents.Ident is
@@ -366,7 +369,24 @@ package body Statements is
          when K_Instruct =>
             Unimplemented ("instruct blocks (§6.12)");
          when K_Contract =>
-            Unimplemented ("contract extraction (§7.2.3)");
+            --  contract extraction (§7.2.3)
+            declare
+               N : Node := Fresh (N_Extract);
+            begin
+               Advance;
+               N.A := Expressions.Parse_Expression;
+               Expect (K_Else);
+               if Skip (P_Dot) then
+                  N.D := Patterns.Parse_Ident_Pat;
+               end if;
+               if Peek = P_LBrace then
+                  N.C := Parse_Block;
+               else
+                  N.C := Expressions.Parse_Expression;
+                  Ends_With_Block := False;
+               end if;
+               return Add (N);
+            end;
          when others =>
             Fail ("expected expression");
       end case;

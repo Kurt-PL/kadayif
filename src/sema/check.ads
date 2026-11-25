@@ -38,6 +38,9 @@ package Check is
    --  N이 서브루틴 본문 끝까지 실행이 이어지지 못하게 하는가 (§2.4)
    function Diverges (N : AST.Node_Id) return Boolean;
 
+   --  trap 처리기 (§7.10.1), 없으면 No_Node
+   function Trap_Handler return AST.Node_Id;
+
    --  번역 시점 평가 (§6.11). 상수로 접히지 않아 실행해서 평가할 뿌리:
    --  초기식을 가진 static·const 선언(N_Static)과 const 블록. 서로 읽는
    --  순서대로 (읽히는 쪽이 먼저).

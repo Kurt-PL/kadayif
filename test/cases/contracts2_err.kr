@@ -1,0 +1,4 @@
+fn f(x: verdict[si4, ui1]) -> verdict[si4, si4] { let v = x?; return verdict::Pass.{ v }; }
+fn g(x: verdict[si4, ui1]) -> si4 { return x?; }
+trap { loop {} }
+trap { loop {} }
