@@ -43,6 +43,11 @@ package AArch64.Encode is
    function Shift_Var (Kind : Natural; Rd, Rn, Rm : Reg) return Word;
    function Mul_High (Rd, Rn, Rm : Reg; Signed : Boolean) return Word;
 
+   --  dmb ish (Kind 0), dmb ishld (1), dmb ishst (2)
+   function Dmb (Kind : Natural) return Word;
+   --  cas{b,h,,} Rs, Rt, [Rn] (LSE, 순서 없음): Size는 셀 수
+   function Cas (Size : Positive; Rs, Rt, Rn : Reg) return Word;
+
    --  and Xd, Xn, #(2^Width - 1)
    function And_Low_Mask (Rd, Rn : Reg; Width : Positive) return Word;
    --  sxtb/sxth/sxtw Xd, Wn: 하위 Width비트 부호 확장

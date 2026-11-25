@@ -407,6 +407,37 @@ package body AArch64 is
       end if;
    end Add_Immediate;
 
+   --  le-taureau의 oracle 매핑: guard()는 dmb ish, 싣기를 전하는 성분은
+   --  dmb ishld, 쓰기를 전하는 성분은 dmb ishld; dmb ishst. 붙잡는
+   --  성분은 더 값싼 매핑을 정하지 않았으므로 dmb ish로 (더 강하다).
+   overriding procedure Fence (M : in out Machine; P : Fence_Properties) is
+   begin
+      if P.Hold_Loads or else P.Hold_Stores then
+         Put (M, "dmb ish", E.Dmb (0));
+      else
+         if P.Relay_Loads or else P.Relay_Stores then
+            Put (M, "dmb ishld", E.Dmb (1));
+         end if;
+         if P.Relay_Stores then
+            Put (M, "dmb ishst", E.Dmb (2));
+         end if;
+      end if;
+   end Fence;
+
+   overriding procedure Compare_Swap
+     (M : in out Machine; Expected, New_Value, Addr : Temp; Size : Positive)
+   is
+      Suffix : constant String :=
+        (case Size is when 1 => "b", when 2 => "h", when others => "");
+      function R (T : Temp) return String is
+        ((if Size = 8 then "x" else "w")
+         & X (T) (X (T)'First + 1 .. X (T)'Last));
+   begin
+      Put (M, "cas" & Suffix & " " & R (Expected) & ", " & R (New_Value)
+           & ", [" & X (Addr) & "]",
+           E.Cas (Size, Phys (Expected), Phys (New_Value), Phys (Addr)));
+   end Compare_Swap;
+
    --  텍스트는 GOT를 거치고, 기계어는 링커가 만드는 stub을 가리킨다:
    --  어느 쪽이든 그 서브루틴을 부르는 주소다
    overriding procedure Import_Address

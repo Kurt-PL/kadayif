@@ -877,6 +877,29 @@ package body Derivation is
             Lower_Assign (N);
             return 0;
 
+         when N_Fence =>
+            return 0;
+
+         when N_Cas =>
+            --  joint access: 대상을 거친 적재와 저장 (§8.6). 값은 참조를
+            --  담지 않는다 (검사가 보장한다).
+            declare
+               Target : constant Place :=
+                 (Through_Place, 0, Lower (R.A), Empty_Path);
+               X      : constant Natural := Lower (R.B);
+               Y      : constant Natural := Lower (R.C);
+               Ignored : constant Natural :=
+                 Load_Place (Target, Get (Type_Of (R.A)).Target, N);
+            begin
+               if X /= 0 then
+                  Use_Reg (X, N);
+               end if;
+               Emit ((Op => Op_Store, Node => N, P => Target, Src => Y,
+                      Ty => Get (Type_Of (R.A)).Target,
+                      others => <>));
+               return 0;
+            end;
+
          when N_Cast =>
             declare
                V : constant Natural := Lower (R.A);

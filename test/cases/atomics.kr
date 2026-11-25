@@ -1,0 +1,45 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+static mut counter: ui4 = 0~ui4;
+
+// 비교 후 교환으로 하나 더한다 (§8.6)
+fn bump(c: &atomic mut ui4) -> ui4 {
+    loop {
+        let seen = *c;
+        if c >.< seen then seen + 1~ui4 { return seen + 1~ui4; }
+    }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut x: si8 = 5~si8;
+    {
+        let r = &atomic mut x;
+        *r = 7~si8;
+        guard.rs();
+        show(*r as saddr);                           // 7
+        let v = r >.< 7~si8 then 9~si8;
+        if v { show(1); } else { show(0); }          // 1
+        let w = r >.< 7~si8 then 11~si8;
+        if w { show(1); } else.old { show(old as saddr); }  // 9
+        guard.rl();
+        guard();
+        volatile();
+    }
+    show(x as saddr);                                // 9
+    airside {
+        bump(&atomic mut counter);
+        bump(&atomic mut counter);
+        show(counter as saddr);                      // 2
+    }
+    let mut b: si1 = -1~si1;
+    let rb = &atomic mut b;
+    let ok = rb >.< -1~si1 then 3~si1;
+    if ok { show(*rb as saddr); }                    // 3
+    return 0;
+}

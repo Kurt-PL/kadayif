@@ -1,0 +1,12 @@
+struct big { a: si8, b: si8 } with copyable;
+struct pair { x: si4, y: si4 } with copyable;
+// referent가 atomic을 만족하지 않는다
+fn f1(r: &atomic big) { }
+// atomic 참조를 거친 필드 접근
+fn f2(r: &atomic pair) -> si4 { return r.x; }
+// 복합 대입은 허용된 접근이 아니다
+fn f3(r: &atomic mut si4) { *r += 1~si4; }
+// mut 없는 atomic 참조로 비교 후 교환
+fn f4(r: &atomic si4) { let v = r >.< 1~si4 then 2~si4; }
+// atomic이 아닌 대상
+fn f5(r: $mut si4) { let v = r >.< 1~si4 then 2~si4; }

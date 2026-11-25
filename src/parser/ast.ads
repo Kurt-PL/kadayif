@@ -135,7 +135,10 @@ package AST is
       N_Continue,    --  Name: 레이블
       N_Express,     --  A: 값, Name: 레이블 (§7.8)
       N_Const_Block, --  A: 블록 (§6.11)
-      N_Eval_Cond);  --  Op: K_Xlat 또는 K_Arbit, B: 앞 갈래, C: else 갈래
+      N_Eval_Cond,   --  Op: K_Xlat 또는 K_Arbit, B: 앞 갈래, C: else 갈래
+      N_Fence,       --  Op: K_Volatile 또는 K_Guard, Sym: 성질 (1 rl, 2 rs,
+                     --  4 wl, 8 ws; 0이면 넷 다) (§8.4.2)
+      N_Cas);        --  A: 대상, B: 기대값, C: 새 값 (§8.6)
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 

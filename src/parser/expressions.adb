@@ -223,7 +223,57 @@ package body Expressions is
          when K_Cellbits =>
             Unimplemented ("cellbits (§5.3.1)");
          when K_Volatile | K_Guard =>
-            Unimplemented ("ordering fences (§8.4.2)");
+            --  ordering fence (§8.4.2)
+            declare
+               N    : Node := Fresh (N_Fence);
+               Props : array (0 .. 3) of Boolean := [others => False];
+               procedure Add (Bits : Natural) is
+               begin
+                  for K in Props'Range loop
+                     if Bits / 2 ** K mod 2 = 1 then
+                        Props (K) := True;
+                     end if;
+                  end loop;
+               end Add;
+               Mask : Natural := 0;
+            begin
+               N.Op := Peek;
+               Advance;
+               while Skip (P_Dot) loop
+                  declare
+                     W : constant String := Idents.Image (Take_Ident);
+                  begin
+                     if W = "rl" or else W = "lr" then
+                        Add (1);
+                     elsif W = "rs" or else W = "sr" then
+                        Add (2);
+                     elsif W = "wl" or else W = "lw" then
+                        Add (4);
+                     elsif W = "ws" or else W = "sw" then
+                        Add (8);
+                     elsif W = "r" then
+                        Add (3);
+                     elsif W = "w" then
+                        Add (12);
+                     elsif W = "l" then
+                        Add (5);
+                     elsif W = "s" then
+                        Add (10);
+                     else
+                        Fail ("unknown fence word '" & W & "'");
+                     end if;
+                  end;
+               end loop;
+               Expect (P_LParen);
+               Expect (P_RParen);
+               for K in Props'Range loop
+                  if Props (K) then
+                     Mask := Mask + 2 ** K;
+                  end if;
+               end loop;
+               N.Sym := (if Mask = 0 then 15 else Mask);
+               return Add (N);
+            end;
 
          when others =>
             if Statements.Starts_Control then
@@ -355,7 +405,19 @@ package body Expressions is
                         & "' is not associative");
                end if;
                if Op = P_Cas then
-                  Unimplemented ("compare-and-swap (§8.6)");
+                  --  target >.< expected then new (§8.6)
+                  declare
+                     N : Node := Fresh (N_Cas);
+                  begin
+                     Advance;
+                     N.A := Left;
+                     N.B := Parse_Binary (B.Power + 1);
+                     Expect (K_Then);
+                     N.C := Parse_Binary (B.Power + 1);
+                     Left := Add (N);
+                  end;
+                  Last_Non := B.Power;
+                  goto Next;
                end if;
                declare
                   N : Node := Fresh
@@ -370,6 +432,7 @@ package body Expressions is
                Last_Non := (if B.Kind = Non_Assoc then B.Power else 0);
             end;
          end if;
+         <<Next>>
       end loop;
       return Left;
    end Parse_Binary;

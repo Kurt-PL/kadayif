@@ -559,14 +559,19 @@ package body Check is
    --  §8.2.1의 형태는 모든 조합을 허용한다. atomic은 아직 다루지 않는다.
    function Valid_Mods (N : Node_Id; T : Tribe; M : Modifiers)
                         return Boolean is
-      pragma Unreferenced (T);
+      pragma Unreferenced (N, T, M);
    begin
-      if M.Atomic then
-         Unimplemented (N, "atomic references (§8.4)");
-         return False;
-      end if;
       return True;
    end Valid_Mods;
+
+   --  atomic bound (§9.7.6): 복사할 수 있고, 이 기계의 atomicity set
+   --  {(1, 1), (2, 2), (4, 4), (8, 8)}에 크기가 같고 정렬이 T'align을
+   --  나누는 쌍이 있다. transactionality set도 같다 (LSE의 cas).
+   function Is_Atomic_Type (T : Type_Id) return Boolean is
+     (Kind (T) not in Ty_Error | Ty_Void | Ty_Never | Ty_Param | Ty_Dyn
+      and then Is_Copyable (T)
+      and then KSA.Size (T) in 1 | 2 | 4 | 8
+      and then KSA.Align (T) mod KSA.Size (T) = 0);
 
    --  §8.1: exclusive 참조 타입이거나 그것을 구성으로 가진 타입
    function Has_Exclusive (T : Type_Id) return Boolean is
@@ -625,16 +630,39 @@ package body Check is
    type Referent_Check is record
       Node   : Node_Id;
       Target : Type_Id;
+      Atomic : Boolean := False;   --  atomic 참조의 referent 검사
+      Slice  : Boolean := False;
    end record;
    package Referent_Vectors is new Ada.Containers.Vectors
      (Positive, Referent_Check);
    Deferred_Referents : Referent_Vectors.Vector;
    Composites_Ready   : Boolean := False;
 
+   --  §8.4.1: atomic 참조의 referent (slice가 아니면), 그리고 배열이면
+   --  그 원소가 atomic을 만족해야 한다
+   procedure Check_Atomic_Referent (N : Node_Id; Target : Type_Id;
+                                    Slice : Boolean) is
+   begin
+      if not Composites_Ready then
+         Deferred_Referents.Append (Referent_Check'(N, Target, True, Slice));
+      elsif Kind (Target) = Ty_Error then
+         null;
+      elsif not Slice and then not Is_Atomic_Type (Target) then
+         Error (N, "the referent type of an atomic reference shall satisfy"
+                & " 'atomic', and " & Quote (Target) & " does not");
+      elsif (Slice or else Kind (Target) = Ty_Array)
+        and then not Is_Atomic_Type
+                       (if Slice then Target else Get (Target).Target)
+      then
+         Error (N, "the element type of an atomic reference to an array"
+                & " shall satisfy 'atomic'");
+      end if;
+   end Check_Atomic_Referent;
+
    procedure Check_Shared_Referent (N : Node_Id; Target : Type_Id) is
    begin
       if not Composites_Ready then
-         Deferred_Referents.Append (Referent_Check'(N, Target));
+         Deferred_Referents.Append (Referent_Check'(N, Target, False, False));
       elsif Has_Exclusive (Target) then
          Error (N, "the referent type of a shared reference shall not be"
                 & " or have an exclusive reference type");
@@ -691,6 +719,9 @@ package body Check is
                end if;
                if T = Shared then
                   Check_Shared_Referent (N, Target);
+               end if;
+               if M.Atomic then
+                  Check_Atomic_Referent (N, Target, R.Kind = N_Slice_Type);
                end if;
                Rec.Kind := (if R.Kind = N_Slice_Type then Ty_Slice
                             else Ty_Ref);
@@ -1636,7 +1667,11 @@ package body Check is
 
       Composites_Ready := True;
       for D of Deferred_Referents loop
-         Check_Shared_Referent (D.Node, D.Target);
+         if D.Atomic then
+            Check_Atomic_Referent (D.Node, D.Target, D.Slice);
+         else
+            Check_Shared_Referent (D.Node, D.Target);
+         end if;
       end loop;
       Deferred_Referents.Clear;
 
@@ -2905,6 +2940,7 @@ package body Check is
                   Require_Airside
                     (N, "dereferencing an unmanaged reference");
                elsif Get (T).Ref_Tribe = Shared and then Get (T).Mods.Mut
+                 and then not Get (T).Mods.Atomic
                  and then not No_Access.Contains (N)
                then
                   --  §8.1: 공유 mut 참조를 거친 접근
@@ -2915,13 +2951,24 @@ package body Check is
             end;
 
          when P_Amp | P_Dollar | P_Percent =>
-            return Check_Reference (N);
+            declare
+               RT : constant Type_Id := Check_Reference (N);
+            begin
+               if Kind (RT) = Ty_Ref and then Get (RT).Mods.Atomic then
+                  Check_Atomic_Referent (N, Get (RT).Target, False);
+               end if;
+               return RT;
+            end;
 
          when others =>
             Error (N, "unknown unary operator");
             return Error_Type;
       end case;
    end Check_Unary;
+
+   --  레지스터 하나에 담기지 않는 값 (정수·참조가 아닌 것)
+   function Is_Aggregate_Value (T : Type_Id) return Boolean is
+     (Kind (T) not in Ty_Int | Ty_Ref | Ty_Fn);
 
    function Is_Unmanaged_Ref (T : Type_Id) return Boolean is
      (Kind (T) in Ty_Ref | Ty_Slice and then Get (T).Ref_Tribe = Unmanaged
@@ -3400,6 +3447,12 @@ package body Check is
          Check_Against (R.B, L);
       elsif R.Op in P_Plus_Eq | P_Minus_Eq and then Is_Unmanaged_Ref (L) then
          Check_Against (R.B, Uaddr);   --  §8.5
+      elsif Kind (R.A) = N_Unary and then Get (R.A).Op = P_Star
+        and then Kind (Type_Of (Get (R.A).A)) = Ty_Ref
+        and then Get (Type_Of (Get (R.A).A)).Mods.Atomic
+      then
+         Error (N, "an access through an atomic reference shall be a load,"
+                & " a store, or a compare-and-swap of its referent (§8.4)");
       else
          if Kind (L) /= Ty_Error and then not Int_Like (L) then
             Error (N, "operands of '" & Spelling (R.Op)
@@ -3506,8 +3559,14 @@ package body Check is
             null;  --  참조를 만들 뿐 접근하지 않는다
          elsif Get (Base).Ref_Tribe = Unmanaged then
             Require_Airside (N, "an access through an unmanaged reference");
-         elsif Get (Base).Ref_Tribe = Shared and then Get (Base).Mods.Mut then
+         elsif Get (Base).Ref_Tribe = Shared and then Get (Base).Mods.Mut
+           and then not Get (Base).Mods.Atomic
+         then
             Require_Airside (N, "an access through a shared mut reference");
+         end if;
+         if Get (Base).Mods.Atomic and then not No_Access.Contains (N) then
+            Error (N, "an access through an atomic reference shall be a load,"
+                   & " a store, or a compare-and-swap of its referent (§8.4)");
          end if;
          Base := Get (Base).Target;
       end if;
@@ -4898,6 +4957,45 @@ package body Check is
       T : Type_Id := Void;
    begin
       case R.Kind is
+         when N_Fence =>
+            T := Void;   --  §8.4.2
+
+         when N_Cas =>
+            --  target >.< expected then new (§8.6)
+            declare
+               TT : constant Type_Id := Check_Expr (R.A, No_Type);
+               RT : Type_Id := Error_Type;
+            begin
+               if Kind (TT) = Ty_Ref and then Get (TT).Mods.Atomic
+                 and then Get (TT).Mods.Mut
+               then
+                  RT := Get (TT).Target;
+                  if Get (TT).Ref_Tribe = Unmanaged then
+                     Require_Airside (N, "a compare-and-swap through an"
+                                      & " unmanaged reference");
+                  end if;
+               elsif Kind (TT) /= Ty_Error then
+                  Error (R.A, "the target of a compare-and-swap shall be an"
+                         & " atomic reference carrying 'mut', not "
+                         & Quote (TT));
+               end if;
+               Check_Against (R.B, RT);
+               Check_Against (R.C, RT);
+               if Kind (RT) = Ty_Error then
+                  T := Error_Type;
+               elsif not Is_Atomic_Type (RT) then
+                  Error (N, "the referent type of a compare-and-swap shall"
+                         & " satisfy 'transact'");
+                  T := Error_Type;
+               elsif Has_Refs (RT) or else Is_Aggregate_Value (RT) then
+                  Unimplemented (N, "compare-and-swap of " & Quote (RT)
+                                 & " (§8.6)");
+                  T := Error_Type;
+               else
+                  T := Verdict (RT, RT);
+               end if;
+            end;
+
          when N_Const_Block =>
             --  번역 시점에 평가하는 블록: 그 값은 express로 (§6.11, §7.8)
             T := Check_Expr (R.A, Expected);

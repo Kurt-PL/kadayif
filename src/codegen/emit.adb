@@ -371,7 +371,7 @@ package body Emit is
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
                when N_Construct | N_Anon | N_Wild_Construct | N_Call
-                  | N_Array_Con | N_Repeat =>
+                  | N_Array_Con | N_Repeat | N_Cas =>
                   if Needs_Destroy (Type_Of (N))
                     and then not Is_Aggregate (Type_Of (N))
                   then
@@ -2348,6 +2348,13 @@ package body Emit is
          T   : constant Type_Id := Type_Of (N);
       begin
          Check_Temp (N, R);
+         if Rec.Kind = N_Unary and then Rec.Op = P_Star
+           and then Kind (Type_Of (Rec.A)) = Ty_Ref
+           and then Types.Get (Type_Of (Rec.A)).Mods.Atomic
+           and then Is_Aggregate (T)
+         then
+            Unimplemented (N, "atomic accesses to composite values (§8.4)");
+         end if;
          if R > 0 and then Spill_Slots.Contains (N) then
             --  문을 담은 구성은 Temp 0부터 쓴다: 살아 있는 임시값을
             --  프레임에 내려 둔다
@@ -2462,6 +2469,30 @@ package body Emit is
 
             when N_Anon =>
                Construct_Anon (N, R);
+
+            when N_Cas =>
+               --  joint access (§8.6): 읽은 값과 성패를 verdict로
+               declare
+                  RT   : constant Type_Id :=
+                    Types.Get (Type_Of (Rec.A)).Target;
+                  S    : constant Scalar := Shape (N, RT);
+               begin
+                  Check_Temp (N, R + 3);
+                  Value (Rec.A, R);
+                  Value (Rec.B, R + 1);
+                  Value (Rec.C, R + 2);
+                  M.Move (R + 3, R + 1);
+                  M.Compare_Swap (R + 1, R + 2, R, S.Size);
+                  M.Normalize (R + 1, S);
+                  M.Compare_And_Set (R + 3, R + 1, R + 3, Eq);
+                  M.Frame_Address (R, Node_Temps (N));
+                  M.Store_Field (R + 3, R, 0, Shape (N, KSA.Disc_Type (T)));
+                  M.Store_Field (R + 1, R, KSA.Variant_Field_Offset (T, 1, 1),
+                                 S);
+               end;
+
+            when N_Fence =>
+               null;
 
             when N_Const_Block =>
                --  번역 시점에 평가한 값 (§6.11)
@@ -2771,6 +2802,13 @@ package body Emit is
          Place : constant Node := Get (Rec.A);
          T     : constant Type_Id := Type_Of (Rec.A);
       begin
+         if Place.Kind = N_Unary and then Place.Op = P_Star
+           and then Kind (Type_Of (Place.A)) = Ty_Ref
+           and then Types.Get (Type_Of (Place.A)).Mods.Atomic
+           and then Is_Aggregate (T)
+         then
+            Unimplemented (N, "atomic accesses to composite values (§8.4)");
+         end if;
          if Needs_Destroy (T) then
             --  저장은 있던 값을 먼저 소멸한다. 비관리 참조를 거친 저장은
             --  아무것도 소멸하지 않는다 (§8.7).
@@ -3158,6 +3196,17 @@ package body Emit is
 
             when N_Const_Block =>
                null;   --  번역 시점에 평가했다
+            when N_Fence =>
+               --  번역 순서 펜스는 이 구현이 τ 연산을 옮기지 않으므로 할
+               --  일이 없다 (§8.4.2)
+               if Rec.Op = K_Guard then
+                  M.Fence ((Relay_Loads  => Rec.Sym / 1 mod 2 = 1,
+                            Relay_Stores => Rec.Sym / 2 mod 2 = 1,
+                            Hold_Loads   => Rec.Sym / 4 mod 2 = 1,
+                            Hold_Stores  => Rec.Sym / 8 mod 2 = 1));
+               end if;
+            when N_Cas =>
+               Value (N, 0);
             when N_Eval_Cond =>
                if Helper and then Rec.Op = K_Xlat then
                   Effect (Rec.B);

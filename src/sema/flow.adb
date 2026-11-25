@@ -510,8 +510,13 @@ package body Flow is
             when N_Repeat =>
                Walk (R.A, S);
 
-            when N_Const_Block =>
+            when N_Const_Block | N_Fence =>
                null;   --  번역 시점에 따로 평가한다 (§6.11)
+
+            when N_Cas =>
+               Walk (R.A, S);
+               Walk (R.B, S);
+               Walk (R.C, S);
 
             when N_Eval_Cond =>
                declare

@@ -1,0 +1,6 @@
+error - the referent type of an atomic reference shall satisfy 'atomic', and 'big' does not at test/cases/atomics_err.kr on 4:10
+error - the referent type of an atomic reference shall satisfy 'atomic', and 'pair' does not at test/cases/atomics_err.kr on 6:10
+error - an access through an atomic reference shall be a load, a store, or a compare-and-swap of its referent (§8.4) at test/cases/atomics_err.kr on 6:41
+error - an access through an atomic reference shall be a load, a store, or a compare-and-swap of its referent (§8.4) at test/cases/atomics_err.kr on 8:32
+error - the target of a compare-and-swap shall be an atomic reference carrying 'mut', not '&atomic si4' at test/cases/atomics_err.kr on 10:33
+error - the target of a compare-and-swap shall be an atomic reference carrying 'mut', not '$mut si4' at test/cases/atomics_err.kr on 12:30

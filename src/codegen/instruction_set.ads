@@ -95,6 +95,18 @@ package Instruction_Set is
      (M : in out ISA; Dst, Src : Temp; Value : Natural) is abstract;
 
    --  데이터 레이블의 주소
+   --  실행 순서 펜스 (§8.4.2): 성질 집합에 맞는 가장 값싼 장벽
+   type Fence_Properties is record
+      Relay_Loads, Relay_Stores, Hold_Loads, Hold_Stores : Boolean := False;
+   end record;
+   procedure Fence (M : in out ISA; P : Fence_Properties) is abstract;
+
+   --  비교 후 교환 (§8.6): Addr가 가리키는 Size 셀을 Expected와 비교해
+   --  같으면 New를 쓴다. Expected에는 읽은 값이 남는다.
+   procedure Compare_Swap
+     (M : in out ISA; Expected, New_Value, Addr : Temp; Size : Positive)
+   is abstract;
+
    --  가져온 서브루틴의 주소 (§5.10)
    procedure Import_Address (M : in out ISA; Dst : Temp; Symbol : String)
    is abstract;

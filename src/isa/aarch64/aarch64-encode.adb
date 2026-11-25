@@ -70,6 +70,20 @@ package body AArch64.Encode is
      ((if Signed then 16#9B40_7C00# else 16#9BC0_7C00#)
       or Shift_Left (W (Rm), 16) or Operands (Rd, Rn));
 
+   function Dmb (Kind : Natural) return Word is
+     (case Kind is
+        when 0 => 16#D503_3BBF#,
+        when 1 => 16#D503_39BF#,
+        when others => 16#D503_3ABF#);
+
+   function Cas (Size : Positive; Rs, Rt, Rn : Reg) return Word is
+     ((case Size is
+          when 1 => 16#08A0_7C00#,
+          when 2 => 16#48A0_7C00#,
+          when 4 => 16#88A0_7C00#,
+          when others => 16#C8A0_7C00#)
+      or Shift_Left (W (Rs), 16) or Shift_Left (W (Rn), 5) or W (Rt));
+
    --  64비트 비트마스크 즉치값: N=1, immr=0, imms=Width-1
    function And_Low_Mask (Rd, Rn : Reg; Width : Positive) return Word is
      (16#9240_0000# or Shift_Left (W (Width - 1), 10) or Operands (Rd, Rn));

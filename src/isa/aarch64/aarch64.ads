@@ -60,6 +60,10 @@ package AArch64 is
    overriding procedure Add_Immediate
      (M : in out Machine; Dst, Src : Temp; Value : Natural);
 
+   overriding procedure Fence (M : in out Machine; P : Fence_Properties);
+   overriding procedure Compare_Swap
+     (M : in out Machine; Expected, New_Value, Addr : Temp;
+      Size : Positive);
    overriding procedure Import_Address
      (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Data_Address
