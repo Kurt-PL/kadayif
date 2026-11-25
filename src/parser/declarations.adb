@@ -123,9 +123,15 @@ package body Declarations is
                end if;
                Expect (P_Semi);
                if Peek = P_Question then
-                  Unimplemented ("inferred array length (§5.7)");
+                  declare
+                     H : constant Node := Fresh (N_Infer_Type);
+                  begin
+                     Advance;
+                     N.B := Add (H);
+                  end;
+               else
+                  N.B := Expressions.Parse_Expression;
                end if;
-               N.B := Expressions.Parse_Expression;
                Expect (P_RBracket);
                return Add (N);
             end;

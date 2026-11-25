@@ -507,7 +507,10 @@ package body Flow is
                   Walk (R.B, S);
                end if;
 
-            when N_Call | N_Construct | N_Anon | N_Block =>
+            when N_Repeat =>
+               Walk (R.A, S);
+
+            when N_Call | N_Construct | N_Anon | N_Block | N_Array_Con =>
                if R.Kind = N_Call then
                   Walk (R.A, S);
                end if;

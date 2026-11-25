@@ -84,7 +84,8 @@ package body Emit is
 
    function Class_Of (T : Type_Id) return Class is
      (case Kind (T) is
-        when Ty_Void | Ty_Never | Ty_Error | Ty_Param | Ty_Dyn => Nothing,
+        when Ty_Void | Ty_Never | Ty_Error | Ty_Param | Ty_Dyn | Ty_Hole =>
+          Nothing,
         when Ty_Ref =>
           (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
         when Ty_Int | Ty_Fn => Scalar_Class,
@@ -357,7 +358,8 @@ package body Emit is
                   if R.P /= No_Node or else R.D /= No_Node then
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
-               when N_Construct | N_Anon | N_Wild_Construct | N_Call =>
+               when N_Construct | N_Anon | N_Wild_Construct | N_Call
+                  | N_Array_Con | N_Repeat =>
                   if Needs_Destroy (Type_Of (N))
                     and then not Is_Aggregate (Type_Of (N))
                   then
@@ -986,6 +988,14 @@ package body Emit is
                   Value (N, R);
                end if;
             when N_Field =>
+               if Kind (Type_Of (Rec.A)) = Ty_Slice then
+                  --  slice 참조 객체의 .ptr, .len (§8.2.5)
+                  Address (Rec.A, R);
+                  if Idents.Image (Rec.Name) = "len" then
+                     M.Add_Immediate (R, R, 8);
+                  end if;
+                  return;
+               end if;
                declare
                   Base_T : constant Type_Id := Type_Of (Rec.A);
                   Target : constant Type_Id :=
@@ -2402,6 +2412,44 @@ package body Emit is
             when N_Anon =>
                Construct_Anon (N, R);
 
+            when N_Array_Con | N_Repeat =>
+               --  원소는 위치 × 원소 크기에 (§5.7, §6.2.5)
+               declare
+                  E_T  : constant Type_Id := Types.Get (T).Target;
+                  Size : constant Natural := KSA.Size (E_T);
+               begin
+                  Check_Temp (N, R + 3);
+                  M.Frame_Address (R, Node_Temps (N));
+                  if Rec.Kind = N_Array_Con then
+                     for I in 1 .. Rec.List.Count loop
+                        Store_Value (Item (Rec.List, I), R, (I - 1) * Size,
+                                     R + 1);
+                     end loop;
+                  elsif Types.Get (T).Length = 0 or else Size = 0 then
+                     Effect (Rec.A);
+                  else
+                     --  초기식을 한 번 평가해 모든 원소에 복사한다
+                     declare
+                        Again : constant Label := M.New_Label;
+                     begin
+                        Value (Rec.A, R + 1);
+                        M.Move (R + 2, R);
+                        M.Load_Immediate
+                          (R + 3, Interfaces.Unsigned_64
+                                    (Size * Types.Get (T).Length));
+                        M.Arith (Add, R + 3, R + 2, R + 3, Word);
+                        M.Place (Again);
+                        if Is_Aggregate (E_T) then
+                           M.Copy_Memory (R + 2, R + 1, Size);
+                        else
+                           M.Store_Field (R + 1, R + 2, 0, Shape (N, E_T));
+                        end if;
+                        M.Add_Immediate (R + 2, R + 2, Size);
+                        M.Compare_And_Branch (R + 2, R + 3, Lo, Again);
+                     end;
+                  end if;
+               end;
+
             when N_Unwritten =>
                if Is_Aggregate (T) then
                   M.Frame_Address (R, Node_Temps (N));
@@ -3037,6 +3085,13 @@ package body Emit is
 
             when N_Int_Lit | N_Char_Lit | N_String_Lit | N_Name =>
                null;
+
+            when N_Array_Con =>
+               for I in 1 .. Rec.List.Count loop
+                  Effect (Item (Rec.List, I));
+               end loop;
+            when N_Repeat =>
+               Effect (Rec.A);
 
             when N_Construct =>
                if Class_Of (Type_Of (N)) = Nothing then

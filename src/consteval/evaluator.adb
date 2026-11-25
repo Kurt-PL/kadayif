@@ -197,6 +197,16 @@ package body Evaluator is
             null;
          when N_Construct =>
             Eval_Construct (E, T, Offset, Cells);
+         when N_Array_Con =>
+            for I in 1 .. R.List.Count loop
+               Eval (Item (R.List, I), Get (T).Target,
+                     Offset + (I - 1) * KSA.Size (Get (T).Target), Cells);
+            end loop;
+         when N_Repeat =>
+            for I in 1 .. Get (T).Length loop
+               Eval (R.A, Get (T).Target,
+                     Offset + (I - 1) * KSA.Size (Get (T).Target), Cells);
+            end loop;
          when N_Anon =>
             for I in 1 .. R.List.Count loop
                Eval (Item (R.List, I), Get (T).Params (I),

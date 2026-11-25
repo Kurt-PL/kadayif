@@ -17,7 +17,7 @@ package body Types is
          return False;
       end if;
       case L.Kind is
-         when Ty_Error | Ty_Void | Ty_Never =>
+         when Ty_Error | Ty_Void | Ty_Never | Ty_Hole =>
             return True;
          when Ty_Int =>
             return L.Signed = R.Signed and then L.Cells = R.Cells
@@ -217,7 +217,7 @@ package body Types is
       case R.Kind is
          when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn =>
             return True;
-         when Ty_Dyn =>
+         when Ty_Dyn | Ty_Hole =>
             return False;  --  protocol 타입은 복사할 수 없다 (§9.6)
          when Ty_Param =>
             --  bound가 보장할 때만 (§9.7)
@@ -317,7 +317,11 @@ package body Types is
             return Tribe_Image (R.Ref_Tribe) & Mods_Image (R.Mods)
               & "[" & Image (R.Target) & "]";
          when Ty_Array =>
-            return "[" & Image (R.Target) & "; " & Trim (R.Length) & "]";
+            return "[" & Image (R.Target) & "; "
+              & (if R.Length = Hole_Length then "?" else Trim (R.Length))
+              & "]";
+         when Ty_Hole =>
+            return "?";
          when Ty_Verdict =>
             return "verdict[" & Image (R.Pass) & ", " & Image (R.Fail)
               & "]";
@@ -388,6 +392,70 @@ package body Types is
    function Template_Of (T : Type_Id) return Type_Id is
      (if Kind (T) = Ty_Composite and then Info (T).Template /= 0
       then Composite_Type (Info (T).Template) else T);
+
+   function Hole return Type_Id is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Hole;
+      return Make (R);
+   end Hole;
+
+   function Is_Partial (T : Type_Id) return Boolean is
+   begin
+      if T = No_Type then
+         return False;
+      end if;
+      declare
+         R : constant Type_Rec := Get (T);
+      begin
+         case R.Kind is
+            when Ty_Hole =>
+               return True;
+            when Ty_Array =>
+               return R.Length = Hole_Length or else Is_Partial (R.Target);
+            when Ty_Ref | Ty_Slice =>
+               return Is_Partial (R.Target);
+            when Ty_Anon =>
+               return (for some P of R.Params => Is_Partial (P));
+            when Ty_Verdict =>
+               return Is_Partial (R.Pass) or else Is_Partial (R.Fail);
+            when others =>
+               return False;
+         end case;
+      end;
+   end Is_Partial;
+
+   function Fills (P, T : Type_Id) return Boolean is
+   begin
+      if P = T then
+         return True;
+      elsif Kind (P) = Ty_Hole then
+         return Kind (T) not in Ty_Void | Ty_Never | Ty_Error;
+      elsif Kind (P) /= Kind (T) then
+         return False;
+      end if;
+      declare
+         A : constant Type_Rec := Get (P);
+         B : constant Type_Rec := Get (T);
+      begin
+         case A.Kind is
+            when Ty_Array =>
+               return Fills (A.Target, B.Target)
+                 and then (A.Length = Hole_Length or else A.Length = B.Length);
+            when Ty_Ref | Ty_Slice =>
+               return A.Ref_Tribe = B.Ref_Tribe and then A.Mods = B.Mods
+                 and then Fills (A.Target, B.Target);
+            when Ty_Anon =>
+               return Natural (A.Params.Length) = Natural (B.Params.Length)
+                 and then (for all I in 1 .. Natural (B.Params.Length) =>
+                             Fills (A.Params (I), B.Params (I)));
+            when Ty_Verdict =>
+               return Fills (A.Pass, B.Pass) and then Fills (A.Fail, B.Fail);
+            when others =>
+               return False;
+         end case;
+      end;
+   end Fills;
 
    function Dyn_Type (Protocol : Natural; Name : Idents.Ident) return Type_Id
    is

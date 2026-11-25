@@ -135,7 +135,7 @@ package body KSA is
       R : constant Type_Rec := Get (T);
    begin
       case R.Kind is
-         when Ty_Error => return 1;
+         when Ty_Error | Ty_Hole => return 1;
          when Ty_Void | Ty_Never => return 0;
          when Ty_Int => return R.Cells;
          when Ty_Ref =>
@@ -174,7 +174,7 @@ package body KSA is
       R : constant Type_Rec := Get (T);
    begin
       case R.Kind is
-         when Ty_Error => return 1;
+         when Ty_Error | Ty_Hole => return 1;
          when Ty_Void | Ty_Never => return 0;
          when Ty_Int => return R.Cells;
          when Ty_Ref | Ty_Fn | Ty_Slice => return Reference_Cells;

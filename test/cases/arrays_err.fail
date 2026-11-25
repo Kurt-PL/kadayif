@@ -1,0 +1,7 @@
+error - expected 'si4', found 'ui1' at test/cases/arrays_err.kr on 2:27
+error - the element type of this empty array construction cannot be determined at test/cases/arrays_err.kr on 3:19
+error - a repeat construction shall have a copyable element type, not 'h' at test/cases/arrays_err.kr on 4:19
+error - expected '[si4; ?]', found '[ui1; 1]' at test/cases/arrays_err.kr on 5:29
+error - '[si4; 1]' has no field '0' at test/cases/arrays_err.kr on 6:41
+error - expected '[si4; 2]', found '[si4; 3]' at test/cases/arrays_err.kr on 7:29
+error - a store through a field of a managed wide reference shall not appear at test/cases/arrays_err.kr on 8:50

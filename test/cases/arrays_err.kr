@@ -1,0 +1,8 @@
+struct h { v: si4 }
+fn f1() { let a = [1~si4, 2~ui1]; }
+fn f2() { let b = []; }
+fn f3() { let c = [h.{ .v = 1~si4 }; 2]; }
+fn f4() { let d: [si4; ?] = [1~ui1]; }
+fn f5() { let arr = [1~si4]; let v = arr.0; }
+fn f6() { let e: [si4; 2] = [1~si4, 2~si4, 3~si4]; }
+fn f(arr: &[si4; 2]) { let mut s: &[si4] = arr; s.len = 1~uaddr; }

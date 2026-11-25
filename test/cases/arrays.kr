@@ -1,0 +1,46 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+// slice를 따라 더한다 (§8.2.5, §8.5)
+fn sum(s: &[si4]) -> si4 {
+    let mut p: %si4 = s.ptr;
+    let mut i: uaddr = 0;
+    let mut acc: si4 = 0~si4;
+    while i < s.len {
+        airside { acc += *p; }
+        p += 1;
+        i += 1;
+    }
+    return acc;
+}
+
+static table: [si4; 4] = [1~si4, 2~si4, 3~si4, 4~si4];
+static zeros: [ui1; 3] = [0~ui1; 3];
+
+struct pt { x: si4, y: si4 } with copyable;
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a: [si4; 3] = [10~si4, 20~si4, 30~si4];
+    show(sum(&a) as saddr);                     // 60
+    let b: [si4; ?] = [1~si4, 2~si4, 3~si4, 4~si4, 5~si4];
+    show(b.len as saddr);                       // 5
+    show(sum(&b) as saddr);                     // 15
+    let z = [7~si4; 100];
+    show(sum(&z) as saddr);                     // 700
+    show(sum(&table) as saddr);                 // 10
+    show(zeros.len as saddr);                   // 3
+    let ps = [pt.{ .x = 1~si4, .y = 2~si4 }; 3];
+    let mut q: %pt = ps.ptr;
+    q += 2;
+    airside { show(((*q).x + (*q).y) as saddr); }   // 3
+    let e: [si4; 0] = [];
+    show(e.len as saddr);                       // 0
+    let w: ? = 9~si4;
+    show(w as saddr);                           // 9
+    return 0;
+}

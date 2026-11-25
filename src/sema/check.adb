@@ -656,6 +656,9 @@ package body Check is
       return Dyn_Type (Natural (S), Symbols.Get (S).Name);
    end Dyn_Of;
 
+   --  let·static의 타입 주석 안에서만 '?'를 받는다 (§5.12)
+   Allow_Holes : Boolean := False;
+
    function Resolve_Type (N : Node_Id) return Type_Id is
       R : constant Node := Get (N);
    begin
@@ -696,6 +699,9 @@ package body Check is
             declare
                Elem : constant Type_Id := Resolve_Type (R.A);
             begin
+               if Kind (R.B) = N_Infer_Type and then Allow_Holes then
+                  return Array_Of (Elem, Hole_Length);
+               end if;
                if Kind (R.B) /= N_Int_Lit or else Get (R.B).A /= No_Node
                then
                   Unimplemented
@@ -725,6 +731,9 @@ package body Check is
                return Anon (Fields);
             end;
          when N_Infer_Type =>
+            if Allow_Holes then
+               return Hole;
+            end if;
             Unimplemented (N, "the inferred type '?' (§5.12)");
             return Error_Type;
          when others =>
@@ -732,6 +741,17 @@ package body Check is
             return Error_Type;
       end case;
    end Resolve_Type;
+
+   --  let·static의 타입 주석: '?'를 받는다. 전부 '?'면 No_Type (생략과
+   --  같다, §5.12).
+   function Annotation (N : Node_Id) return Type_Id is
+      T : Type_Id;
+   begin
+      Allow_Holes := True;
+      T := Resolve_Type (N);
+      Allow_Holes := False;
+      return (if Kind (T) = Ty_Hole then No_Type else T);
+   end Annotation;
 
    ---------------------------------------------------------------------
    --  선언 수집 (§10.2 3단계)
@@ -2090,6 +2110,14 @@ package body Check is
          when N_Field =>
             if Kind (Type_Of (R.A)) in Ty_Array then
                Error (N, "a projection is a value");
+            elsif Kind (Type_Of (R.A)) = Ty_Slice then
+               --  비관리 slice 참조의 필드만 다중 대입이다 (§8.2.5)
+               if Get (Type_Of (R.A)).Ref_Tribe /= Unmanaged then
+                  Error (N, "a store through a field of a managed wide"
+                         & " reference shall not appear");
+               else
+                  Check_Place (R.A);
+               end if;
             elsif R.Sym /= 0 and then not Storable (N) then
                if Through_Mut_Field (N) then
                   --  airside에서만 다중 대입 필드다 (§4.6.1, §6.3.2)
@@ -3268,6 +3296,20 @@ package body Check is
                null;
          end case;
          return Target;
+      elsif Kind (Source) = Ty_Slice and then Kind (Target) = Ty_Slice
+        and then Get (Source).Target = Get (Target).Target
+      then
+         --  slice 참조 사이: 원소 타입을 지킨다 (§8.2.3, §8.2.5)
+         case Ref_Conversion (Source, Target) is
+            when Forbidden =>
+               Error (N, Quote (Source) & " cannot become " & Quote (Target));
+               return Error_Type;
+            when Needs_Airside =>
+               Require_Airside (N, "this reference cast");
+            when Same | Landside =>
+               null;
+         end case;
+         return Target;
       elsif Source = Uaddr and then Kind (Target) = Ty_Ref then
          if Get (Target).Ref_Tribe /= Unmanaged then
             Error (N, "a cast from 'uaddr' reaches only an unmanaged"
@@ -3378,6 +3420,13 @@ package body Check is
          return Ref (Get (Base).Target, Unmanaged);
       elsif Kind (Base) in Ty_Array | Ty_Slice and then Name = "len" then
          return Uaddr;
+      end if;
+      if Kind (Base) in Ty_Array | Ty_Slice then
+         --  배열과 slice 참조에는 .ptr과 .len뿐이다 (§8.2.5)
+         Error (N, Quote (Base) & " has no field '"
+                & (if R.Name /= Idents.No_Ident then Name
+                   else To_String (R.Text)) & "'");
+         return Error_Type;
       end if;
       Unimplemented (N, "field expressions on " & Quote (Base) & " (§6.3.2)");
       return Error_Type;
@@ -4443,6 +4492,26 @@ package body Check is
       return Exhaustive;
    end Irrefutable;
 
+   --  주석 T 아래 초기식 E를 검사한다. 부분 타입이면 E가 채운 타입.
+   function Check_Annotated (E : Node_Id; T : Type_Id) return Type_Id is
+   begin
+      if not Is_Partial (T) then
+         Check_Against (E, T);
+         return T;
+      end if;
+      declare
+         V : constant Type_Id := Check_Expr (E, T);
+      begin
+         if Kind (V) = Ty_Error then
+            return V;
+         elsif not Fills (T, V) then
+            Error (E, "expected " & Quote (T) & ", found " & Quote (V));
+            return Error_Type;
+         end if;
+         return V;
+      end;
+   end Check_Annotated;
+
    --  패턴이 식별자 하나가 아닌 let (§4.3)
    procedure Check_Let_Pattern (N : Node_Id) is
       R  : constant Node := Get (N);
@@ -4453,9 +4522,8 @@ package body Check is
          Unimplemented (N, "deferred initialization through a pattern"
                         & " (§4.3, §5.12)");
          return;
-      elsif R.A /= No_Node then
-         T := Resolve_Type (R.A);
-         Check_Against (R.B, T);
+      elsif R.A /= No_Node and then Annotation (R.A) /= No_Type then
+         T := Check_Annotated (R.B, Annotation (R.A));
       else
          T := Check_Expr (R.B, No_Type);
       end if;
@@ -4502,7 +4570,13 @@ package body Check is
       end if;
       if R.B = No_Node then
          --  지연 초기화 (§4.3)
-         if R.A = No_Node then
+         if R.A /= No_Node and then Is_Partial (Annotation (R.A))
+           and then Annotation (R.A) /= No_Type
+         then
+            Unimplemented (N, "deferred initialization with a partly"
+                           & " inferred type (§5.12)");
+            T := Error_Type;
+         elsif R.A = No_Node or else Annotation (R.A) = No_Type then
             --  타입은 뒤따르는 대입에서 정해진다 (§5.12)
             declare
                Rep : constant Node_Id := Group_Of (N);
@@ -4536,9 +4610,8 @@ package body Check is
          else
             T := Resolve_Type (R.A);
          end if;
-      elsif R.A /= No_Node then
-         T := Resolve_Type (R.A);
-         Check_Against (R.B, T);
+      elsif R.A /= No_Node and then Annotation (R.A) /= No_Type then
+         T := Check_Annotated (R.B, Annotation (R.A));
       elsif Undetermined (R.B) then
          --  이용 지점이 타입을 정한다 (§5.12)
          T := No_Type;
@@ -4632,11 +4705,88 @@ package body Check is
    function Supplied (Target : Node_Id) return Type_Id is
      (if Supplies.Contains (Target) then Supplies (Target) else Never);
 
+   function Check_Expr_1 (N : Node_Id; Expected : Type_Id) return Type_Id;
+
+   --  부분 타입은 배열 구성에만 기대 타입으로 준다 (§5.12)
    function Check_Expr (N : Node_Id; Expected : Type_Id) return Type_Id is
+     (Check_Expr_1
+        (N, (if Expected = No_Type or else not Is_Partial (Expected)
+             then Expected
+             elsif Kind (N) in N_Array_Con | N_Repeat
+               and then Kind (Expected) = Ty_Array
+               and then not Is_Partial (Get (Expected).Target)
+             then Expected else No_Type)));
+
+   --  배열 길이: 번역 시점 상수인 정수 리터럴 (§5.7, §6.2.5)
+   function Array_Length (E : Node_Id) return Integer is
+   begin
+      if Kind (E) /= N_Int_Lit then
+         Unimplemented (E, "array lengths other than an integer literal"
+                        & " (§6.11)");
+         return -1;
+      end if;
+      Check_Against (E, Uaddr);
+      if Kind (Type_Of (E)) = Ty_Error then
+         return -1;
+      elsif Int_Value (E) > To_Big_Integer (Integer'Last - 1) then
+         Error (E, "array length out of range");
+         return -1;
+      end if;
+      return To_Integer (Int_Value (E));
+   end Array_Length;
+
+   function Check_Expr_1 (N : Node_Id; Expected : Type_Id) return Type_Id is
       R : constant Node := Get (N);
       T : Type_Id := Void;
    begin
       case R.Kind is
+         when N_Array_Con | N_Repeat =>
+            declare
+               Elem_E : constant Type_Id :=
+                 (if Expected /= No_Type and then Kind (Expected) = Ty_Array
+                  then Get (Expected).Target else No_Type);
+               Elem   : Type_Id := No_Type;
+               Len    : Integer;
+            begin
+               if R.Kind = N_Repeat then
+                  Len := Array_Length (R.B);
+                  Elem := Check_Expr (R.A, Elem_E);
+                  if Kind (Elem) /= Ty_Error and then not Is_Copyable (Elem)
+                  then
+                     Error (N, "a repeat construction shall have a copyable"
+                            & " element type, not " & Quote (Elem));
+                     Elem := Error_Type;
+                  end if;
+               else
+                  Len := R.List.Count;
+                  --  공통 타입: 정해진 원소가 먼저 정한다 (§5.12)
+                  for I in 1 .. R.List.Count loop
+                     if not Undetermined (Item (R.List, I)) then
+                        Elem := Check_Expr (Item (R.List, I), Elem_E);
+                        exit;
+                     end if;
+                  end loop;
+                  if Elem = No_Type and then R.List.Count > 0 then
+                     Elem := Check_Expr (Item (R.List, 1), Elem_E);
+                  end if;
+                  for I in 1 .. R.List.Count loop
+                     if Get (Item (R.List, I)).Ty = 0 then
+                        Check_Against (Item (R.List, I), Elem);
+                     end if;
+                  end loop;
+                  if R.List.Count = 0 then
+                     if Elem_E = No_Type then
+                        Error (N, "the element type of this empty array"
+                               & " construction cannot be determined");
+                        Elem := Error_Type;
+                     else
+                        Elem := Elem_E;
+                     end if;
+                  end if;
+               end if;
+               T := (if Len < 0 or else Kind (Elem) = Ty_Error
+                     then Error_Type else Array_Of (Elem, Len));
+            end;
          when N_Int_Lit =>
             T := Check_Int_Literal (N, Expected);
          when N_Char_Lit =>
@@ -5106,7 +5256,7 @@ package body Check is
       end case;
       Set_Type (N, T);
       return T;
-   end Check_Expr;
+   end Check_Expr_1;
 
    ---------------------------------------------------------------------
    --  도달성 (§2.4)
@@ -5185,9 +5335,8 @@ package body Check is
       end if;
       Fn_Ret := Void;
       Airside_Depth := 0;
-      if R.A /= No_Node then
-         T := Resolve_Type (R.A);
-         Check_Against (R.B, T);
+      if R.A /= No_Node and then Annotation (R.A) /= No_Type then
+         T := Check_Annotated (R.B, Annotation (R.A));
       else
          T := Check_Expr (R.B, No_Type);
       end if;

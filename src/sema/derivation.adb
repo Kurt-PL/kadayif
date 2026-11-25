@@ -905,6 +905,46 @@ package body Derivation is
                return Dst;
             end;
 
+         when N_Array_Con | N_Repeat =>
+            declare
+               Srcs     : Natural_Vectors.Vector;
+               Prefixes : Path_Vectors.Vector;
+               Len      : constant Natural := Get (T).Length;
+               One      : constant Natural :=
+                 (if R.Kind = N_Repeat then Lower (R.A) else 0);
+            begin
+               for I in 1 .. Len loop
+                  declare
+                     V : constant Natural :=
+                       (if R.Kind = N_Repeat then One
+                        else Lower (Item (R.List, I)));
+                  begin
+                     if V /= 0 and then I <= Max_Elements then
+                        Srcs.Append (V);
+                        Prefixes.Append
+                          (Natural_Vectors.To_Vector (Elem_Base + I, 1));
+                     end if;
+                  end;
+               end loop;
+               if Srcs.Is_Empty or else not Holds_Refs (T) then
+                  return 0;
+               elsif Len > Max_Elements then
+                  Diagnostics.Unimplemented
+                    (R.Pos, "chain rules of arrays of more than"
+                     & Max_Elements'Image & " elements that hold references"
+                     & " (§8.1.1)");
+                  return 0;
+               end if;
+               declare
+                  Dst : constant Natural := New_Reg;
+               begin
+                  Emit ((Op => Op_Compose, Node => N, Dst => Dst,
+                         Srcs => Srcs, Prefixes => Prefixes, Ty => T,
+                         others => <>));
+                  return Dst;
+               end;
+            end;
+
          when N_Construct | N_Anon =>
             declare
                Srcs     : Natural_Vectors.Vector;

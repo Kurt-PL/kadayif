@@ -1,0 +1,13 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let arr: [si4; 3] = [10~si4, 20~si4, 30~si4];
+    let mut u: %[si4] = %arr;
+    u.ptr = u.ptr + 1;
+    u.len = 2~uaddr;
+    let m: &[si4] = airside { express u as &[si4]; };
+    show(m.len as saddr);
+    airside { show(*m.ptr as saddr); }
+    let mut s: &[si4] = &arr;
+    return 0;
+}

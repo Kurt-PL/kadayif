@@ -158,7 +158,30 @@ package body Expressions is
             end;
 
          when P_LBracket =>
-            Unimplemented ("array construction (§6.2.5)");
+            --  array_construction, repeat_construction (§6.2.5)
+            declare
+               N     : Node := Fresh (N_Array_Con);
+               Items : Id_Vectors.Vector;
+            begin
+               Advance;
+               if not Skip (P_RBracket) then
+                  Items.Append (Parse_Expression);
+                  if Skip (P_Semi) then
+                     N.Kind := N_Repeat;
+                     N.A := Items.First_Element;
+                     N.B := Parse_Expression;
+                     Expect (P_RBracket);
+                     return Add (N);
+                  end if;
+                  while Skip (P_Comma) loop
+                     exit when Peek = P_RBracket;
+                     Items.Append (Parse_Expression);
+                  end loop;
+                  Expect (P_RBracket);
+               end if;
+               N.List := Make_List (Items);
+               return Add (N);
+            end;
          when P_Dot =>
             --  anon_struct_construction (§6.2.6)
             declare

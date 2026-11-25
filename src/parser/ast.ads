@@ -119,6 +119,8 @@ package AST is
                      --  F_Braces면 중괄호가 있다
       N_Field_Init,  --  Name, A: 식
       N_Anon,        --  List: 식 (익명 구조체 구성)
+      N_Array_Con,   --  List: 원소 식 (§6.2.5)
+      N_Repeat,      --  A: 초기식, B: 길이 (§6.2.5)
       N_Wild_Construct, --  A: N_Path
       N_Unwritten,   --  unwritten (§6.2.7)
       N_Block,       --  List: 블록 항목, Name: 레이블

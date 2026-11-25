@@ -23,7 +23,8 @@ package Types is
       Ty_Composite, --  선언된 struct, enum, contract
       Ty_Anon,      --  익명 구조체: 필드 타입은 Params
       Ty_Param,     --  타입 매개변수 (§4.10): 의미 분석에서 구별되는 열린 타입
-      Ty_Dyn);      --  protocol 타입 dyn P (§9.6): Index는 protocol의 심볼
+      Ty_Dyn,       --  protocol 타입 dyn P (§9.6): Index는 protocol의 심볼
+      Ty_Hole);     --  주석 안의 '?' (§5.12): 초기식이 채운다
 
    type Tribe is (Shared, Exclusive, Unmanaged);
 
@@ -169,6 +170,13 @@ package Types is
 
    --  열린 타입인가: 타입 매개변수가 나타난다
    function Is_Open (T : Type_Id) return Boolean;
+
+   --  '?'와 길이가 '?'인 배열 (§5.7, §5.12)
+   Hole_Length : constant Natural := Natural'Last;
+   function Hole return Type_Id;
+   function Is_Partial (T : Type_Id) return Boolean;
+   --  부분 타입 P를 T가 채우는가
+   function Fills (P, T : Type_Id) return Boolean;
 
    --  protocol 타입 dyn P (P는 protocol 선언의 심볼)
    function Dyn_Type (Protocol : Natural; Name : Idents.Ident) return Type_Id;
