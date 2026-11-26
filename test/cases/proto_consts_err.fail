@@ -1,0 +1,5 @@
+error - the constant 'max' of 'bounded' is not provided at test/cases/proto_consts_err.kr on 7:1
+error - 'min' shall have type 'ui2' at test/cases/proto_consts_err.kr on 8:23
+error - 'boxed' does not satisfy the bound that 'bounded' entails at test/cases/proto_consts_err.kr on 9:1
+error - 'bounded' declares no constant 'mid' at test/cases/proto_consts_err.kr on 10:63
+error - 'ui8' does not implant 'bounded' at test/cases/proto_consts_err.kr on 11:42

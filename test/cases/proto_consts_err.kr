@@ -1,0 +1,11 @@
+protocol bounded: copyable {
+    const min: selftype;
+    const max: selftype;
+}
+struct boxed { v: ui1 }
+fn drop_it(b: boxed) {}
+impl ui1 as bounded { const min: ui1 = 0; }
+impl ui2 as bounded { const min: ui1 = 0; const max: ui2 = 9; }
+impl boxed as bounded { const min = boxed.{ .v = 0 }; const max = boxed.{ .v = 1 }; }
+impl ui4 as bounded { const min: ui4 = 0; const max: ui4 = 1; const mid: ui4 = 0; }
+fn f() -> ui8 { return (ui8 impl bounded)::min; }

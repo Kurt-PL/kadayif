@@ -35,6 +35,11 @@ package Check is
    function Supers_Of (P : Natural) return Types.Type_Vectors.Vector;
    function Items_Of (P : Natural) return Types.Type_Vectors.Vector;
 
+   --  protocol의 implanted constant (§9.3)와 (T impl P)::c의 열린 T
+   function Has_Consts (P : Natural) return Boolean;
+   function Is_Proto_Const (S : Symbols.Symbol_Id) return Boolean;
+   function Qual_Self (N : AST.Node_Id) return Types.Type_Id;
+
    --  부동소수점 타입을 받은 리터럴(부동소수점·정수)의 비트 (§3.5)
    function Literal_Bits (N : AST.Node_Id)
      return Ada.Numerics.Big_Numbers.Big_Integers.Big_Integer;

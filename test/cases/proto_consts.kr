@@ -1,0 +1,31 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+pub protocol bounded: copyable {
+    const min: selftype;
+    const max: selftype;
+}
+
+impl ui1 as bounded {
+    const min: ui1 = 0;
+    const max: ui1 = !0~ui1;
+}
+
+impl ui2 as bounded {
+    const min = 0~ui2;
+    const max = 65535~ui2;
+}
+
+fn clamp[T: bounded + primitive](val: T) -> T {
+    let lo = (T impl bounded)::min;
+    let hi = (T impl bounded)::max;
+    return if val < lo then lo else if val > hi then hi else val;
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show((ui1 impl bounded)::max as saddr);        // 255
+    show((ui2 impl bounded)::max as saddr);        // 65535
+    show(clamp(7~ui1) as saddr);                   // 7
+    show(clamp(300~ui2) as saddr);                 // 300
+    return 0;
+}

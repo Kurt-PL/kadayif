@@ -52,7 +52,13 @@ package body Declarations is
                     ((if Peek = K_Super then "super" else "srcroot"));
                   Advance;
                when P_LParen =>
-                  Unimplemented ("qualified path segments (§10.7)");
+                  --  (T impl Protocol) (§10.7, §9.2.1)
+                  Advance;
+                  Seg.Kind := N_Qual_Segment;
+                  Seg.A := Parse_Type;
+                  Expect (K_Impl);
+                  Seg.B := Parse_Path (In_Type => True);
+                  Expect (P_RParen);
                when others =>
                   Fail ("expected path");
             end case;
@@ -1226,7 +1232,15 @@ package body Declarations is
                            declare
                               B : Node := Fresh (N_Bound);
                            begin
-                              B.A := Parse_Path (In_Type => True);
+                              if Peek in K_Numeric | K_Integer | K_Primitive
+                                       | K_Copyable | K_Variadic | K_Atomic
+                                       | K_Transact
+                              then
+                                 B.Name := Idents.Intern (Current_Text);
+                                 Advance;
+                              else
+                                 B.A := Parse_Path (In_Type => True);
+                              end if;
                               Bounds.Append (Add (B));
                            end;
                            exit when not Skip (P_Plus);
@@ -1241,17 +1255,32 @@ package body Declarations is
                      declare
                         D : constant Decorations := Parse_Decorations;
                      begin
-                        if Peek = K_Const
-                          or else (Peek = K_Pub and then Peek (1) = K_Const)
-                        then
-                           Unimplemented ("implanted constants of protocols"
-                                          & " (§9.3)");
-                        end if;
                         declare
                            Item_Pub : constant Boolean := Skip (K_Pub);
                         begin
-                           Items.Append (Parse_Subroutine (Is_Proto => False,
-                                                           Pub => Item_Pub));
+                           if Peek = K_Const then
+                              --  implanted_const (§9.3): 기본 식은 없어도
+                              --  된다
+                              declare
+                                 C : Node := Fresh (N_Static);
+                              begin
+                                 Advance;
+                                 C.Flags (F_Pub) := Item_Pub;
+                                 C.Flags (F_Const) := True;
+                                 C.Name := Take_Ident;
+                                 Expect (P_Colon);
+                                 C.A := Parse_Type;
+                                 if Skip (P_Eq) then
+                                    C.B := Expressions.Parse_Expression;
+                                 end if;
+                                 Expect (P_Semi);
+                                 Items.Append (Add (C));
+                              end;
+                           else
+                              Items.Append
+                                (Parse_Subroutine (Is_Proto => False,
+                                                   Pub => Item_Pub));
+                           end if;
                         end;
                         Decorate (Items.Last_Element, D);
                      end;

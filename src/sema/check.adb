@@ -60,7 +60,19 @@ package body Check is
       Self    : Type_Id := No_Type;
       Supers  : Type_Vectors.Vector;   --  protocol 심볼 번호
       Methods : Item_Maps.Map;         --  이름(Item_Key (0, 이름)) → 심볼
+      Consts  : Item_Maps.Map;         --  implanted constant (§9.3)
+      Builtins : Id_Vectors.Vector;    --  bound 목록의 내장 bound 이름
    end record;
+
+   --  protocol의 implanted constant → 그것을 주는 impl의 상수들, 그리고
+   --  (T impl P)::c에서 T가 열린 타입일 때 그 T (인스턴스에서 고른다)
+   package Sym_List_Maps is new Ada.Containers.Ordered_Maps
+     (Natural, Id_Vectors.Vector, "<", Id_Vectors."=");
+   Const_Impls : Sym_List_Maps.Map;
+   package Qual_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Type_Id);
+   Qual_Selves : Qual_Maps.Map;
+   --  impl의 상수에 주석이 없을 때 protocol이 정한 타입
+   Const_Expected : Qual_Maps.Map;
    package Protocol_Maps is new Ada.Containers.Ordered_Maps
      (Natural, Protocol_Info);
    Protocols : Protocol_Maps.Map;
@@ -93,6 +105,25 @@ package body Check is
       return False;
    end Entails;
 
+   --  P가 내장 bound Name을 entail하는가 (§9.3.1)
+   function Entails_Builtin (P : Natural; Name : String) return Boolean is
+   begin
+      if not Protocols.Contains (P) then
+         return False;
+      end if;
+      for B of Protocols (P).Builtins loop
+         if Idents.Image (Idents.Ident (B)) = Name then
+            return True;
+         end if;
+      end loop;
+      for S of Protocols (P).Supers loop
+         if Entails_Builtin (Natural (S), Name) then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Entails_Builtin;
+
    function Owner_Of (S : Symbols.Symbol_Id) return Natural is
      (if Method_Owner.Contains (Natural (S)) then Method_Owner (Natural (S))
       else 0);
@@ -107,10 +138,22 @@ package body Check is
         Nodes (Symbols.Get (Symbol_Id (P)).Decl);
    begin
       for I in 1 .. Decl.List.Count loop
-         R.Append (Type_Id (Nodes (Positive (Item (Decl.List, I))).Sym));
+         if Nodes (Positive (Item (Decl.List, I))).Kind = N_Fn then
+            R.Append (Type_Id (Nodes (Positive (Item (Decl.List, I))).Sym));
+         end if;
       end loop;
       return R;
    end Items_Of;
+
+   function Has_Consts (P : Natural) return Boolean is
+     (Protocols.Contains (P) and then not Protocols (P).Consts.Is_Empty);
+
+   function Is_Proto_Const (S : Symbols.Symbol_Id) return Boolean is
+     (Method_Owner.Contains (Natural (S))
+      and then Symbols.Get (S).Kind = Sym_Static);
+
+   function Qual_Self (N : AST.Node_Id) return Types.Type_Id is
+     (if Qual_Selves.Contains (N) then Qual_Selves (N) else No_Type);
 
    --  T에 P의 implantation이 witnessed되는가 (§9.4.2)
    function Witnessed (T : Type_Id; P : Natural) return Boolean is
@@ -347,6 +390,23 @@ package body Check is
                      end;
                   end if;
                end;
+            end loop;
+            --  protocol이 entail하는 내장 bound도 그 매개변수에 (§9.3.1)
+            for Q of Protos loop
+               Int_B := Int_B
+                 or else Entails_Builtin (Natural (Q), "integer");
+               Num_B := Num_B
+                 or else Entails_Builtin (Natural (Q), "numeric");
+               Prim_B := Prim_B
+                 or else Entails_Builtin (Natural (Q), "primitive");
+               Copy_B := Copy_B
+                 or else Entails_Builtin (Natural (Q), "copyable");
+               Atom_B := Atom_B
+                 or else Entails_Builtin (Natural (Q), "atomic");
+               Trans_B := Trans_B
+                 or else Entails_Builtin (Natural (Q), "transact");
+               Var_B := Var_B
+                 or else Entails_Builtin (Natural (Q), "variadic");
             end loop;
             R.Append (Type_Param (Natural (Owner), I, G.Name, Int_B, Num_B,
                                   Prim_B, Copy_B, Protos, Atom_B, Trans_B,
@@ -1775,6 +1835,14 @@ package body Check is
                  and then Root_Set.Contains (Node_Id (S.Decl))
                then
                   Into.Include (Node_Id (S.Decl));
+               elsif S.Kind = Sym_Static and then Const_Impls.Contains (R.Sym)
+               then
+                  --  어느 implantation의 상수인지는 인스턴스가 정한다
+                  for C of Const_Impls (R.Sym) loop
+                     if Root_Set.Contains (C) then
+                        Into.Include (C);
+                     end if;
+                  end loop;
                elsif S.Kind = Sym_Fn and then S.Decl /= 0
                  and then not Seen.Contains (Node_Id (S.Decl))
                then
@@ -1834,13 +1902,15 @@ package body Check is
          for J in 1 .. Get (R.A).List.Count loop
             declare
                B    : constant Node := Get (Item (Get (R.A).List, J));
-               Path : constant Node := Get (B.A);
                S    : constant Symbol_Id :=
-                 (if Path.List.Count = 1
-                  then Names.Lookup (Get (Item (Path.List, 1)).Name)
+                 (if B.A = No_Node then No_Symbol
+                  elsif Get (B.A).List.Count = 1
+                  then Names.Lookup (Get (Item (Get (B.A).List, 1)).Name)
                   else No_Symbol);
             begin
-               if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Protocol
+               if B.A = No_Node then
+                  Info.Builtins.Append (Node_Id (B.Name));
+               elsif S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Protocol
                then
                   Error (Item (Get (R.A).List, J), "the path of a bound"
                          & " element shall denote a protocol");
@@ -1857,8 +1927,15 @@ package body Check is
          Protocols.Include (R.Sym, Info);
       end if;
       Info.Self := Type_Param
-        (Natural (N), 0, Idents.Intern ("selftype"), False, False, False,
-         False, Type_Vectors.To_Vector (Type_Id (R.Sym), 1));
+        (Natural (N), 0, Idents.Intern ("selftype"),
+         Entails_Builtin (R.Sym, "integer"),
+         Entails_Builtin (R.Sym, "numeric"),
+         Entails_Builtin (R.Sym, "primitive"),
+         Entails_Builtin (R.Sym, "copyable"),
+         Type_Vectors.To_Vector (Type_Id (R.Sym), 1),
+         Entails_Builtin (R.Sym, "atomic"),
+         Entails_Builtin (R.Sym, "transact"),
+         Entails_Builtin (R.Sym, "variadic"));
       Current_Selftype := Info.Self;
       for J in 1 .. R.List.Count loop
          declare
@@ -1867,9 +1944,27 @@ package body Check is
             S  : Symbol_Id;
             Key : constant Long_Long_Integer := Item_Key (0, FR.Name);
          begin
-            if Info.Methods.Contains (Key) then
+            if Info.Methods.Contains (Key) or else Info.Consts.Contains (Key)
+            then
                Error (F, "'" & Idents.Image (FR.Name)
                       & "' is declared twice in this protocol");
+            elsif FR.Kind = N_Static then
+               --  implanted constant (§9.3): 타입에 selftype이 나올 수 있다
+               declare
+                  C : Symbol;
+               begin
+                  C.Kind := Sym_Static;
+                  C.Name := FR.Name;
+                  C.Pos := FR.Pos;
+                  C.Decl := Natural (F);
+                  C.Pub := True;
+                  C.Ty := Natural (Resolve_Type (FR.A));
+                  S := Add (C);
+                  Nodes (Positive (F)).Sym := Natural (S);
+                  Nodes (Positive (F)).Ty := C.Ty;
+                  Info.Consts.Insert (Key, S);
+                  Method_Owner.Include (Natural (S), R.Sym);
+               end;
             else
                S := New_Fn_Symbol (F, False);
                declare
@@ -1914,6 +2009,21 @@ package body Check is
                 & Idents.Image (Symbols.Get (P).Name) & "'");
          return;
       end if;
+      --  protocol이 entail하는 bound를 대상 타입이 만족해야 한다 (§9.4)
+      if not Satisfies
+        (T, Type_Param (Natural (N), 0, Idents.Intern ("selftype"),
+                        Get (Protocols (Natural (P)).Self).Bound_Integer,
+                        Get (Protocols (Natural (P)).Self).Bound_Numeric,
+                        Get (Protocols (Natural (P)).Self).Bound_Primitive,
+                        Get (Protocols (Natural (P)).Self).Bound_Copyable,
+                        Type_Vectors.Empty_Vector,
+                        Get (Protocols (Natural (P)).Self).Bound_Atomic,
+                        Get (Protocols (Natural (P)).Self).Bound_Transact,
+                        Get (Protocols (Natural (P)).Self).Bound_Variadic))
+      then
+         Error (N, Quote (T) & " does not satisfy the bound that '"
+                & Idents.Image (Symbols.Get (P).Name) & "' entails");
+      end if;
       Nodes (Positive (N)).Sym := Natural (P);
       declare
          PI : constant Protocol_Info := Protocols (Natural (P));
@@ -1927,8 +2037,45 @@ package body Check is
                S   : Symbol_Id;
             begin
                if FR.Kind = N_Static then
-                  Unimplemented (F, "implanted constants of protocol"
-                                 & " implantations (§9.3)");
+                  if not PI.Consts.Contains (Key) then
+                     Error (F, "'" & Idents.Image (Symbols.Get (P).Name)
+                            & "' declares no constant '"
+                            & Idents.Image (FR.Name) & "'");
+                  elsif Provided.Contains (Key) then
+                     Error (F, "'" & Idents.Image (FR.Name)
+                            & "' is provided twice");
+                  else
+                     declare
+                        Want : constant Type_Id :=
+                          Substitute (Type_Id (Symbols.Get
+                                                 (PI.Consts.Element (Key)).Ty),
+                                      Type_Vectors.To_Vector (PI.Self, 1),
+                                      Type_Vectors.To_Vector (T, 1));
+                        C    : Symbol;
+                        PC   : constant Natural :=
+                          Natural (PI.Consts.Element (Key));
+                        L    : Id_Vectors.Vector :=
+                          (if Const_Impls.Contains (PC)
+                           then Const_Impls.Element (PC)
+                           else Id_Vectors.Empty_Vector);
+                     begin
+                        if FR.A /= No_Node and then Resolve_Type (FR.A) /= Want
+                        then
+                           Error (F, "'" & Idents.Image (FR.Name) & "' shall"
+                                  & " have type " & Quote (Want));
+                        end if;
+                        Const_Expected.Include (F, Want);
+                        C.Kind := Sym_Static;
+                        C.Name := FR.Name;
+                        C.Pos := FR.Pos;
+                        C.Decl := Natural (F);
+                        S := Add (C);
+                        Nodes (Positive (F)).Sym := Natural (S);
+                        Provided.Insert (Key, S);
+                        L.Append (F);
+                        Const_Impls.Include (PC, L);
+                     end;
+                  end if;
                elsif not PI.Methods.Contains (Key) then
                   Error (F, "'" & Idents.Image (Symbols.Get (P).Name)
                          & "' declares no item '" & Idents.Image (FR.Name)
@@ -1991,6 +2138,23 @@ package body Check is
                   Error (N, "'" & Idents.Image (Symbols.Get (M).Name)
                          & "' of '" & Idents.Image (Symbols.Get (P).Name)
                          & "' is not provided");
+               end if;
+            end;
+         end loop;
+         for C in PI.Consts.Iterate loop
+            declare
+               M : constant Symbol_Id := Item_Maps.Element (C);
+            begin
+               if not Provided.Contains (Item_Maps.Key (C)) then
+                  if Get (Node_Id (Symbols.Get (M).Decl)).B = No_Node then
+                     Error (N, "the constant '"
+                            & Idents.Image (Symbols.Get (M).Name) & "' of '"
+                            & Idents.Image (Symbols.Get (P).Name)
+                            & "' is not provided");
+                  else
+                     Unimplemented (N, "default implanted constants of"
+                                    & " protocols (§9.1)");
+                  end if;
                end if;
             end;
          end loop;
@@ -2492,9 +2656,7 @@ package body Check is
          Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) = N_Static then
             Check_Static (Item (U.List, I));
-         elsif Kind (Item (U.List, I)) = N_Impl
-           and then Get (Item (U.List, I)).B = No_Node
-         then
+         elsif Kind (Item (U.List, I)) = N_Impl then
             --  implanted constant: selftype은 그 impl의 대상 (§9.1)
             Current_Selftype := Type_Id (Get (Item (U.List, I)).Ty);
             for J in 1 .. Get (Item (U.List, I)).List.Count loop
@@ -2791,6 +2953,72 @@ package body Check is
       end Not_Found;
 
    begin
+      if First.Kind = N_Qual_Segment then
+         --  (T impl P)::item (§9.2.1): P만 선언한 것으로 찾는다
+         declare
+            T  : constant Type_Id := Resolve_Type (First.A);
+            PP : constant Node := Get (First.B);
+            P  : constant Symbol_Id :=
+              (if PP.List.Count = 1
+               then Names.Lookup (Get (Item (PP.List, 1)).Name)
+               else No_Symbol);
+         begin
+            if P = No_Symbol or else Symbols.Get (P).Kind /= Sym_Protocol
+            then
+               Error (N, "the path after 'impl' shall denote a protocol");
+               return Result;
+            elsif Kind (T) = Ty_Error then
+               return Result;
+            elsif not Witnessed (T, Natural (P)) then
+               Error (N, Quote (T) & " does not implant '"
+                      & Idents.Image (Symbols.Get (P).Name) & "'");
+               return Result;
+            elsif Count /= 2 then
+               Error (N, "expected one item after a qualified segment");
+               return Result;
+            end if;
+            declare
+               Key : constant Long_Long_Integer :=
+                 Item_Key (0, Seg (2).Name);
+               PI  : constant Protocol_Info := Protocols (Natural (P));
+               X   : Symbol_Id := No_Symbol;
+            begin
+               if PI.Consts.Contains (Key) then
+                  if Is_Open (T) then
+                     --  인스턴스에서 구체 타입의 상수를 고른다
+                     Qual_Selves.Include (N, T);
+                     X := PI.Consts (Key);
+                  elsif Proto_Impls.Contains (Impl_Key (T, Natural (P)))
+                    and then Proto_Impls (Impl_Key (T, Natural (P)))
+                               .Contains (Key)
+                  then
+                     X := Proto_Impls (Impl_Key (T, Natural (P))) (Key);
+                  else
+                     Unimplemented (N, "default implanted constants of"
+                                    & " protocols (§9.1)");
+                     return Result;
+                  end if;
+               elsif PI.Methods.Contains (Key) then
+                  if Is_Open (T) then
+                     Unimplemented (N, "invoking protocol subroutines"
+                                    & " through (T impl P)::item with an"
+                                    & " open type (§9.2.1)");
+                     return Result;
+                  end if;
+                  X := Impl_Method (PI.Methods (Key), T);
+                  if X = No_Symbol then
+                     Unimplemented (N, "default protocol subroutines through"
+                                    & " (T impl P)::item (§9.2.1)");
+                     return Result;
+                  end if;
+               else
+                  return Not_Found (Seg (2).Name);
+               end if;
+               Nodes (Positive (N)).Sym := Natural (X);
+               return (V_Symbol, X, No_Type, 0);
+            end;
+         end;
+      end if;
       for I in 1 .. Count loop
          if Seg (I).List.Count > 0
            and then not (I = 1 and then S = No_Symbol
@@ -6160,6 +6388,16 @@ package body Check is
                                 (Node_Id (Symbols.Get (V.Sym).Decl));
                            end if;
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
+                           if Qual_Selves.Contains (N)
+                             and then Method_Owner.Contains (Natural (V.Sym))
+                           then
+                              T := Substitute
+                                (T, Type_Vectors.To_Vector
+                                      (Protocols (Method_Owner
+                                                    (Natural (V.Sym))).Self,
+                                       1),
+                                 Type_Vectors.To_Vector (Qual_Selves (N), 1));
+                           end if;
                            if Symbols.Get (V.Sym).Mutable then
                               Require_Airside
                                 (N, "an access to a multi-assignment static"
@@ -6755,6 +6993,10 @@ package body Check is
       Body_Block := No_Node;
       if R.A /= No_Node and then Annotation (R.A) /= No_Type then
          T := Check_Annotated (R.B, Annotation (R.A));
+      elsif Const_Expected.Contains (N) then
+         --  protocol이 정한 타입 (§9.3)
+         T := Const_Expected (N);
+         Check_Against (R.B, T);
       else
          T := Check_Expr (R.B, No_Type);
       end if;
@@ -6908,6 +7150,7 @@ package body Check is
                for J in 1 .. Pro.List.Count loop
                   if Get (Item (Pro.List, J)).B /= No_Node
                     and then Get (Item (Pro.List, J)).Sym /= 0
+                    and then Kind (Item (Pro.List, J)) = N_Fn
                   then
                      Analyse_Fn (Item (Pro.List, J));
                   end if;

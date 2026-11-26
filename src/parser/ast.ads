@@ -152,7 +152,8 @@ package AST is
       N_Add,         --  F_Pub, List: N_Add_Entry (§10.4)
       N_Add_Entry,   --  Text: 원천 경로, Name: as 이름, Name2: 접두,
                      --  Sym: 가져온 단위 (N_Unit)
-      N_Path_Decl);  --  Text: 원천 경로, Name (§10.6)
+      N_Path_Decl,   --  Text: 원천 경로, Name (§10.6)
+      N_Qual_Segment); --  경로 단계 (T impl P): A: 타입, B: protocol 경로
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 

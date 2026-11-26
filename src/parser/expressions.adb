@@ -147,7 +147,36 @@ package body Expressions is
                      Q.A := E;
                      Q.B := Declarations.Parse_Path (In_Type => True);
                      Expect (P_RParen);
-                     if Peek /= P_Dot then
+                     if Peek = P_Colon_Colon then
+                        --  (T impl P)::item (§9.2.1): 경로의 첫 단계
+                        if Nodes (Positive (E)).Kind /= N_Name then
+                           Fail ("expected a type before 'impl'");
+                        end if;
+                        declare
+                           Seg  : Node := Fresh (N_Qual_Segment);
+                           Path : Node := Fresh (N_Path);
+                           Segs : Id_Vectors.Vector;
+                           Rest : Node_Id;
+                           N    : Node := Fresh (N_Name);
+                        begin
+                           Seg.A := Nodes (Positive (E)).A;   --  타입 경로
+                           Seg.B := Q.B;
+                           Segs.Append (Add (Seg));
+                           Advance;
+                           Rest := Declarations.Parse_Path (In_Type => False);
+                           declare
+                              L : constant List_Id :=
+                                Nodes (Positive (Rest)).List;
+                           begin
+                              for I in 1 .. L.Count loop
+                                 Segs.Append (Item (L, I));
+                              end loop;
+                           end;
+                           Path.List := Make_List (Segs);
+                           N.A := Add (Path);
+                           return Add (N);
+                        end;
+                     elsif Peek /= P_Dot then
                         Fail ("expected '.' after a qualified receiver");
                      end if;
                      return Add (Q);

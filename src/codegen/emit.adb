@@ -302,6 +302,17 @@ package body Emit is
          then Asm_Symbol (To_String (Symbols.Get (Symbol_Id (Sym)).Link_Name))
          else Data_Label ("kstatic" & Img (Sym)));
 
+      --  이름이 가리키는 permanent object: (T impl P)::c에서 T가 열린
+      --  타입이면 인스턴스의 구체 타입이 implant한 상수 (§9.3)
+      function Static_Of (N : Node_Id) return Natural is
+         S : constant Symbol_Id := Symbol_Id (Get (N).Sym);
+      begin
+         if Check.Is_Proto_Const (S) then
+            return Natural (Check.Impl_Method (S, Sub (Check.Qual_Self (N))));
+         end if;
+         return Natural (S);
+      end Static_Of;
+
       --  static 바인딩의 주소: 가져온 것이면 GOT에서 (§10.5)
       procedure Static_Address (R : Temp; Sym : Natural) is
       begin
@@ -1357,7 +1368,7 @@ package body Emit is
          case Rec.Kind is
             when N_Name =>
                if Is_Static (N) then
-                  Static_Address (R, Rec.Sym);
+                  Static_Address (R, Static_Of (N));
                else
                   M.Frame_Address (R, Slot_Of (N));
                end if;
@@ -1629,6 +1640,10 @@ package body Emit is
       --  protocol 디스크립터 (§9.5.3): zone 1, zone 2
       procedure Emit_Proto_Desc (R : Desc_Request) is
       begin
+         if Check.Has_Consts (R.P) then
+            Unimplemented (No_Node, "zone 3 of protocol descriptors: implanted"
+                           & " constants through a protocol type (§9.5.3)");
+         end if;
          Align_Section (Sections.Ptr_Data, 8);
          Sections.Define (Obj, To_String (R.Label), Sections.Ptr_Data,
                           Sections.Size (Obj, Sections.Ptr_Data), False);
@@ -2906,7 +2921,7 @@ package body Emit is
                   end if;
                elsif Is_Static (N) then
                   if Class_Of (T) /= Nothing then
-                     Static_Address (R, Rec.Sym);
+                     Static_Address (R, Static_Of (N));
                      if Class_Of (T) = Scalar_Class then
                         M.Load_Field (R, R, 0, Shape (N, T));
                      end if;
