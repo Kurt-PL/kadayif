@@ -1,0 +1,33 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+struct holder { tag: si4 } with destruct { show(self.tag as saddr); };
+struct pair { a: holder, b: holder, n: ui4 }
+fn h(t: si4) -> holder { return holder.{ .tag = t }; }
+fn take(x: holder) { show(100 + x.tag as saddr); }
+
+// 필드를 옮기면 바깥 객체의 나머지를 곧 소멸하고 무효로 한다 (§8.7)
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    {
+        let p = pair.{ .a = h(1), .b = h(2), .n = 0 };
+        let x = p.a;          // 2를 곧 소멸
+        show(10);
+    }                         // x(1)
+    show(20);
+    {
+        let p = pair.{ .a = h(3), .b = h(4), .n = 0 };
+        take(p.b);            // 3을 소멸, 그리고 104, 4
+        show(30);
+    }
+    {
+        let mut p = pair.{ .a = h(5), .b = h(6), .n = 0 };
+        take(p.a);            // 6, 105, 5
+        p = pair.{ .a = h(7), .b = h(8), .n = 1 };   // 통째 저장은 된다
+        show(40);
+    }                         // 8, 7
+    {
+        let a = [h(11), h(12)];
+        show(50);
+    }                         // 12, 11
+    show(0);
+    return 0;
+}

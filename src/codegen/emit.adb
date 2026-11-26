@@ -1429,6 +1429,22 @@ package body Emit is
          M.Store_Frame (R, Flag_Slots (Sym), Word);
       end Set_Flag;
 
+      --  필드 하나를 옮길 수 있는 바깥 객체의 타입: 소멸자가 기본 소멸자인
+      --  struct (§8.7)
+      function Splittable (T : Type_Id) return Boolean is
+        (Kind (T) = Ty_Anon
+         or else (Kind (T) = Ty_Composite and then not Is_Variant (T)
+                  and then Info (T).Destruct = 0
+                  and then not Info (T).Variadic_State));
+
+      function Field_Count (T : Type_Id) return Natural is
+        (if Kind (T) = Ty_Anon then Natural (Types.Get (T).Params.Length)
+         else Natural (Info (T).Fields.Length));
+
+      function Field_Type_Of (T : Type_Id; I : Positive) return Type_Id is
+        (if Kind (T) = Ty_Anon then Types.Get (T).Params (I)
+         else Types.Field (T, I).Ty);
+
       --  플래그가 섰으면 내리고 소멸한다. Temp R, R + 1을 쓰고 그 아래는
       --  지킨다.
       procedure Destroy_If_Live (Sym : Natural; R : Temp) is
@@ -1461,14 +1477,51 @@ package body Emit is
         (Kind (E) = N_Name and then Get (E).Sym /= 0
          and then Flag_Slots.Contains (Get (E).Sym));
 
+      --  플래그를 가진 바인딩의 필드 (p.a): 옮기면 바깥 객체의 나머지를
+      --  곧 소멸하고 바깥 객체를 무효로 한다 (§8.7)
+      function Field_Flag (E : Node_Id) return Boolean is
+        (Kind (E) = N_Field and then Get (E).Sym /= 0
+         and then Owns_Flag (Get (E).A)
+         and then Kind (Type_Of (Get (E).A)) /= Ty_Ref
+         and then Splittable (Type_Of (Get (E).A)));
+
+      procedure Transfer_Field (E : Node_Id; R : Temp) is
+         Sym  : constant Natural := Get (Get (E).A).Sym;
+         T    : constant Type_Id := Type_Of (Get (E).A);
+         Skip : constant Label := M.New_Label;
+      begin
+         --  바깥 객체가 아직 초기화되어 있으면
+         M.Load_Frame (R, Flag_Slots (Sym), Word);
+         M.Test_And_Branch (R, 0, True, Skip);
+         Set_Flag (Sym, False, R);
+         for I in reverse 1 .. Field_Count (T) loop
+            if I /= Get (E).Sym and then Needs_Destroy (Field_Type_Of (T, I))
+            then
+               M.Frame_Address (R, Symbols.Get (Symbol_Id (Sym)).Slot);
+               if KSA.Field_Offset (T, I) > 0 then
+                  M.Add_Immediate (R, R, KSA.Field_Offset (T, I));
+               end if;
+               Destroy_Object (Field_Type_Of (T, I), R, R);
+            end if;
+         end loop;
+         M.Place (Skip);
+      end Transfer_Field;
+
       --  값을 옮겨 가는 문맥 (초기식, 인자, 반환값, 대입, 필드): 소멸자가
       --  있는 타입이면 옮길 수 있는 식인지 본다
       procedure Consume (E : Node_Id) is
       begin
          if Needs_Destroy (Type_Of (E)) then
             case Kind (E) is
-               when N_Call | N_Construct | N_Anon | N_Unwritten =>
+               when N_Call | N_Construct | N_Anon | N_Unwritten
+                  | N_Array_Con =>
                   null;
+               when N_Field =>
+                  if not Field_Flag (E) then
+                     Unimplemented (E, "transfers of values whose types have"
+                                    & " destructors from this expression"
+                                    & " (§8.8)");
+                  end if;
                when N_Name =>
                   if not Owns_Flag (E) then
                      Unimplemented (E, "transfers of values whose types have"
@@ -1493,6 +1546,8 @@ package body Emit is
       begin
          if Owns_Flag (E) and then Needs_Destroy (Type_Of (E)) then
             Set_Flag (Get (E).Sym, False, R);
+         elsif Field_Flag (E) and then Needs_Destroy (Type_Of (E)) then
+            Transfer_Field (E, R);
          end if;
       end Release;
 
