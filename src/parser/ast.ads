@@ -170,7 +170,8 @@ package AST is
       F_Inline,      --  #inline (§4.15)
       F_No_Inline,   --  #no_inline
       F_Symbol,      --  #symbol: 외부 이름은 Symbol_Text (§4.16)
-      F_Cellbits);   --  N_Int_Lit: cellbits가 만든 값, 기본 타입 uaddr
+      F_Cellbits,    --  N_Int_Lit: cellbits가 만든 값, 기본 타입 uaddr
+      F_Bracketed);  --  N_Param: &[self] 같은 bracketed self (§9.2)
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 

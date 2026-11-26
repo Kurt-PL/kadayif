@@ -93,3 +93,4 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - protocol의 implanted 상수(§9.3)와 `(T impl P)::item`(§9.2.1): protocol은 `const 이름: 타입;`을 선언하고 각 `impl T as P`가 그 값을 줍니다. 제네릭 서브루틴 안의 `(T impl P)::c`는 인스턴스마다 구체 타입의 상수를 고릅니다. protocol의 bound 목록에 `copyable` 같은 내장 bound를 쓸 수 있고, 그 protocol을 bound로 단 매개변수와 대상 타입에 그대로 적용됩니다. 기본 식이 있는 protocol 상수, protocol 타입을 거친 상수(디스크립터 zone 3), 열린 타입에 대한 `(T impl P)::서브루틴`은 미구현입니다.
 - 제네릭 inherent implantation(§9.1): `impl(T) T`, `impl(T: integer) T`, `impl(T) [T; 3]`처럼 대상이 틀의 인스턴스가 아닌 블록도 받습니다. 대상 타입에 맞춰 보아 매개변수를 정하고 그 bound를 만족할 때 그 타입 위에 있습니다. 두 inherent 블록이 같은 이름을 주면 모호하다고 알립니다. 매개변수마다 parameter anchor가 있어야 합니다.
 - 메서드의 제네릭 인자(§4.10): `c.conv[ui1](3)`처럼 메서드 자신의 매개변수를 줄 수 있고, 앞의 `impl(...)` 매개변수는 receiver에서 추론합니다.
+- bracketed self(§9.2): `&[self]`, `$mut [self]` 같은 self 매개변수는 `self: &[selftype]`입니다. slice 참조나 배열을 receiver로 부르면 원소 타입의 bracketed 메서드를 찾습니다(배열은 먼저 배열 타입 자신의 메서드를 찾습니다). protocol을 거쳐 닿는 bracketed 메서드는 미구현입니다.

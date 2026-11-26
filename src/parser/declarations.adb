@@ -389,10 +389,17 @@ package body Declarations is
                Advance;
             end loop;
             if Peek = P_LBracket then
-               Unimplemented ("bracketed self parameters (§9.2)");
+               --  X[self]: self: X[selftype] (§9.2)
+               Advance;
+               Expect (K_Self);
+               Expect (P_RBracket);
+               P.Flags (F_Bracketed) := True;
+               R.Kind := N_Slice_Type;
+               R.A := Add (Path);
+            else
+               Expect (K_Self);
+               R.A := Add (Path);
             end if;
-            Expect (K_Self);
-            R.A := Add (Path);
             P.A := Add (R);
          end;
       else

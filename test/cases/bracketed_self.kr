@@ -1,0 +1,37 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+impl(T) T {
+    fn count(&[self]) -> uaddr { return self.len; }
+}
+
+impl si4 {
+    fn total(&[self]) -> si4 {
+        let mut p: %si4 = self.ptr;
+        let mut i: uaddr = 0;
+        let mut acc = 0~si4;
+        while i < self.len {
+            airside { acc += *p; }
+            p += 1;
+            i += 1;
+        }
+        return acc;
+    }
+    fn zero_first($mut [self]) {
+        if self.len > 0 { airside { *self.ptr = 0; } }
+    }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut a = [4~si4, 5, 6];
+    show(a.count() as saddr);          // 3
+    show(a.total() as saddr);          // 15
+    a.zero_first();
+    show(a.total() as saddr);          // 11
+    let s: &[si4] = &a;
+    show(s.count() as saddr);          // 3
+    show(s.total() as saddr);          // 11
+    let b = [1~ui1, 2];
+    show(b.count() as saddr);          // 2
+    return 0;
+}

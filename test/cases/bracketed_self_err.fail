@@ -1,0 +1,2 @@
+error - 'ui1' has no method 'count' at test/cases/bracketed_self_err.kr on 4:14
+error - '&[ui1]' has no method 'get' at test/cases/bracketed_self_err.kr on 5:14

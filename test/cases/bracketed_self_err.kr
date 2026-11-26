@@ -1,0 +1,6 @@
+impl(T) T { fn count(&[self]) -> uaddr { return self.len; } }
+impl ui1 { fn get(&self) -> ui1 { return *self; } }
+fn f(s: &[ui1], x: ui1) {
+    let a = x.count();
+    let b = s.get();
+}

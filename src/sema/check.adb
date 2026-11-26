@@ -530,6 +530,12 @@ package body Check is
             end if;
          end loop;
          return;
+      elsif PR.Kind = Ty_Slice and then AR.Kind = Ty_Ref
+        and then Kind (AR.Target) = Ty_Array
+      then
+         --  &[T; N]은 &[T]가 될 수 있다
+         Unify (PR.Target, Get (AR.Target).Target, Params, Args);
+         return;
       elsif PR.Kind /= AR.Kind then
          return;
       end if;
@@ -3617,11 +3623,39 @@ package body Check is
       RT    : constant Type_Id := Check_Expr (Recv, No_Type);
       Base  : constant Type_Id :=
         (if Kind (RT) = Ty_Ref then Get (RT).Target else RT);
-      Key   : constant Long_Long_Integer :=
-        (if Impl_Items.Contains (Item_Key (Base, F.Name))
-         then Item_Key (Base, F.Name)
-         else Item_Key (Template_Of (Base), F.Name));
       Blanket_S : Symbol_Id := No_Symbol;
+      Amb       : Boolean := False;
+      Bracket   : Boolean := False;
+
+      function Is_Bracketed (M : Symbol_Id) return Boolean is
+        (Get (Node_Id (Symbols.Get (M).Decl)).List.Count > 0
+         and then Get (Item (Get (Node_Id (Symbols.Get (M).Decl)).List, 1))
+                    .Flags (F_Bracketed));
+
+      --  T 위의 inherent impl이 주는 메서드: bracketed self인 것만 또는
+      --  그렇지 않은 것만 (§9.2.1). 둘이 주면 Amb.
+      function Find (T : Type_Id; Brk : Boolean) return Symbol_Id is
+         K  : constant Long_Long_Integer :=
+           (if Impl_Items.Contains (Item_Key (T, F.Name))
+            then Item_Key (T, F.Name)
+            else Item_Key (Template_Of (T), F.Name));
+         A  : Boolean;
+         B  : Symbol_Id := Blanket_Item (T, F.Name, A);
+         X  : Symbol_Id :=
+           (if Impl_Items.Contains (K) then Impl_Items (K) else No_Symbol);
+      begin
+         if B /= No_Symbol and then Is_Bracketed (B) /= Brk then
+            B := No_Symbol;
+            A := False;
+         end if;
+         if X /= No_Symbol and then Is_Bracketed (X) /= Brk then
+            X := No_Symbol;
+         end if;
+         if A or else (B /= No_Symbol and then X /= No_Symbol) then
+            Amb := True;
+         end if;
+         return (if X /= No_Symbol then X else B);
+      end Find;
    begin
       --  실패하면 피호출 식은 오류 타입으로 남긴다
       Set_Type (R.A, Error_Type);
@@ -3629,36 +3663,43 @@ package body Check is
          return Error_Type;
       end if;
       if not Qual then
-         --  inherent impl이 둘 이상 주면 모호하다 (§9.2.1)
-         declare
-            Amb : Boolean;
-            B   : constant Symbol_Id := Blanket_Item (Base, F.Name, Amb);
-         begin
-            if Amb or else (B /= No_Symbol and then Impl_Items.Contains (Key))
+         if Kind (RT) = Ty_Slice then
+            --  slice 참조의 referent: 원소 타입의 bracketed 메서드
+            Blanket_S := Find (Get (RT).Target, True);
+            Bracket := True;
+         else
+            Blanket_S := Find (Base, False);
+            if Blanket_S = No_Symbol and then not Amb
+              and then Kind (Base) = Ty_Array
             then
-               Error (R.A, "the invocation of '" & Idents.Image (F.Name)
-                      & "' is ambiguous: two inherent impl blocks on "
-                      & Quote (Base) & " provide it");
-               return Error_Type;
+               Blanket_S := Find (Get (Base).Target, True);
+               Bracket := Blanket_S /= No_Symbol;
             end if;
-            Blanket_S := B;
-         end;
+         end if;
+         if Amb then
+            Error (R.A, "the invocation of '" & Idents.Image (F.Name)
+                   & "' is ambiguous: two inherent impl blocks on "
+                   & Quote (Base) & " provide it");
+            return Error_Type;
+         end if;
       end if;
       declare
          S      : constant Symbol_Id :=
            (if Qual then Qualified_Method (F.A, F.Name)
-            elsif Impl_Items.Contains (Key) then Impl_Items (Key)
             elsif Blanket_S /= No_Symbol then Blanket_S
             else Protocol_Method (Base, F.Name, R.A));
       begin
          if S = No_Symbol then
+            return Error_Type;
+         elsif Is_Bracketed (S) and then not Bracket then
+            Unimplemented (R.A, "bracketed self parameters reached through"
+                           & " a protocol (§9.2.1)");
             return Error_Type;
          end if;
       end;
       declare
          S      : constant Symbol_Id :=
            (if Qual then Qualified_Method (F.A, F.Name, Report => False)
-            elsif Impl_Items.Contains (Key) then Impl_Items (Key)
             elsif Blanket_S /= No_Symbol then Blanket_S
             else Protocol_Method (Base, F.Name, R.A));
          Decl   : constant Node := Get (Node_Id (Symbols.Get (S).Decl));
@@ -3677,7 +3718,10 @@ package body Check is
             Self_T : constant Type_Id := Get (FT).Params (1);
             Target : Node_Id := Recv;
          begin
-            if Kind (RT) = Ty_Ref then
+            if Kind (RT) = Ty_Slice then
+               --  slice 참조는 그대로 self로 (Check_Call이 맞춘다)
+               null;
+            elsif Kind (RT) = Ty_Ref then
                --  참조 투명성: 받는 쪽은 참조가 가리키는 객체
                declare
                   D : Node := Get (Recv);
@@ -3693,7 +3737,9 @@ package body Check is
                   Target := Add (D);
                end;
             end if;
-            if Kind (Self_T) = Ty_Ref then
+            if Kind (Self_T) in Ty_Ref | Ty_Slice
+              and then Kind (RT) /= Ty_Slice
+            then
                --  자동 참조: self 매개변수의 tribe와 수식자로 (§6.3.6)
                declare
                   A : Node := Get (Recv);
