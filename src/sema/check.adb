@@ -1,3 +1,4 @@
+with Ada.Containers.Indefinite_Ordered_Maps;
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Indefinite_Ordered_Sets;
 with Ada.Containers.Ordered_Sets;
@@ -62,6 +63,11 @@ package body Check is
       Methods : Item_Maps.Map;         --  이름(Item_Key (0, 이름)) → 심볼
       Consts  : Item_Maps.Map;         --  implanted constant (§9.3)
       Builtins : Id_Vectors.Vector;    --  bound 목록의 내장 bound 이름
+      --  제네릭 protocol (§9.3): 선언의 심볼, 그 매개변수, 이 인스턴스의
+      --  인자 (선언 자신이면 Args = Gens)
+      Origin   : Natural := 0;
+      Gens     : Type_Vectors.Vector;
+      Args     : Type_Vectors.Vector;
    end record;
 
    --  protocol의 implanted constant → 그것을 주는 impl의 상수들, 그리고
@@ -88,6 +94,22 @@ package body Check is
      (Natural, Protocol_Info);
    Protocols : Protocol_Maps.Map;
 
+   --  protocol 인스턴스 P[args]의 심볼 (§9.3): 선언과 인자로 찾는다
+   package Inst_Key_Maps is new Ada.Containers.Indefinite_Ordered_Maps
+     (String, Natural);
+   Proto_Instances : Inst_Key_Maps.Map;
+   --  인스턴스의 항목 → 선언의 항목
+   package Origin_Maps is new Ada.Containers.Ordered_Maps (Natural, Natural);
+   Item_Origin : Origin_Maps.Map;
+
+   --  경로가 가리키는 protocol (인자가 있으면 그 인스턴스), 아니면
+   --  No_Symbol (아래에 정의)
+   function Protocol_Path (Path : Node_Id) return Symbols.Symbol_Id;
+   --  Protocol_Path가 이미 알렸는가 (인자 수, bound)
+   Path_Reported : Boolean := False;
+   function Instantiate_Protocol (P : Natural; Args : Type_Vectors.Vector)
+                                  return Natural;
+
    --  protocol impl 블록 (§9.4): (타입, protocol)마다 들인 서브루틴
    package Impl_Maps is new Ada.Containers.Ordered_Maps
      (Long_Long_Integer, Item_Maps.Map, "<", Item_Maps."=");
@@ -110,16 +132,18 @@ package body Check is
                            T : Type_Id; Args : out Type_Vectors.Vector)
                            return Boolean;
 
+   --  블록 B가 T 위에서 P를 implant하는가: 대상 타입과 protocol 인자를
+   --  함께 맞춘다 (§9.1)
+   function Blanket_Match_P (B : Proto_Blanket; T : Type_Id; P : Natural;
+                             Args : out Type_Vectors.Vector) return Boolean;
+
    --  T 위의 P의 제네릭 impl 블록: 없으면 0
    function Find_Proto_Blanket (T : Type_Id; P : Natural;
                                 Args : out Type_Vectors.Vector)
                                 return Natural is
    begin
       for I in 1 .. Natural (Proto_Blankets.Length) loop
-         if Proto_Blankets (I).P = P
-           and then Blanket_Match (Proto_Blankets (I).Target,
-                                   Proto_Blankets (I).Generics, T, Args)
-         then
+         if Blanket_Match_P (Proto_Blankets (I), T, P, Args) then
             return I;
          end if;
       end loop;
@@ -186,11 +210,45 @@ package body Check is
    begin
       for I in 1 .. Decl.List.Count loop
          if Nodes (Positive (Item (Decl.List, I))).Kind = N_Fn then
-            R.Append (Type_Id (Nodes (Positive (Item (Decl.List, I))).Sym));
+            --  인스턴스면 그 인스턴스의 항목 (§9.3)
+            R.Append (Type_Id (Protocols.Element (P).Methods.Element
+                                 (Item_Key (0, Nodes (Positive
+                                    (Item (Decl.List, I))).Name))));
          end if;
       end loop;
       return R;
    end Items_Of;
+
+   function Proto_Gens (S : Symbols.Symbol_Id)
+                        return Types.Type_Vectors.Vector is
+     (if Method_Owner.Contains (Natural (S))
+      then Protocols (Method_Owner (Natural (S))).Gens
+      else Type_Vectors.Empty_Vector);
+
+   function Proto_Args (S : Symbols.Symbol_Id)
+                        return Types.Type_Vectors.Vector is
+     (if Method_Owner.Contains (Natural (S))
+      then Protocols (Method_Owner (Natural (S))).Args
+      else Type_Vectors.Empty_Vector);
+
+   function Instance_Item (S : Symbols.Symbol_Id;
+                           Args : Types.Type_Vectors.Vector)
+                           return Symbols.Symbol_Id
+   is
+      O   : constant Natural := Protocols (Method_Owner (Natural (S))).Origin;
+      X   : constant Natural := Instantiate_Protocol (O, Args);
+      Key : constant Long_Long_Integer :=
+        Item_Key (0, Symbols.Get (S).Name);
+   begin
+      if Protocols (X).Methods.Contains (Key) then
+         return Protocols (X).Methods (Key);
+      end if;
+      return Protocols (X).Consts (Key);
+   end Instance_Item;
+
+   function Is_Open_Protocol (P : Natural) return Boolean is
+     (Protocols.Contains (P)
+      and then (for some A of Protocols (P).Args => Is_Open (A)));
 
    function Has_Consts (P : Natural) return Boolean is
      (Protocols.Contains (P) and then not Protocols (P).Consts.Is_Empty);
@@ -418,6 +476,19 @@ package body Check is
       return No_Type;
    end Generic_Lookup;
 
+   procedure Push_Generics (Params : Type_Vectors.Vector) is
+   begin
+      for P of Params loop
+         Generic_Scope.Append (Generic_Binding'(Get (P).Param_Name, P));
+      end loop;
+   end Push_Generics;
+
+   procedure Pop_Generics (Params : Type_Vectors.Vector) is
+   begin
+      Generic_Scope.Set_Length
+        (Generic_Scope.Length - Params.Length);
+   end Pop_Generics;
+
    --  generic_clause의 타입 매개변수를 만든다 (Owner는 그 선언)
    function Make_Generics (Clause : Node_Id; Owner : Node_Id)
                            return Type_Vectors.Vector
@@ -460,17 +531,13 @@ package body Check is
                                     & Name & "' (§9.7)");
                   else
                      declare
-                        Path : constant Node := Get (B.A);
-                        S    : constant Symbol_Id :=
-                          (if Path.List.Count = 1
-                           then Names.Lookup (Get (Item (Path.List, 1)).Name)
-                           else No_Symbol);
+                        S : constant Symbol_Id := Protocol_Path (B.A);
                      begin
-                        if S = No_Symbol
-                          or else Symbols.Get (S).Kind /= Sym_Protocol
-                        then
-                           Error (Item (G.List, J), "the path of a bound"
-                                  & " element shall denote a protocol");
+                        if S = No_Symbol then
+                           if not Path_Reported then
+                              Error (Item (G.List, J), "the path of a bound"
+                                     & " element shall denote a protocol");
+                           end if;
                         else
                            Protos.Append (Type_Id (S));
                         end if;
@@ -498,8 +565,11 @@ package body Check is
             R.Append (Type_Param (Natural (Owner), I, G.Name, Int_B, Num_B,
                                   Prim_B, Copy_B, Protos, Atom_B, Trans_B,
                                   Var_B));
+            --  뒤 매개변수의 bound가 앞 매개변수를 쓸 수 있다
+            Push_Generics (Type_Vectors.To_Vector (R.Last_Element, 1));
          end;
       end loop;
+      Pop_Generics (R);
       return R;
    end Make_Generics;
 
@@ -572,15 +642,22 @@ package body Check is
                            then Names.Lookup (Seg.Name) else No_Symbol);
                      begin
                         if Seg.List.Count > 0 and then S /= No_Symbol
-                          and then Symbols.Get (S).Kind = Sym_Type
-                          and then Kind (Type_Id (Symbols.Get (S).Ty))
-                                     = Ty_Composite
-                          and then not Info (Type_Id (Symbols.Get (S).Ty))
-                                         .Generics.Is_Empty
+                          and then
+                            ((Symbols.Get (S).Kind = Sym_Type
+                              and then Kind (Type_Id (Symbols.Get (S).Ty))
+                                         = Ty_Composite
+                              and then not Info (Type_Id (Symbols.Get (S).Ty))
+                                             .Generics.Is_Empty)
+                             or else (Symbols.Get (S).Kind = Sym_Protocol
+                                      and then Protocols.Contains
+                                                 (Natural (S))))
                         then
                            declare
                               Ps : constant Type_Vectors.Vector :=
-                                Info (Type_Id (Symbols.Get (S).Ty)).Generics;
+                                (if Symbols.Get (S).Kind = Sym_Protocol
+                                 then Protocols (Natural (S)).Gens
+                                 else Info (Type_Id (Symbols.Get (S).Ty))
+                                        .Generics);
                            begin
                               for J in 1 .. Natural'Min
                                 (Seg.List.Count, Natural (Ps.Length))
@@ -607,19 +684,6 @@ package body Check is
       return R;
    end Inherit_Bounds;
 
-   procedure Push_Generics (Params : Type_Vectors.Vector) is
-   begin
-      for P of Params loop
-         Generic_Scope.Append (Generic_Binding'(Get (P).Param_Name, P));
-      end loop;
-   end Push_Generics;
-
-   procedure Pop_Generics (Params : Type_Vectors.Vector) is
-   begin
-      Generic_Scope.Set_Length
-        (Generic_Scope.Length - Params.Length);
-   end Pop_Generics;
-
    --  인자가 매개변수의 내장 bound를 만족하는가 (§9.7)
    --  atomicity set과 transactionality set: {(1, 1), (2, 2), (4, 4), (8, 8)}
    --  (§9.7.6, §9.7.7)
@@ -629,8 +693,42 @@ package body Check is
       and then KSA.Size (T) in 1 | 2 | 4 | 8
       and then KSA.Align (T) mod KSA.Size (T) = 0);
 
+   function Satisfies_Rec (Arg : Type_Id; P : Type_Rec) return Boolean;
+
    function Satisfies (Arg, Param : Type_Id) return Boolean is
-      P : constant Type_Rec := Get (Param);
+     (Satisfies_Rec (Arg, Get (Param)));
+
+   --  Ps의 인자가 Args일 때: bound의 protocol 인스턴스가 앞 매개변수를
+   --  쓰면 그 인자로 바꾸어 본다 (§4.10)
+   function Satisfies (Arg, Param : Type_Id;
+                       Ps, Args : Type_Vectors.Vector) return Boolean
+   is
+      P : Type_Rec := Get (Param);
+   begin
+      for Q of P.Protocols loop
+         if Protocols.Contains (Natural (Q))
+           and then not Protocols (Natural (Q)).Args.Is_Empty
+           and then (for some A of Protocols (Natural (Q)).Args => Is_Open (A))
+         then
+            declare
+               A : Type_Vectors.Vector := Protocols (Natural (Q)).Args;
+            begin
+               for E of A loop
+                  E := Substitute (E, Ps, Args);
+               end loop;
+               declare
+                  O : constant Natural :=
+                    Protocols.Element (Natural (Q)).Origin;
+               begin
+                  Q := Type_Id (Instantiate_Protocol (O, A));
+               end;
+            end;
+         end if;
+      end loop;
+      return Satisfies_Rec (Arg, P);
+   end Satisfies;
+
+   function Satisfies_Rec (Arg : Type_Id; P : Type_Rec) return Boolean is
       A : constant Type_Rec := Get (Arg);
    begin
       if not (for all Q of P.Protocols => Witnessed (Arg, Natural (Q))) then
@@ -658,7 +756,7 @@ package body Check is
         and then (not P.Bound_Primitive
                   or else (A.Kind = Ty_Int and then not A.Signed))
         and then (not P.Bound_Copyable or else Is_Copyable (Arg));
-   end Satisfies;
+   end Satisfies_Rec;
 
    --  틀 T의 인스턴스를 만든다: 인자 수와 bound를 검사한다
    function Make_Instance (N : Node_Id; Template : Type_Id;
@@ -675,7 +773,7 @@ package body Check is
       for I in 1 .. Natural (Args.Length) loop
          if Kind (Args (I)) = Ty_Error then
             return Error_Type;
-         elsif not Satisfies (Args (I), Ps (I)) then
+         elsif not Satisfies (Args (I), Ps (I), Ps, Args) then
             Error (N, Quote (Args (I)) & " does not satisfy the bound of '"
                    & Idents.Image (Get (Ps (I)).Param_Name) & "'");
             return Error_Type;
@@ -770,7 +868,8 @@ package body Check is
                if (for all A of Args => A /= No_Type)
                  and then Substitute (B.Target, B.Generics, Args) = T
                  and then (for all I in 1 .. Natural (Args.Length) =>
-                             Satisfies (Args (I), B.Generics (I)))
+                             Satisfies (Args (I), B.Generics (I),
+                                        B.Generics, Args))
                then
                   if Found /= No_Symbol then
                      Ambiguous := True;
@@ -793,8 +892,75 @@ package body Check is
       return (for all A of Args => A /= No_Type)
         and then Substitute (Target, Gens, Args) = T
         and then (for all I in 1 .. Natural (Args.Length) =>
-                    Satisfies (Args (I), Gens (I)));
+                    Satisfies (Args (I), Gens (I), Gens, Args));
    end Blanket_Match;
+
+   function Blanket_Match_P (B : Proto_Blanket; T : Type_Id; P : Natural;
+                             Args : out Type_Vectors.Vector) return Boolean
+   is
+   begin
+      if B.P = P then
+         return Blanket_Match (B.Target, B.Generics, T, Args);
+      elsif not Protocols.Contains (B.P) or else not Protocols.Contains (P)
+        or else Protocols (B.P).Origin = 0
+        or else Protocols (B.P).Origin /= Protocols (P).Origin
+      then
+         Args.Clear;
+         return False;
+      end if;
+      declare
+         BA : constant Type_Vectors.Vector := Protocols (B.P).Args;
+         PA : constant Type_Vectors.Vector := Protocols (P).Args;
+      begin
+         Args.Clear;
+         Args.Append (No_Type, B.Generics.Length);
+         Unify (B.Target, T, B.Generics, Args);
+         for I in 1 .. Natural (BA.Length) loop
+            Unify (BA (I), PA (I), B.Generics, Args);
+         end loop;
+         return (for all A of Args => A /= No_Type)
+           and then Substitute (B.Target, B.Generics, Args) = T
+           and then (for all I in 1 .. Natural (BA.Length) =>
+                       Substitute (BA (I), B.Generics, Args) = PA (I))
+           and then (for all I in 1 .. Natural (Args.Length) =>
+                       Satisfies (Args (I), B.Generics (I), B.Generics,
+                                  Args));
+      end;
+   end Blanket_Match_P;
+
+   --  구체 타입 T 위에 제네릭 impl 블록이 implant하는 protocol 인스턴스
+   function Blanket_Protocols (T : Type_Id) return Type_Vectors.Vector is
+      R : Type_Vectors.Vector;
+   begin
+      for B of Proto_Blankets loop
+         declare
+            Args : Type_Vectors.Vector;
+         begin
+            if Blanket_Match (B.Target, B.Generics, T, Args) then
+               if Protocols.Contains (B.P)
+                 and then not Protocols (B.P).Args.Is_Empty
+                 and then Protocols (B.P).Origin /= B.P
+               then
+                  declare
+                     A : Type_Vectors.Vector := Protocols (B.P).Args;
+                  begin
+                     for E of A loop
+                        E := Substitute (E, B.Generics, Args);
+                     end loop;
+                     declare
+                        O : constant Natural := Protocols.Element (B.P).Origin;
+                     begin
+                        R.Append (Type_Id (Instantiate_Protocol (O, A)));
+                     end;
+                  end;
+               else
+                  R.Append (Type_Id (B.P));
+               end if;
+            end if;
+         end;
+      end loop;
+      return R;
+   end Blanket_Protocols;
 
    --  제네릭 서브루틴을 부르는 호출의 인자 (emit이 인스턴스를 만든다)
    package Instance_Maps is new Ada.Containers.Ordered_Maps
@@ -1221,15 +1387,182 @@ package body Check is
       end if;
    end Check_Shared_Referent;
 
+   --  선언 P의 인스턴스 P[Args]의 항목을 채운다 (§9.3): selftype과
+   --  매개변수를 대입한 서브루틴·상수·bound
+   procedure Fill_Instance (X : Natural) is
+      Info : Protocol_Info := Protocols (X);
+      TI   : constant Protocol_Info := Protocols (Info.Origin);
+      From : Type_Vectors.Vector := TI.Gens;
+      To   : Type_Vectors.Vector := Info.Args;
+      function Subst (T : Type_Id) return Type_Id is
+        (Substitute (T, From, To));
+   begin
+      Info.Self := Type_Param
+        (1_000_000_000 + X, 0, Idents.Intern ("selftype"),
+         Get (TI.Self).Bound_Integer, Get (TI.Self).Bound_Numeric,
+         Get (TI.Self).Bound_Primitive, Get (TI.Self).Bound_Copyable,
+         Type_Vectors.To_Vector (Type_Id (X), 1),
+         Get (TI.Self).Bound_Atomic, Get (TI.Self).Bound_Transact,
+         Get (TI.Self).Bound_Variadic);
+      From.Append (TI.Self);
+      To.Append (Info.Self);
+      Info.Builtins := TI.Builtins;
+      Info.Supers.Clear;
+      for Q of TI.Supers loop
+         if Protocols.Contains (Natural (Q))
+           and then Protocols (Natural (Q)).Origin /= 0
+           and then Protocols (Natural (Q)).Origin /= Natural (Q)
+         then
+            declare
+               A : Type_Vectors.Vector := Protocols (Natural (Q)).Args;
+            begin
+               for E of A loop
+                  E := Subst (E);
+               end loop;
+               declare
+                  O : constant Natural :=
+                    Protocols.Element (Natural (Q)).Origin;
+               begin
+                  Info.Supers.Append (Type_Id (Instantiate_Protocol (O, A)));
+               end;
+            end;
+         else
+            Info.Supers.Append (Q);
+         end if;
+      end loop;
+      Info.Methods.Clear;
+      Info.Consts.Clear;
+      for C in TI.Methods.Iterate loop
+         declare
+            M  : constant Symbol_Id := Item_Maps.Element (C);
+            S  : Symbol := Symbols.Get (M);
+            FT : Type_Rec := Get (Type_Id (S.Ty));
+            Id : Symbol_Id;
+         begin
+            for P of FT.Params loop
+               P := Subst (P);
+            end loop;
+            FT.Ret := Subst (FT.Ret);
+            FT.Generics.Replace_Element (1, Info.Self);
+            S.Ty := Natural (Make (FT));
+            Id := Add (S);
+            Info.Methods.Insert (Item_Maps.Key (C), Id);
+            Method_Owner.Include (Natural (Id), X);
+            Item_Origin.Include (Natural (Id), Natural (M));
+         end;
+      end loop;
+      for C in TI.Consts.Iterate loop
+         declare
+            M  : constant Symbol_Id := Item_Maps.Element (C);
+            S  : Symbol := Symbols.Get (M);
+            Id : Symbol_Id;
+         begin
+            S.Ty := Natural (Subst (Type_Id (S.Ty)));
+            Id := Add (S);
+            Info.Consts.Insert (Item_Maps.Key (C), Id);
+            Method_Owner.Include (Natural (Id), X);
+            Item_Origin.Include (Natural (Id), Natural (M));
+         end;
+      end loop;
+      Protocols.Include (X, Info);
+   end Fill_Instance;
+
+   Protocols_Ready : Boolean := False;
+
+   function Instantiate_Protocol (P : Natural; Args : Type_Vectors.Vector)
+                                  return Natural
+   is
+      Key : Unbounded_String := To_Unbounded_String (P'Image);
+   begin
+      if Protocols.Contains (P) and then Type_Vectors."="
+           (Protocols (P).Gens, Args)
+      then
+         return P;   --  선언 자신
+      end if;
+      for A of Args loop
+         Append (Key, A'Image);
+      end loop;
+      if Proto_Instances.Contains (To_String (Key)) then
+         return Proto_Instances (To_String (Key));
+      end if;
+      declare
+         S    : Symbol := Symbols.Get (Symbol_Id (P));
+         Img  : Unbounded_String :=
+           To_Unbounded_String (Idents.Image (S.Name) & "[");
+         Info : Protocol_Info;
+         X    : Natural;
+      begin
+         for I in 1 .. Natural (Args.Length) loop
+            Append (Img, (if I > 1 then ", " else "") & Image (Args (I)));
+         end loop;
+         Append (Img, "]");
+         S.Name := Idents.Intern (To_String (Img));
+         X := Natural (Add (S));
+         Info.Origin := P;
+         Info.Gens := Protocols (P).Gens;
+         Info.Args := Args;
+         Protocols.Include (X, Info);
+         Proto_Instances.Include (To_String (Key), X);
+         if Protocols_Ready then
+            Fill_Instance (X);
+         end if;
+         return X;
+      end;
+   end Instantiate_Protocol;
+
+   function Protocol_Path (Path : Node_Id) return Symbols.Symbol_Id is
+      R : constant Node := Get (Path);
+      S : constant Symbol_Id :=
+        (if R.List.Count = 1
+         then Names.Lookup (Get (Item (R.List, 1)).Name) else No_Symbol);
+   begin
+      Path_Reported := False;
+      if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Protocol then
+         return No_Symbol;
+      end if;
+      declare
+         Seg  : constant Node := Get (Item (R.List, 1));
+         Gens : constant Type_Vectors.Vector :=
+           (if Protocols.Contains (Natural (S))
+            then Protocols (Natural (S)).Gens
+            else Type_Vectors.Empty_Vector);
+         Args : Type_Vectors.Vector;
+      begin
+         if Seg.List.Count /= Natural (Gens.Length) then
+            Error (Path, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+                   & Gens.Length'Image & " generic argument"
+                   & (if Gens.Length = 1 then "" else "s") & ", given"
+                   & Seg.List.Count'Image);
+            Path_Reported := True;
+            return No_Symbol;
+         elsif Gens.Is_Empty then
+            return S;
+         end if;
+         for I in 1 .. Seg.List.Count loop
+            Args.Append (Resolve_Type (Item (Seg.List, I)));
+            if Kind (Args.Last_Element) = Ty_Error then
+               Path_Reported := True;
+               return No_Symbol;
+            elsif not Satisfies (Args.Last_Element, Gens (I)) then
+               Error (Path, Quote (Args.Last_Element) & " does not satisfy"
+                      & " the bound of '"
+                      & Idents.Image (Get (Gens (I)).Param_Name) & "'");
+               Path_Reported := True;
+               return No_Symbol;
+            end if;
+         end loop;
+         return Symbol_Id (Instantiate_Protocol (Natural (S), Args));
+      end;
+   end Protocol_Path;
+
    --  dyn P (§9.6)
    function Dyn_Of (N : Node_Id) return Type_Id is
-      Path : constant Node := Get (Get (N).A);
-      S    : constant Symbol_Id :=
-        (if Path.List.Count = 1
-         then Names.Lookup (Get (Item (Path.List, 1)).Name) else No_Symbol);
+      S : constant Symbol_Id := Protocol_Path (Get (N).A);
    begin
-      if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Protocol then
-         Error (N, "the path after 'dyn' shall denote a protocol");
+      if S = No_Symbol then
+         if not Path_Reported then
+            Error (N, "the path after 'dyn' shall denote a protocol");
+         end if;
          return Error_Type;
       end if;
       return Dyn_Type (Natural (S), Symbols.Get (S).Name);
@@ -2140,24 +2473,25 @@ package body Check is
    --  매개변수이고, 항목은 그것을 첫 타입 매개변수로 갖는 제네릭이다
    procedure Declare_Protocol (N : Node_Id) is
       R    : constant Node := Get (N);
-      Info : Protocol_Info;
+      Info : Protocol_Info :=
+        (if Protocols.Contains (R.Sym) then Protocols (R.Sym)
+         else (others => <>));
    begin
+      Push_Generics (Info.Gens);
       if R.A /= No_Node then
          for J in 1 .. Get (R.A).List.Count loop
             declare
                B    : constant Node := Get (Item (Get (R.A).List, J));
                S    : constant Symbol_Id :=
-                 (if B.A = No_Node then No_Symbol
-                  elsif Get (B.A).List.Count = 1
-                  then Names.Lookup (Get (Item (Get (B.A).List, 1)).Name)
-                  else No_Symbol);
+                 (if B.A = No_Node then No_Symbol else Protocol_Path (B.A));
             begin
                if B.A = No_Node then
                   Info.Builtins.Append (Node_Id (B.Name));
-               elsif S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Protocol
-               then
-                  Error (Item (Get (R.A).List, J), "the path of a bound"
-                         & " element shall denote a protocol");
+               elsif S = No_Symbol then
+                  if not Path_Reported then
+                     Error (Item (Get (R.A).List, J), "the path of a bound"
+                            & " element shall denote a protocol");
+                  end if;
                else
                   Info.Supers.Append (Type_Id (S));
                end if;
@@ -2228,6 +2562,7 @@ package body Check is
       end loop;
       Current_Selftype := No_Type;
       Protocols.Include (R.Sym, Info);
+      Pop_Generics (Info.Gens);
    end Declare_Protocol;
 
    --  protocol impl 블록 (§9.4)
@@ -2235,15 +2570,14 @@ package body Check is
                                       Gens : Type_Vectors.Vector) is
       R    : constant Node := Get (N);
       T    : constant Type_Id := Resolve_Type (R.A);
-      Path : constant Node := Get (R.B);
-      P    : constant Symbol_Id :=
-        (if Path.List.Count = 1
-         then Names.Lookup (Get (Item (Path.List, 1)).Name) else No_Symbol);
+      P    : constant Symbol_Id := Protocol_Path (R.B);
       Provided : Item_Maps.Map;
    begin
       Nodes (Positive (N)).Ty := Natural (T);
-      if P = No_Symbol or else Symbols.Get (P).Kind /= Sym_Protocol then
-         Error (R.B, "the path after 'as' shall denote a protocol");
+      if P = No_Symbol then
+         if not Path_Reported then
+            Error (R.B, "the path after 'as' shall denote a protocol");
+         end if;
          return;
       elsif Kind (T) = Ty_Error then
          return;
@@ -2512,7 +2846,8 @@ package body Check is
 
    procedure Declare_Protocol_Impl (N : Node_Id) is
       Gens : constant Type_Vectors.Vector :=
-        Inherit_Bounds (Make_Generics (Get (N).P, N), Get (N).A);
+        Inherit_Bounds (Inherit_Bounds (Make_Generics (Get (N).P, N),
+                                        Get (N).A), Get (N).B);
    begin
       Push_Generics (Gens);
       Declare_Protocol_Impl_1 (N, Gens);
@@ -2657,6 +2992,22 @@ package body Check is
          end;
       end loop;
 
+      --  protocol의 제네릭 매개변수 (§9.3): 경로 P[args]가 인자 수를 본다
+      for I in 1 .. U.List.Count loop
+         Set_Context (Item (U.List, I));
+         if Kind (Item (U.List, I)) = N_Protocol then
+            declare
+               N    : constant Node_Id := Item (U.List, I);
+               Info : Protocol_Info;
+            begin
+               Info.Gens := Make_Generics (Get (N).P, N);
+               Info.Args := Info.Gens;
+               Info.Origin := Get (N).Sym;
+               Protocols.Include (Get (N).Sym, Info);
+            end;
+         end if;
+      end loop;
+
       --  1단계: 이름
       for I in 1 .. U.List.Count loop
          Set_Context (Item (U.List, I));
@@ -2753,6 +3104,18 @@ package body Check is
             Declare_Protocol (Item (U.List, I));
          end if;
       end loop;
+      --  선언이 모두 갖춰졌으니 지금까지 만든 인스턴스를 채운다
+      Protocols_Ready := True;
+      declare
+         Pending : Type_Vectors.Vector;
+      begin
+         for C in Proto_Instances.Iterate loop
+            Pending.Append (Type_Id (Inst_Key_Maps.Element (C)));
+         end loop;
+         for X of Pending loop
+            Fill_Instance (Natural (X));
+         end loop;
+      end;
 
       --  3단계: 서브루틴과 #extern
       for I in 1 .. U.List.Count loop
@@ -3368,15 +3731,12 @@ package body Check is
          --  (T impl P)::item (§9.2.1): P만 선언한 것으로 찾는다
          declare
             T  : constant Type_Id := Resolve_Type (First.A);
-            PP : constant Node := Get (First.B);
-            P  : constant Symbol_Id :=
-              (if PP.List.Count = 1
-               then Names.Lookup (Get (Item (PP.List, 1)).Name)
-               else No_Symbol);
+            P  : constant Symbol_Id := Protocol_Path (First.B);
          begin
-            if P = No_Symbol or else Symbols.Get (P).Kind /= Sym_Protocol
-            then
-               Error (N, "the path after 'impl' shall denote a protocol");
+            if P = No_Symbol then
+               if not Path_Reported then
+                  Error (N, "the path after 'impl' shall denote a protocol");
+               end if;
                return Result;
             elsif Kind (T) = Ty_Error then
                return Result;
@@ -3821,7 +4181,7 @@ package body Check is
       for I in 1 .. Natural (Ps.Length) loop
          if Kind (Args (I)) = Ty_Error then
             return Error_Type;
-         elsif not Satisfies (Args (I), Ps (I)) then
+         elsif not Satisfies (Args (I), Ps (I), Ps, Args) then
             Error (N, Quote (Args (I)) & " does not satisfy the bound of '"
                    & Idents.Image (Get (Ps (I)).Param_Name) & "'");
             return Error_Type;
@@ -3868,13 +4228,22 @@ package body Check is
       elsif Kind (Base) = Ty_Dyn then
          Search (Get (Base).Index);
       else
-         for C in Protocols.Iterate loop
-            if Has_Impl (Base, Protocol_Maps.Key (C))
-              and then Protocol_Maps.Element (C).Methods.Contains (Key)
-            then
-               Found.Append (Type_Id (Protocol_Maps.Key (C)));
-            end if;
-         end loop;
+         declare
+            Cands : Type_Vectors.Vector := Blanket_Protocols (Base);
+         begin
+            for C in Proto_Impls.Iterate loop
+               if Impl_Maps.Key (C) / 2 ** 32 = Long_Long_Integer (Base) then
+                  Cands.Append (Type_Id (Impl_Maps.Key (C) mod 2 ** 32));
+               end if;
+            end loop;
+            for Q of Cands loop
+               if Protocols (Natural (Q)).Methods.Contains (Key)
+                 and then not Found.Contains (Q)
+               then
+                  Found.Append (Q);
+               end if;
+            end loop;
+         end;
       end if;
       if Found.Is_Empty then
          Error (At_N, Quote (Base) & " has no method '"
@@ -3916,17 +4285,14 @@ package body Check is
    function Qualified_Method (Q : Node_Id; Name : Idents.Ident;
                               Report : Boolean := True) return Symbol_Id
    is
-      Path : constant Node := Get (Get (Q).B);
-      P    : constant Symbol_Id :=
-        (if Path.List.Count = 1
-         then Names.Lookup (Get (Item (Path.List, 1)).Name) else No_Symbol);
+      P    : constant Symbol_Id := Protocol_Path (Get (Q).B);
       Key  : constant Long_Long_Integer := Item_Key (0, Name);
    begin
-      if P = No_Symbol or else Symbols.Get (P).Kind /= Sym_Protocol
-        or else not Protocols.Contains (Natural (P))
-      then
+      if P = No_Symbol or else not Protocols.Contains (Natural (P)) then
          if Report then
-            Error (Q, "the path after 'impl' shall denote a protocol");
+            if not Path_Reported then
+               Error (Q, "the path after 'impl' shall denote a protocol");
+            end if;
          end if;
          return No_Symbol;
       elsif not Protocols (Natural (P)).Methods.Contains (Key) then
@@ -7686,6 +8052,7 @@ package body Check is
                Pro : constant Node := Get (Item (U.List, I));
             begin
                Current_Selftype := Protocols (Pro.Sym).Self;
+               Push_Generics (Protocols (Pro.Sym).Gens);
                for J in 1 .. Pro.List.Count loop
                   if Get (Item (Pro.List, J)).B /= No_Node
                     and then Get (Item (Pro.List, J)).Sym /= 0
@@ -7694,6 +8061,7 @@ package body Check is
                      Analyse_Fn (Item (Pro.List, J));
                   end if;
                end loop;
+               Pop_Generics (Protocols (Pro.Sym).Gens);
                Current_Selftype := No_Type;
             end;
          end if;

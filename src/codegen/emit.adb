@@ -1470,6 +1470,9 @@ package body Emit is
          Fn    : Node_Id;
          Args  : Types.Type_Vectors.Vector;
          Label : Unbounded_String;
+         --  제네릭 protocol의 기본 본문: protocol 매개변수와 인자 (§9.3)
+         PGens : Types.Type_Vectors.Vector;
+         PArgs : Types.Type_Vectors.Vector;
       end record;
       package Instance_Vectors is new Ada.Containers.Vectors
         (Positive, Instance);
@@ -1484,6 +1487,19 @@ package body Emit is
          end loop;
          return R;
       end Sub_All;
+
+      --  제네릭 protocol의 항목을 지금 대입 아래의 인스턴스의 것으로
+      function Normalize (S : Symbol_Id) return Symbol_Id is
+         PA : Types.Type_Vectors.Vector := Check.Proto_Args (S);
+      begin
+         if PA.Is_Empty then
+            return S;
+         end if;
+         for A of PA loop
+            A := Sub (A);
+         end loop;
+         return Check.Instance_Item (S, PA);
+      end Normalize;
 
       function Request (Callee : Symbol_Id; Args : Types.Type_Vectors.Vector)
                         return String
@@ -1511,7 +1527,8 @@ package body Emit is
             end if;
          end loop;
          Instances.Append
-           (Instance'(Node_Id (Symbols.Get (Callee).Decl), Args, Name));
+           (Instance'(Node_Id (Symbols.Get (Callee).Decl), Args, Name,
+                      Check.Proto_Gens (Callee), Check.Proto_Args (Callee)));
          return To_String (Name);
       end Request;
 
@@ -1693,6 +1710,10 @@ package body Emit is
 
       procedure Emit_Proto_Desc (R : Desc_Request) is
       begin
+         if Check.Is_Open_Protocol (R.P) then
+            Unimplemented (No_Node, "protocol types whose generic arguments"
+                           & " name generic parameters (§9.6)");
+         end if;
          if Check.Has_Consts (R.P) then
             Unimplemented (No_Node, "zone 3 of protocol descriptors: implanted"
                            & " constants through a protocol type (§9.5.3)");
@@ -1992,7 +2013,11 @@ package body Emit is
 
       procedure Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
          Rec    : constant Node := Get (N);
-         Callee : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
+         Callee : constant Symbol_Id :=
+           (if Kind (Rec.A) = N_Name and then Get (Rec.A).Sym /= 0
+              and then Check.Is_Protocol_Method (Symbol_Id (Get (Rec.A).Sym))
+            then Normalize (Symbol_Id (Get (Rec.A).Sym))
+            else Symbol_Id (Get (Rec.A).Sym));
          Raw    : constant Type_Rec := Types.Get (Type_Of (Rec.A));
          --  제네릭 서브루틴이면 그 인스턴스의 타입 (§4.10)
          Fn     : constant Type_Rec :=
@@ -4232,6 +4257,8 @@ package body Emit is
                                   (Symbol_Id (Get (Inst.Fn).Sym)).Ty))
                                   .Generics;
                   Cur_Args := Inst.Args;
+                  Cur_Params.Append_Vector (Inst.PGens);
+                  Cur_Args.Append_Vector (Inst.PArgs);
                   Function_Body (Inst.Fn, To_String (Inst.Label));
                   Cur_Params.Clear;
                   Cur_Args.Clear;

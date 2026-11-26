@@ -1192,7 +1192,7 @@ package body Declarations is
                   N.Flags (F_Pub) := Pub;
                   N.Name := Take_Ident;
                   if Peek = P_LBracket then
-                     Unimplemented ("generic protocols (§9.3)");
+                     N.P := Parse_Generic_Clause;
                   end if;
                   if Skip (P_Colon) then
                      declare

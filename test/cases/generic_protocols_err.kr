@@ -1,0 +1,9 @@
+protocol conv[U: integer] { fn to(&self) -> U; }
+struct cell { v: ui1 }
+impl ui1 as conv[ui2] { fn to(&self) -> ui2 { return 1; } }
+impl ui1 as conv[ui2] { fn to(&self) -> ui2 { return 2; } }
+impl ui2 as conv { fn to(&self) -> ui2 { return 1; } }
+impl ui4 as conv[cell] { fn to(&self) -> cell { return cell.{ .v = 0 }; } }
+impl ui8 as conv[ui1] { fn to(&self) -> ui2 { return 1; } }
+fn f[T: conv](x: T) {}
+fn g(x: ui1) -> ui4 { return (x impl conv[ui4]).to(); }

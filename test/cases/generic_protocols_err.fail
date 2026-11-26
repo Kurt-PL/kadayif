@@ -1,0 +1,6 @@
+error - 'ui1' already implants 'conv[ui2]' at test/cases/generic_protocols_err.kr on 4:1
+error - 'conv' takes 1 generic argument, given 0 at test/cases/generic_protocols_err.kr on 5:13
+error - 'cell' does not satisfy the bound of 'U' at test/cases/generic_protocols_err.kr on 6:13
+error - 'to' does not state the signature the protocol declares at test/cases/generic_protocols_err.kr on 7:25
+error - 'conv' takes 1 generic argument, given 0 at test/cases/generic_protocols_err.kr on 8:9
+error - 'ui1' does not satisfy the bound of 'selftype' at test/cases/generic_protocols_err.kr on 9:51

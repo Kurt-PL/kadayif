@@ -1,0 +1,40 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct box[T] { v: T }
+
+protocol conv[U: integer] {
+    fn to(&self) -> U;
+    fn to_plus(&self, d: U) -> U { return self.to() + d; }
+}
+
+protocol named { fn tag(&self) -> uaddr; }
+protocol both[U: integer]: conv[U] + named {
+    fn sum(&self) -> U { return self.to() + (self.tag() as U); }
+}
+
+impl ui1 as conv[ui2] { fn to(&self) -> ui2 { return *self as ui2 + 1000; } }
+impl ui1 as conv[si8] { fn to(&self) -> si8 { return -(*self as si8); } }
+impl ui1 as named { fn tag(&self) -> uaddr { return 7; } }
+impl ui1 as both[ui2] {}
+
+impl(T) box[T] as conv[T] { fn to(&self) -> T { return self.v; } }
+
+fn get[V: integer, T: conv[V]](x: &T) -> V { return x.to(); }
+fn total[T: both[ui2]](x: &T) -> ui2 { return x.sum(); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = 5~ui1;
+    show((x impl conv[ui2]).to() as saddr);         // 1005
+    show((x impl conv[si8]).to() as saddr);         // -5
+    show((x impl conv[ui2]).to_plus(3) as saddr);   // 1008
+    show(get[ui2, ui1](&x) as saddr);               // 1005
+    show(get[si8, ui1](&x) as saddr);               // -5
+    show(total(&x) as saddr);                       // 1012
+    let b = box.{ .v = 42~si4 };
+    show(b.to() as saddr);                          // 42
+    show(b.to_plus(8) as saddr);                    // 50
+    let d: &dyn conv[ui2] = &x;
+    show(d.to() as saddr);                          // 1005
+    return 0;
+}

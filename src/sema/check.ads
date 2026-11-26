@@ -29,6 +29,17 @@ package Check is
    function Impl_Method (S : Symbols.Symbol_Id; T : Types.Type_Id)
                          return Symbols.Symbol_Id;
 
+   --  제네릭 protocol (§9.3): 항목 S의 protocol 선언의 매개변수와 S가 속한
+   --  인스턴스의 인자, 그리고 인자 Args의 인스턴스에서 같은 항목
+   function Proto_Gens (S : Symbols.Symbol_Id)
+                        return Types.Type_Vectors.Vector;
+   function Proto_Args (S : Symbols.Symbol_Id)
+                        return Types.Type_Vectors.Vector;
+   function Instance_Item (S : Symbols.Symbol_Id;
+                           Args : Types.Type_Vectors.Vector)
+                           return Symbols.Symbol_Id;
+   function Is_Open_Protocol (P : Natural) return Boolean;
+
    --  Impl_Method가 제네릭 impl 블록의 것이면 그 impl(…) 매개변수의 인자
    function Impl_Args (S : Symbols.Symbol_Id; T : Types.Type_Id)
                        return Types.Type_Vectors.Vector;
