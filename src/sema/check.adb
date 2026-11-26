@@ -2683,8 +2683,8 @@ package body Check is
          --  기대 타입이 부동소수점이면 자릿값을 반올림한다 (§3.5.1)
          T := Expected;
       elsif Expected = No_Type then
-         --  합성이 정해지지 않으면 기본 타입 (§3.5.2)
-         T := Saddr;
+         --  합성이 정해지지 않으면 기본 타입 (§3.5.1, §5.3.1)
+         T := (if R.Flags (F_Cellbits) then Uaddr else Saddr);
       elsif Kind (Expected) = Ty_Error then
          return Expected;
       else
@@ -3747,7 +3747,10 @@ package body Check is
    end Has_Float_Literal;
 
    function Literal_Default (N : Node_Id) return Type_Id is
-     (if Has_Float_Literal (N) then Default_Float else Saddr);
+     (if Has_Float_Literal (N) then Default_Float
+      elsif N /= No_Node and then Kind (N) = N_Int_Lit
+        and then Get (N).Flags (F_Cellbits)
+      then Uaddr else Saddr);
 
    function Is_Unmanaged_Ref (T : Type_Id) return Boolean is
      (Kind (T) in Ty_Ref | Ty_Slice and then Get (T).Ref_Tribe = Unmanaged
@@ -6051,7 +6054,7 @@ package body Check is
          when N_Const_Block =>
             --  번역 시점에 평가하는 블록: 그 값은 express로 (§6.11, §7.8)
             T := Check_Expr (R.A, Expected);
-            if Kind (T) not in Ty_Error | Ty_Void | Ty_Never then
+            if Kind (T) not in Ty_Error | Ty_Never then
                Add_Root (N, T);
             end if;
 
@@ -6761,8 +6764,13 @@ package body Check is
       In_Check.Exclude (N);
       if Kind (T) = Ty_Error then
          null;
-      elsif Kind (T) in Ty_Void | Ty_Never then
+      elsif Kind (T) = Ty_Never
+        or else (Kind (T) = Ty_Void and then not R.Flags (F_Const))
+      then
          Error (N, What & " cannot hold " & Quote (T));
+      elsif Kind (T) = Ty_Void then
+         --  const ?: void = const { … }: 평가만 한다 (§6.11의 예)
+         Add_Root (N, T);
       elsif Has_Exclusive (T) then
          Error (N, "the type of " & What & " shall not be or have an"
                 & " exclusive reference type");

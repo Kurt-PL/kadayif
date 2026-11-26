@@ -1,0 +1,1 @@
+const ?: void = const { if cellbits != 16 { trap(); } };

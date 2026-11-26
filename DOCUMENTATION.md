@@ -89,3 +89,4 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - `#extern` 블록의 `static`(§10.5): 가져온 permanent object는 GOT 칸에서 주소를 읽어 닿습니다(링커에 `Got_Page21`·`Got_Load12` 재배치를 더함). 이름으로 닿으려면 airside가 필요하고, 번역 시점 평가가 닿으면 번역이 실패합니다.
 - variadic 정의(§4.2.3)와 `with variadic`(§5.11.5): Apple arm64에서 가변 인자는 고정 인자 뒤의 스택에 8셀씩 놓이고, 가변 상태 객체는 다음 인자를 가리키는 주소 하나입니다. 그래서 `with variadic` 구조체의 크기는 8이어야 하고, 진입할 때 가변 바인딩의 객체에 첫 가변 인자의 주소를 넣습니다. 인자를 꺼내는 방법은 프로그램이 그 구조체의 impl로 씁니다(§5.11.5의 예처럼). 구현이 주는 소멸자는 할 일이 없습니다. 
 - implanted 상수(§9.1): 제네릭이 아닌 inherent `impl`의 `const`는 `T::이름`(그리고 `selftype::이름`)으로 닿는 번역 시점 상수입니다. 제네릭 implantation과 protocol의 implanted 상수는 미구현입니다. `impl` 항목에도 장식을 붙일 수 있습니다.
+- `cellbits`(§5.3.1): 이 구현의 프로그램 기계와 번역 기계의 셀 폭은 8이라 `cellbits`, `cellbits::prog`, `cellbits::xlat`은 모두 8이고 기본 타입은 `uaddr`입니다. `cellbits::arbit`은 중재 기계를 정하지 않았으므로 미구현입니다. `const ?: void = const { … };`처럼 `void` 상수도 받습니다.

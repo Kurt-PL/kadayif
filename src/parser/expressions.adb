@@ -226,7 +226,28 @@ package body Expressions is
                return Add (N);
             end;
          when K_Cellbits =>
-            Unimplemented ("cellbits (§5.3.1)");
+            --  cellbits (§5.3.1): 이 구현의 프로그램 기계와 번역 기계의
+            --  셀 폭은 모두 8이다
+            declare
+               N : Node := Fresh (N_Int_Lit);
+            begin
+               Advance;
+               if Skip (P_Colon_Colon) then
+                  if Peek = K_Arbit then
+                     Unimplemented ("the cell width of the arbiter machine"
+                                    & " (§5.3.1)");
+                  elsif Peek = K_Xlat
+                    or else (Peek = T_Ident and then Current_Text = "prog")
+                  then
+                     Advance;
+                  else
+                     Fail ("expected prog, xlat, or arbit");
+                  end if;
+               end if;
+               N.Text := Ada.Strings.Unbounded.To_Unbounded_String ("8");
+               N.Flags (F_Cellbits) := True;
+               return Add (N);
+            end;
          when K_Volatile | K_Guard =>
             --  ordering fence (§8.4.2)
             declare

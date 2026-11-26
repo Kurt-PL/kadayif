@@ -1,0 +1,8 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+const ?: void = const { if cellbits::prog != 8 { trap(); } };
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let c = cellbits;
+    let d: ui1 = cellbits::xlat;
+    airside { io::printf("%lu %u\n\0".ptr, c, d as ui4); }
+    return 0;
+}
