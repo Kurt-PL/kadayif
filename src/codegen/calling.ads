@@ -19,6 +19,7 @@ package Calling is
       Variadic  : Boolean := False;   --  가변 인자 부분
       Aggregate : Boolean := False;   --  레지스터 하나에 담기지 않는 값
       Float     : Boolean := False;   --  부동소수점 수 (§5.4)
+      Hfa       : Natural := 0;       --  HFA의 원소 수 (부동소수점 레지스터)
    end record;
 
    type Arg_Array is array (Positive range <>) of Arg_Info;

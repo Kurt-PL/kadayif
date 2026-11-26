@@ -630,6 +630,35 @@ package body Emit is
       function Reg_Bits (T : Type_Id) return Positive is
         (if Fp_Bits (T) = 0 then 16 else Fp_Bits (T));
 
+      --  homogeneous floating-point aggregate (AAPCS64 §5.9.5): 원소 타입과
+      --  수. 부동소수점 레지스터로 넘기지 않는 규약이면 0.
+      function Hfa_Elem (T : Type_Id) return Type_Id is
+         R : Type_Id := No_Type;
+
+         procedure Walk (X : Type_Id) is
+         begin
+            case Kind (X) is
+               when Ty_Float =>
+                  R := X;
+               when Ty_Anon =>
+                  Walk (Types.Get (X).Params.First_Element);
+               when Ty_Array =>
+                  Walk (Types.Get (X).Target);
+               when Ty_Composite =>
+                  Walk (Info (X).Fields.First_Element.Ty);
+               when others =>
+                  null;
+            end case;
+         end Walk;
+      begin
+         Walk (T);
+         return R;
+      end Hfa_Elem;
+
+      function Hfa_Count (T : Type_Id) return Natural is
+        (if Convention.Hard_Float and then Is_HFA (T)
+         then KSA.Size (T) / KSA.Size (Hfa_Elem (T)) else 0);
+
       function Sign_Mask (T : Type_Id) return Interfaces.Unsigned_64 is
         (Interfaces.Shift_Left (1, 8 * Types.Get (T).Cells - 1));
 
@@ -2222,6 +2251,7 @@ package body Emit is
          Stack  : Natural;
          Pushed : Natural := 0;
          Ret_Regs     : Natural;
+         Ret_Hfa      : Natural := 0;
          Ret_Indirect : Boolean;
 
          function Arg_Type (I : Positive) return Type_Id is
@@ -2241,6 +2271,19 @@ package body Emit is
                M.Frame_Address (Spare, Arg_Copies (Arg));
                M.Copy_Memory (Spare, Src, KSA.Size (T));
                Ptr := Spare;
+            elsif Is_Aggregate (T) and then L.Fp then
+               --  HFA: 원소마다 부동소수점 레지스터 하나
+               Check_Temp (Arg, Spare);
+               declare
+                  E : constant Type_Id := Hfa_Elem (T);
+               begin
+                  for K in 0 .. L.Count - 1 loop
+                     M.Load_Field (Spare, Src, K * KSA.Size (E),
+                                   Shape (Arg, E));
+                     M.Move_To_Fp_Argument (L.Index + K, Spare, Reg_Bits (E));
+                  end loop;
+               end;
+               return;
             elsif Is_Aggregate (T) then
                Check_Temp (Arg, Spare);
                case L.Kind is
@@ -2293,7 +2336,8 @@ package body Emit is
                          Variadic  => I > Natural (Fn.Params.Length),
                          Aggregate => Is_Aggregate (Arg_Type (I)),
                          Float     => Is_Float (Arg_Type (I))
-                                      and then Convention.Hard_Float);
+                                      and then Convention.Hard_Float,
+                         Hfa       => 0);
             if Args (I).Variadic and then Args (I).Aggregate then
                Unimplemented (Item (Rec.List, I),
                               "variadic arguments of composite types");
@@ -2301,19 +2345,18 @@ package body Emit is
             if Class_Of (Arg_Type (I)) = Scalar_Class then
                Args (I).Size := Shape (Item (Rec.List, I), Arg_Type (I)).Size;
             end if;
-            if Is_HFA (Arg_Type (I)) then
-               Unimplemented (Item (Rec.List, I), "passing homogeneous"
-                              & " floating-point aggregates (AAPCS64)");
+            if not Args (I).Variadic then
+               Args (I).Hfa := Hfa_Count (Arg_Type (I));
             end if;
          end loop;
-         if Is_HFA (Fn.Ret) then
-            Unimplemented (N, "returning homogeneous floating-point"
-                           & " aggregates (AAPCS64)");
-         end if;
          Convention.Lay_Out (Args, Locs, Stack);
+         Ret_Hfa := Hfa_Count (Fn.Ret);
          Convention.Return_Location
            (KSA.Size (Fn.Ret), Is_Aggregate (Fn.Ret), Ret_Regs,
             Ret_Indirect);
+         if Ret_Hfa > 0 then
+            Ret_Indirect := False;
+         end if;
 
          if Count < M.Max_Temps then
             --  인자마다 Temp 하나, 남는 하나는 옮길 때 쓴다
@@ -2382,7 +2425,17 @@ package body Emit is
          end if;
          M.Release_Outgoing (Stack + Pushed);
 
-         if Is_Aggregate (Fn.Ret) then
+         if Ret_Hfa > 0 then
+            --  v0부터 원소마다 (AAPCS64)
+            M.Frame_Address (R, Node_Temps (N));
+            Check_Temp (N, R + 1);
+            for K in 0 .. Ret_Hfa - 1 loop
+               M.Move_From_Fp_Argument
+                 (R + 1, K, Reg_Bits (Hfa_Elem (Fn.Ret)));
+               M.Store_Field (R + 1, R, K * KSA.Size (Hfa_Elem (Fn.Ret)),
+                              Shape (N, Hfa_Elem (Fn.Ret)));
+            end loop;
+         elsif Is_Aggregate (Fn.Ret) then
             M.Frame_Address (R, Node_Temps (N));
             if not Ret_Indirect then
                Check_Temp (N, R + 1);
@@ -3997,6 +4050,9 @@ package body Emit is
                      begin
                         Convention.Return_Location
                           (KSA.Size (T), Is_Aggregate (T), Regs, Indirect);
+                        if Hfa_Count (T) > 0 then
+                           Indirect := False;
+                        end if;
                         Consume (Rec.A);
                         if Is_Aggregate (T) then
                            Value (Rec.A, 0);
@@ -4020,7 +4076,18 @@ package body Emit is
                         end if;
                         Destroy_Down_To (0, 0);
                         Destroy_Params (0);
-                        if Is_Aggregate (T) and then not Indirect then
+                        if Hfa_Count (T) > 0 then
+                           if Drops then
+                              M.Frame_Address (0, Ret_Slot);
+                           end if;
+                           for K in 0 .. Hfa_Count (T) - 1 loop
+                              M.Load_Field
+                                (1, 0, K * KSA.Size (Hfa_Elem (T)),
+                                 Shape (Rec.A, Hfa_Elem (T)));
+                              M.Move_To_Fp_Argument
+                                (K, 1, Reg_Bits (Hfa_Elem (T)));
+                           end loop;
+                        elsif Is_Aggregate (T) and then not Indirect then
                            if Drops then
                               M.Frame_Address (0, Ret_Slot);
                            end if;
@@ -4117,6 +4184,9 @@ package body Emit is
          Ret := Sub (Types.Get (Type_Id (Sym.Ty)).Ret);
          Convention.Return_Location
            (KSA.Size (Ret), Is_Aggregate (Ret), Regs, Indirect);
+         if Hfa_Count (Ret) > 0 then
+            Indirect := False;   --  v0부터 (AAPCS64)
+         end if;
 
          Frame_Top := 0;
          Node_Temps.Clear;
@@ -4147,7 +4217,8 @@ package body Emit is
                             Variadic  => False,
                             Aggregate => Is_Aggregate (T),
                             Float     => Is_Float (T)
-                                         and then Convention.Hard_Float);
+                                         and then Convention.Hard_Float,
+                            Hfa       => 0);
                if Class_Of (T) = Scalar_Class then
                   Args (I).Size := Shape (P, T).Size;
                end if;
@@ -4164,15 +4235,8 @@ package body Emit is
             Ret_Slot := Allocate_Slot (16, 8);
          end if;
          for I in 1 .. Count loop
-            if Is_HFA (Type_Of (Item (Rec.List, I))) then
-               Unimplemented (Item (Rec.List, I), "passing homogeneous"
-                              & " floating-point aggregates (AAPCS64)");
-            end if;
+            Args (I).Hfa := Hfa_Count (Type_Of (Item (Rec.List, I)));
          end loop;
-         if Is_HFA (Ret) then
-            Unimplemented (N, "returning homogeneous floating-point"
-                           & " aggregates (AAPCS64)");
-         end if;
          Convention.Lay_Out (Args, Locs, Stack);
 
          M.Begin_Function
@@ -4194,7 +4258,19 @@ package body Emit is
                L    : constant Calling.Location := Locs (I);
                Slot : constant Natural := Slot_Of (P);
             begin
-               if Is_Aggregate (T) and then not L.By_Reference then
+               if Is_Aggregate (T) and then L.Fp then
+                  --  HFA: 원소 K는 부동소수점 레지스터 Index + K에서
+                  declare
+                     E : constant Type_Id := Hfa_Elem (T);
+                  begin
+                     for K in 0 .. L.Count - 1 loop
+                        M.Move_From_Fp_Argument (0, L.Index + K,
+                                                 Reg_Bits (E));
+                        M.Store_Frame (0, Slot - K * KSA.Size (E),
+                                       Shape (P, E));
+                     end loop;
+                  end;
+               elsif Is_Aggregate (T) and then not L.By_Reference then
                   case L.Kind is
                      when Calling.In_Register =>
                         --  워드 K는 객체의 8K번째 셀부터

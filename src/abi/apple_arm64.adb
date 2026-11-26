@@ -21,11 +21,30 @@ package body Apple_Arm64 is
             A : Arg_Info := Args (I);
             L : Location;
          begin
+            if A.Hfa > 0 and then not A.Variadic then
+               --  HFA: 부동소수점 레지스터 원소마다, 모자라면 전부 스택으로
+               --  (AAPCS64 C.2–C.4)
+               if Next_Fp + A.Hfa <= 8 then
+                  L.Kind := In_Register;
+                  L.Fp := True;
+                  L.Index := Next_Fp;
+                  L.Count := A.Hfa;
+                  Next_Fp := Next_Fp + A.Hfa;
+               else
+                  Next_Fp := 8;
+                  Offset := Round_Up (Offset, 8);
+                  L.Kind := On_Stack;
+                  L.Offset := Offset;
+                  Offset := Offset + Round_Up (A.Size, 8);
+               end if;
+               Locs (I) := L;
+               goto Next;
+            end if;
             --  16바이트를 넘는 집합체는 복사본의 주소로 넘긴다
             if A.Aggregate and then A.Size > 16 then
                L.By_Reference := True;
                A := (Size => 8, Variadic => A.Variadic, Aggregate => False,
-                     Float => False);
+                     Float => False, Hfa => 0);
             end if;
 
             if A.Variadic then
@@ -72,6 +91,7 @@ package body Apple_Arm64 is
             end if;
             Locs (I) := L;
          end;
+         <<Next>>
       end loop;
       Stack_Size := Round_Up (Offset, 16);
    end Lay_Out;

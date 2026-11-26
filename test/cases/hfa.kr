@@ -1,0 +1,42 @@
+// homogeneous floating-point aggregate를 v 레지스터로 (AAPCS64)
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+    fn cabs(z: cplx) -> fe11s52;
+    fn cexp(z: cplx) -> cplx;
+    fn __sincos_stret(x: fe11s52) -> cplx;
+    fn cabsf(z: cplxf) -> fe8s23;
+}
+fn f8(x: fe11s52) { airside { io::printf("%.6f\n\0".ptr, x); } }
+
+struct cplx { re: fe11s52, im: fe11s52 } with copyable;
+struct cplxf { re: fe8s23, im: fe8s23 } with copyable;
+struct quad { a: fe8s23, b: fe8s23, c: fe8s23, d: fe8s23 } with copyable;
+
+fn sum4(q: quad) -> fe8s23 { return q.a + q.b + q.c + q.d; }
+fn swap(z: cplx) -> cplx { return cplx.{ .re = z.im, .im = z.re }; }
+fn scale(k: fe8s23, q: quad) -> quad {
+    return quad.{ .a = q.a * k, .b = q.b * k, .c = q.c * k, .d = q.d * k };
+}
+// 부동소수점 레지스터가 모자라면 HFA는 통째로 스택으로
+fn spill(a: cplx, b: cplx, c: cplx, d: quad) -> fe11s52 {
+    return a.re + b.im + c.re + (d.d as fe11s52);
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let z = cplx.{ .re = 3.0, .im = 4.0 };
+    airside {
+        f8(io::cabs(z));                                  // 5
+        let e = io::cexp(cplx.{ .re = 0.0, .im = 1.0 });
+        f8(e.re); f8(e.im);                               // cos 1, sin 1
+        let sc = io::__sincos_stret(0.5);
+        f8(sc.re); f8(sc.im);                             // sin .5, cos .5
+        f8(io::cabsf(cplxf.{ .re = 6.0, .im = 8.0 }) as fe11s52);  // 10
+    }
+    let q = quad.{ .a = 1.0, .b = 2.0, .c = 3.0, .d = 4.0 };
+    f8(sum4(q) as fe11s52);                               // 10
+    let w = swap(z);
+    f8(w.re);                                             // 4
+    f8(sum4(scale(2.0, q)) as fe11s52);                   // 20
+    f8(spill(z, z, z, q));                                // 3+4+3+4 = 14
+    return 0;
+}
