@@ -583,6 +583,42 @@ package body Types is
       return Make (R);
    end Substitute;
 
+   procedure Fill_From (I : Positive; TI : Natural);
+
+   procedure Refresh_Instances (Template : Type_Id) is
+      TI : constant Natural := Get (Template).Composite;
+   begin
+      for I in Composites.First_Index .. Composites.Last_Index loop
+         if Composites (I).Template = TI then
+            Fill_From (I, TI);
+         end if;
+      end loop;
+   end Refresh_Instances;
+
+   --  인스턴스 I의 내용을 틀 TI에서 대입해 만든다
+   procedure Fill_From (I : Positive; TI : Natural) is
+      C    : Composite_Info := Composites (TI);
+      P    : constant Type_Vectors.Vector := C.Generics;
+      Args : constant Type_Vectors.Vector := Composites (I).Args;
+   begin
+      C.Generics.Clear;
+      C.Template := TI;
+      C.Args := Args;
+      C.State := Not_Laid_Out;
+      Composites.Replace_Element (I, C);
+      for F of C.Fields loop
+         F.Ty := Substitute (F.Ty, P, Args);
+      end loop;
+      for V of C.Variants loop
+         for F of V.Fields loop
+            F.Ty := Substitute (F.Ty, P, Args);
+         end loop;
+      end loop;
+      C.Disc := Substitute (C.Disc, P, Args);
+      C.Inv := Substitute (C.Inv, P, Args);
+      Composites.Replace_Element (I, C);
+   end Fill_From;
+
    function Instantiate (Template : Type_Id; Args : Type_Vectors.Vector)
                          return Type_Id
    is

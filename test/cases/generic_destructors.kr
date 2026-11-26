@@ -1,0 +1,24 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct holder { tag: si4 } with destruct { show(self.tag as saddr); };
+
+struct box[T] { v: T, tag: si4 } with destruct { show(100 + self.tag as saddr); };
+
+struct pair[A, B] { a: A, b: B }
+
+fn make[T](v: T, tag: si4) -> box[T] { return box.{ .v = v, .tag = tag }; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    {
+        let b = make(7~ui1, 1);                       // 101
+    }
+    {
+        let h = box.{ .v = holder.{ .tag = 5 }, .tag = 2 };   // 102, 5
+    }
+    {
+        let p = pair.{ .a = holder.{ .tag = 8 }, .b = make(1~ui4, 3) };  // 103, 8 (역순, §8.8)
+    }
+    show(0);
+    return 0;
+}

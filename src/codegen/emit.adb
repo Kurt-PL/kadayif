@@ -4296,8 +4296,16 @@ package body Emit is
                   Emit_Destroy (T);
                   if Kind (T) = Ty_Composite and then Info (T).Destruct /= 0
                   then
+                     --  제네릭 타입의 인스턴스: 틀의 매개변수에 인자를
+                     Cur_Params := Types.Get (Type_Id (Symbols.Get
+                                     (Symbol_Id (Get (Node_Id
+                                        (Info (T).Destruct)).Sym)).Ty))
+                                     .Generics;
+                     Cur_Args := Info (T).Args;
                      Function_Body (Node_Id (Info (T).Destruct),
                                     Destructor_Label (T));
+                     Cur_Params.Clear;
+                     Cur_Args.Clear;
                   end if;
                end;
                Next_D := Next_D + 1;

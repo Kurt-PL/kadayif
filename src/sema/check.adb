@@ -2202,9 +2202,6 @@ package body Check is
                if Word = "copyable" then
                   C.Copyable := True;
                elsif Word = "destruct" then
-                  if not C.Generics.Is_Empty then
-                     Unimplemented (WN, "destructors of generic types (§8.8)");
-                  end if;
                   C.Destruct := Natural (WR.A);
                elsif Word = "variadic" then
                   if R.Kind /= N_Struct then
@@ -2291,6 +2288,9 @@ package body Check is
          end;
       end if;
       Set_Info (T, C);
+      if not C.Generics.Is_Empty then
+         Types.Refresh_Instances (T);
+      end if;
       Pop_Generics (C.Generics);
    end Define_Composite;
 
@@ -8200,7 +8200,30 @@ package body Check is
                F : constant Natural :=
                  (if Kind (T) = Ty_Composite then Info (T).Destruct else 0);
             begin
-               if F /= 0 then
+               if F /= 0 and then not Info (T).Generics.Is_Empty then
+                  --  제네릭 타입: 소멸자는 그 매개변수의 제네릭 서브루틴이고
+                  --  인스턴스마다 만든다 (§8.8)
+                  declare
+                     G : constant Type_Vectors.Vector := Info (T).Generics;
+                     S : Symbol_Id;
+                  begin
+                     Current_Selftype := Instantiate (T, G);
+                     Push_Generics (G);
+                     S := New_Fn_Symbol (Node_Id (F), False);
+                     Pop_Generics (G);
+                     declare
+                        Sym : Symbol := Symbols.Get (S);
+                        FT  : Type_Rec := Get (Type_Id (Sym.Ty));
+                     begin
+                        FT.Generics.Prepend_Vector (G);
+                        Sym.Ty := Natural (Make (FT));
+                        Symbols.Table (Positive (S)) := Sym;
+                     end;
+                     Nodes (F).Sym := Natural (S);
+                     Analyse_Fn (Node_Id (F));
+                     Current_Selftype := No_Type;
+                  end;
+               elsif F /= 0 then
                   Current_Selftype := T;
                   Nodes (F).Sym := Natural (New_Fn_Symbol (Node_Id (F),
                                                            False));

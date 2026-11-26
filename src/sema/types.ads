@@ -206,6 +206,9 @@ package Types is
    function Variant (T : Type_Id; Index : Positive) return Variant_Info;
    procedure Set_Info (T : Type_Id; Info : Composite_Info);
 
+   --  틀이 정의되기 전에 만든 인스턴스를 그 정의로 다시 채운다
+   procedure Refresh_Instances (Template : Type_Id);
+
    --  타입 매개변수의 bound를 바꾼다 (같음은 Owner와 Index로만 따진다)
    procedure Set_Param (T : Type_Id; R : Type_Rec)
      with Pre => Get (T).Kind = Ty_Param and then R.Kind = Ty_Param;

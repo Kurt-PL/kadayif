@@ -1,0 +1,9 @@
+// 틀보다 먼저 쓴 인스턴스도 틀의 필드를 갖는다
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct a { x: box[ui4], y: ui4 }
+struct box[T] { v: T, w: T }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let q = a.{ .x = box.{ .v = 3, .w = 4 }, .y = 5 };
+    airside { io::printf("%u\n\0".ptr, q.x.v + q.x.w + q.y); }
+    return 0;
+}
