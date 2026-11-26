@@ -3,5 +3,4 @@ error - the type suffix of a floating radix point number literal shall name a fl
 error - the residue of a 0nans literal shall not be zero at test/cases/floats_err.kr on 3:28
 error - the residue does not fit in the residue of the type at test/cases/floats_err.kr on 4:28
 error - expected 'si4', found 'fe8s23' at test/cases/floats_err.kr on 5:34
-error - unimplemented: the remainder of floating radix point numbers (§6.5.4) at test/cases/floats_err.kr on 6:39
-error - a floating radix point number literal cannot have type 'si4' at test/cases/floats_err.kr on 7:25
+error - a floating radix point number literal cannot have type 'si4' at test/cases/floats_err.kr on 6:25
