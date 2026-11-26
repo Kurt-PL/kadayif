@@ -81,6 +81,7 @@ package Types is
       Param_Name : Idents.Ident := Idents.No_Ident;
       Bound_Integer, Bound_Numeric, Bound_Primitive, Bound_Copyable : Boolean
         := False;
+      Bound_Atomic, Bound_Transact, Bound_Variadic : Boolean := False;
       --  protocol bound: protocol 선언의 심볼 번호들
       Protocols  : Type_Vectors.Vector;
 
@@ -194,7 +195,9 @@ package Types is
                         Bound_Integer, Bound_Numeric, Bound_Primitive,
                         Bound_Copyable : Boolean;
                         Protocols : Type_Vectors.Vector :=
-                          Type_Vectors.Empty_Vector) return Type_Id;
+                          Type_Vectors.Empty_Vector;
+                        Bound_Atomic, Bound_Transact, Bound_Variadic :
+                          Boolean := False) return Type_Id;
    function Info (T : Type_Id) return Composite_Info;
 
    --  Info (T).Fields (I)처럼 임시값 안을 바로 색인하면 임시값이 참조보다

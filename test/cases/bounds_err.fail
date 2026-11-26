@@ -1,0 +1,4 @@
+error - 'big' does not satisfy the bound of 'T' at test/cases/bounds_err.kr on 5:11
+error - 'va' does not satisfy the bound of 'T' at test/cases/bounds_err.kr on 6:22
+error - 'x' is used after its value was transferred at test/cases/bounds_err.kr on 6:23
+error - the referent type of a compare-and-swap shall satisfy 'transact' at test/cases/bounds_err.kr on 7:59

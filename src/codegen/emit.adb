@@ -894,6 +894,10 @@ package body Emit is
       begin
          Check_Temp (At_N, Y);
          if Is_Float (T) then
+            if Op not in P_Plus | P_Minus | P_Star | P_Slash then
+               Unimplemented (At_N, "the remainder of floating radix point"
+                              & " numbers (§6.5.4)");
+            end if;
             Float_Op (Arith_Of (Op), T, R, At_N);
             return;
          end if;

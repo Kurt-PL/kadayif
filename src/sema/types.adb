@@ -224,6 +224,7 @@ package body Types is
          when Ty_Param =>
             --  bound가 보장할 때만 (§9.7)
             return R.Bound_Copyable or else R.Bound_Integer
+              or else R.Bound_Atomic or else R.Bound_Transact
               or else R.Bound_Numeric or else R.Bound_Primitive;
          when Ty_Ref | Ty_Slice =>
             --  §8.2: 배타 참조는 복사할 수 없다
@@ -402,7 +403,9 @@ package body Types is
                         Bound_Integer, Bound_Numeric, Bound_Primitive,
                         Bound_Copyable : Boolean;
                         Protocols : Type_Vectors.Vector :=
-                          Type_Vectors.Empty_Vector) return Type_Id
+                          Type_Vectors.Empty_Vector;
+                        Bound_Atomic, Bound_Transact, Bound_Variadic :
+                          Boolean := False) return Type_Id
    is
       R : Type_Rec;
    begin
@@ -414,6 +417,9 @@ package body Types is
       R.Bound_Numeric := Bound_Numeric;
       R.Bound_Primitive := Bound_Primitive;
       R.Bound_Copyable := Bound_Copyable;
+      R.Bound_Atomic := Bound_Atomic;
+      R.Bound_Transact := Bound_Transact;
+      R.Bound_Variadic := Bound_Variadic;
       R.Protocols := Protocols;
       return Make (R);
    end Type_Param;

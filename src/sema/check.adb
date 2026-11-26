@@ -243,7 +243,8 @@ package body Check is
 
    --  numeric bound를 만족하는 닫힌 타입: 정수와 부동소수점 (§9.7.1)
    function Numeric (T : Type_Id) return Boolean is
-     (Int_Like (T) or else Is_Float (T));
+     (Int_Like (T) or else Is_Float (T)
+      or else (Kind (T) = Ty_Param and then Get (T).Bound_Numeric));
 
    Default_Float : constant Type_Id := Float_Type (8, 23);  --  §3.5.2
 
@@ -300,6 +301,7 @@ package body Check is
          declare
             G : constant Node := Get (Item (Get (Clause).List, I));
             Int_B, Num_B, Prim_B, Copy_B : Boolean := False;
+            Atom_B, Trans_B, Var_B       : Boolean := False;
             Protos : Type_Vectors.Vector;
          begin
             for J in 1 .. G.List.Count loop
@@ -317,6 +319,12 @@ package body Check is
                      Prim_B := True;
                   elsif Name = "copyable" then
                      Copy_B := True;
+                  elsif Name = "atomic" then
+                     Atom_B := True;
+                  elsif Name = "transact" then
+                     Trans_B := True;
+                  elsif Name = "variadic" then
+                     Var_B := True;
                   elsif Name /= "" then
                      Unimplemented (Item (G.List, J), "the built-in bound '"
                                     & Name & "' (§9.7)");
@@ -341,7 +349,8 @@ package body Check is
                end;
             end loop;
             R.Append (Type_Param (Natural (Owner), I, G.Name, Int_B, Num_B,
-                                  Prim_B, Copy_B, Protos));
+                                  Prim_B, Copy_B, Protos, Atom_B, Trans_B,
+                                  Var_B));
          end;
       end loop;
       return R;
@@ -361,6 +370,14 @@ package body Check is
    end Pop_Generics;
 
    --  인자가 매개변수의 내장 bound를 만족하는가 (§9.7)
+   --  atomicity set과 transactionality set: {(1, 1), (2, 2), (4, 4), (8, 8)}
+   --  (§9.7.6, §9.7.7)
+   function Atomic_Layout (T : Type_Id) return Boolean is
+     (Kind (T) not in Ty_Error | Ty_Void | Ty_Never | Ty_Param | Ty_Dyn
+      and then Is_Copyable (T)
+      and then KSA.Size (T) in 1 | 2 | 4 | 8
+      and then KSA.Align (T) mod KSA.Size (T) = 0);
+
    function Satisfies (Arg, Param : Type_Id) return Boolean is
       P : constant Type_Rec := Get (Param);
       A : constant Type_Rec := Get (Arg);
@@ -374,10 +391,19 @@ package body Check is
                      or else A.Bound_Numeric or else A.Bound_Integer
                      or else A.Bound_Primitive)
            and then (not P.Bound_Primitive or else A.Bound_Primitive)
-           and then (not P.Bound_Copyable or else Is_Copyable (Arg));
+           and then (not P.Bound_Copyable or else Is_Copyable (Arg))
+           and then (not P.Bound_Atomic
+                     or else A.Bound_Atomic or else A.Bound_Transact)
+           and then (not P.Bound_Transact or else A.Bound_Transact)
+           and then (not P.Bound_Variadic or else A.Bound_Variadic);
       end if;
       return (not P.Bound_Integer or else A.Kind = Ty_Int)
-        and then (not P.Bound_Numeric or else A.Kind = Ty_Int)
+        and then (not P.Bound_Numeric or else A.Kind in Ty_Int | Ty_Float)
+        and then (not (P.Bound_Atomic or else P.Bound_Transact)
+                  or else Atomic_Layout (Arg))
+        and then (not P.Bound_Variadic
+                  or else (A.Kind = Ty_Composite
+                           and then Info (Arg).Variadic_State))
         and then (not P.Bound_Primitive
                   or else (A.Kind = Ty_Int and then not A.Signed))
         and then (not P.Bound_Copyable or else Is_Copyable (Arg));
@@ -791,10 +817,9 @@ package body Check is
    --  {(1, 1), (2, 2), (4, 4), (8, 8)}에 크기가 같고 정렬이 T'align을
    --  나누는 쌍이 있다. transactionality set도 같다 (LSE의 cas).
    function Is_Atomic_Type (T : Type_Id) return Boolean is
-     (Kind (T) not in Ty_Error | Ty_Void | Ty_Never | Ty_Param | Ty_Dyn
-      and then Is_Copyable (T)
-      and then KSA.Size (T) in 1 | 2 | 4 | 8
-      and then KSA.Align (T) mod KSA.Size (T) = 0);
+     (if Kind (T) = Ty_Param
+      then Get (T).Bound_Atomic or else Get (T).Bound_Transact
+      else Atomic_Layout (T));
 
    --  §8.1: exclusive 참조 타입이거나 그것을 구성으로 가진 타입
    function Has_Exclusive (T : Type_Id) return Boolean is
@@ -3731,7 +3756,7 @@ package body Check is
             Operands (if Numeric (Expected) then Expected
                       elsif Undetermined (N) then Literal_Default (N)
                       else No_Type);
-            if Is_Float (L)
+            if (Is_Float (L) or else Numeric (L))
               and then R.Op in P_Plus | P_Minus | P_Star | P_Slash
             then
                return L;
@@ -5949,7 +5974,10 @@ package body Check is
                Check_Against (R.C, RT);
                if Kind (RT) = Ty_Error then
                   T := Error_Type;
-               elsif not Is_Atomic_Type (RT) then
+               elsif not (if Kind (RT) = Ty_Param
+                          then Get (RT).Bound_Transact
+                          else Atomic_Layout (RT))
+               then
                   Error (N, "the referent type of a compare-and-swap shall"
                          & " satisfy 'transact'");
                   T := Error_Type;

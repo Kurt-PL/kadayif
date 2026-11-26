@@ -1,0 +1,7 @@
+struct va { p: %void } with variadic;
+fn f[T: atomic](x: T) {}
+fn g[T: variadic](x: T) {}
+struct big { a: si8, b: si8 } with copyable;
+fn h() { f(big.{ .a = 1~si8, .b = 2~si8 }); }
+fn k(x: va) { g(x); f(x); }
+fn m[T: atomic](r: &atomic mut T, a: T, b: T) { let v = r >.< a then b; }

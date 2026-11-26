@@ -1,0 +1,15 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+fn load[T: atomic](r: &atomic T) -> T { return *r; }
+fn store[T: atomic](r: &atomic mut T, v: T) routes(v -> *r) { *r = v; }
+fn twice[T: numeric](x: T) -> T { return x + x; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut a: si4 = 3~si4;
+    store(&atomic mut a, 8~si4);
+    show(load(&atomic a) as saddr);                  // 8
+    show(twice(21~si4) as saddr);                    // 42
+    airside { io::printf("%g\n\0".ptr, twice(1.25~fe11s52)); }   // 2.5
+    return 0;
+}
