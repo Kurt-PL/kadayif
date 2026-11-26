@@ -3807,6 +3807,9 @@ package body Emit is
          if Indirect then
             Result_Slot := Allocate_Slot (8, 8);
          end if;
+         if Rec.D /= No_Node then
+            Bind_Slot (Get (Rec.D).Sym, Type_Of (Rec.D));
+         end if;
          Allocate_Frame (Rec.B);
          if not Flag_Slots.Is_Empty then
             Ret_Slot := Allocate_Slot (16, 8);
@@ -3880,6 +3883,23 @@ package body Emit is
                end if;
             end;
          end loop;
+         if Rec.D /= No_Node then
+            --  가변 상태 객체: 첫 가변 인자의 주소. Apple arm64에서 가변
+            --  인자는 고정 인자 뒤의 스택에 8셀씩 놓인다.
+            declare
+               Start : Natural := 0;
+            begin
+               for I in 1 .. Count loop
+                  if Calling."=" (Locs (I).Kind, Calling.On_Stack) then
+                     Start := Natural'Max
+                       (Start, Locs (I).Offset
+                          + KSA.Round_Up (Natural'Max (Args (I).Size, 1), 8));
+                  end if;
+               end loop;
+               M.Incoming_Address (0, KSA.Round_Up (Start, 8));
+               M.Store_Frame (0, Slot_Of (Rec.D), Word);
+            end;
+         end if;
          for S of Params_Live loop
             Set_Flag (S, True, 0);
          end loop;

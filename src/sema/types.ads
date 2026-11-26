@@ -139,6 +139,7 @@ package Types is
       Disc      : Type_Id := No_Type;         --  판별자 타입 (void일 수 있다)
       Copyable  : Boolean := False;           --  with copyable
       Destruct  : Natural := 0;               --  with destruct: N_Fn 노드
+      Variadic_State : Boolean := False;      --  with variadic (§5.11.5)
       Inverted  : Boolean := False;           --  contract!
       Inv       : Type_Id := No_Type;         --  with inv -> T
       Pack      : Natural := 0;               --  repr(pack(N)), 0이면 없음

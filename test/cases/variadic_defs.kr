@@ -1,0 +1,41 @@
+#extern libc {
+    variadic fn printf(%ui1) -> si4;
+    fn vprintf(%ui1, %void) -> si4;
+}
+
+// Apple arm64: 가변 상태 객체는 다음 인자의 주소 (§5.11.5)
+struct va_list {
+    pub airside next: %void,
+} with variadic;
+
+impl va_list {
+    pub airside fn next_int($mut self) -> si8 {
+        let a = self.next;
+        self.next = ((a as uaddr) + 8) as %void;
+        return *(a as %si8);
+    }
+}
+
+variadic(args: va_list) fn sum(count: si4) -> si8 {
+    let mut total: si8 = 0~si8;
+    let mut i: si4 = 0~si4;
+    while i < count {
+        airside { total += args.next_int(); }
+    } and then { i += 1~si4; }
+    return total;
+}
+
+// 넘겨주기 (§4.2.3)
+variadic(args: va_list) fn my_printf(fmt: %ui1) -> si4 {
+    airside { return libc::vprintf(fmt, args.next); }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside {
+        libc::printf("%ld\n\0".ptr, sum(4~si4, 10~si8, 20~si8, 30~si8, 40~si8));   // 100
+        my_printf("%ld %s\n\0".ptr, 7~si8, "seven\0".ptr);                         // 7 seven
+        let f: variadic fn(si4) -> si8 = sum;
+        libc::printf("%ld\n\0".ptr, f(2~si4, 1~si8, 2~si8));                       // 3
+    }
+    return 0;
+}

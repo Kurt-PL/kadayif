@@ -412,11 +412,24 @@ package body Declarations is
          end if;
       end if;
       if Peek = K_Variadic then
-         if not Is_Proto then
-            Unimplemented ("variadic subroutine definitions (§4.2.3)");
-         end if;
          Advance;
          N.Flags (F_Variadic) := True;
+         if Peek = P_LParen then
+            --  variadic_clause (§4.2.3): 가변 바인딩
+            declare
+               P : Node := Fresh (N_Param);
+            begin
+               Advance;
+               P.Name := Take_Ident;
+               Expect (P_Colon);
+               P.A := Parse_Type;
+               Expect (P_RParen);
+               N.D := Add (P);
+            end;
+         elsif not Is_Proto then
+            Fail ("a variadic subroutine definition names its variadic"
+                  & " binding: variadic(name: type)");
+         end if;
       end if;
       if Skip (K_Airside) then
          N.Flags (F_Airside) := True;

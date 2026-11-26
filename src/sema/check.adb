@@ -1467,7 +1467,10 @@ package body Check is
                   end if;
                   C.Destruct := Natural (WR.A);
                elsif Word = "variadic" then
-                  Unimplemented (WN, "with variadic (§5.11.5)");
+                  if R.Kind /= N_Struct then
+                     Error (WN, "only a struct declares with variadic");
+                  end if;
+                  C.Variadic_State := True;
                elsif Word = "inv" then
                   if R.Kind /= N_Contract then
                      Error (WN, "only a contract declares inv");
@@ -1502,6 +1505,12 @@ package body Check is
          end loop;
       end if;
 
+      if C.Variadic_State
+        and then (C.Copyable or else C.Destruct /= 0 or else C.Pack /= 0)
+      then
+         Error (R.C, "a with clause shall not combine variadic with repr,"
+                & " destruct, or copyable");
+      end if;
       if C.Copyable and then C.Destruct /= 0 then
          Error (R.C, "a with clause shall not combine copyable with"
                 & " destruct");
@@ -6724,6 +6733,37 @@ package body Check is
             Names.Declare_Local (PR.Name, Symbol_Id (Get (P).Sym));
          end;
       end loop;
+      if R.D /= No_Node then
+         --  가변 바인딩 (§4.2.3): 다중 대입, 타입은 variadic을 만족한다
+         declare
+            P   : constant Node_Id := R.D;
+            PR  : constant Node := Get (P);
+            T   : constant Type_Id := Resolve_Type (PR.A);
+            Sym : Symbol;
+         begin
+            if Kind (T) /= Ty_Error
+              and then (Kind (T) /= Ty_Composite
+                        or else not Info (T).Variadic_State)
+            then
+               Error (PR.A, "the type of a variadic binding shall satisfy"
+                      & " 'variadic', and " & Quote (T) & " does not");
+            elsif Kind (T) /= Ty_Error and then KSA.Size (T) /= 8 then
+               --  §5.11.5: 이 기계의 가변 상태 객체는 다음 인자를 가리키는
+               --  주소 하나다
+               Error (PR.A, Quote (T) & " shall have the size of the"
+                      & " variadic state object of this machine, 8 cells");
+            end if;
+            Sym.Kind := Sym_Param;
+            Sym.Name := PR.Name;
+            Sym.Pos := PR.Pos;
+            Sym.Ty := Natural (T);
+            Sym.Decl := Natural (P);
+            Sym.Mutable := True;
+            Nodes (Positive (P)).Sym := Natural (Add (Sym));
+            Nodes (Positive (P)).Ty := Natural (T);
+            Names.Declare_Local (PR.Name, Symbol_Id (Get (P).Sym));
+         end;
+      end if;
 
       declare
          Ignored : constant Type_Id := Check_Expr (R.B, No_Type);

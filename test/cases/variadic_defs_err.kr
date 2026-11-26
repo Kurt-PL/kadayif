@@ -1,0 +1,5 @@
+struct not_va { p: %void }
+struct big_va { a: %void, b: %void } with variadic;
+struct bad_va { p: %void } with { variadic, copyable }
+variadic(a: not_va) fn f1(n: si4) {}
+variadic(a: big_va) fn f2(n: si4) {}

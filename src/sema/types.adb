@@ -391,7 +391,8 @@ package body Types is
                   end if;
                   Append (Params, Image (P));
                end loop;
-               return (if R.Airside then "airside " else "") & "fn("
+               return (if R.Variadic then "variadic " else "")
+                 & (if R.Airside then "airside " else "") & "fn("
                  & To_String (Params) & ") -> " & Image (R.Ret);
             end;
       end case;

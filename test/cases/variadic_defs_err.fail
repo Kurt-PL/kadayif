@@ -1,0 +1,3 @@
+error - a with clause shall not combine variadic with repr, destruct, or copyable at test/cases/variadic_defs_err.kr on 3:28
+error - the type of a variadic binding shall satisfy 'variadic', and 'not_va' does not at test/cases/variadic_defs_err.kr on 4:13
+error - 'big_va' shall have the size of the variadic state object of this machine, 8 cells at test/cases/variadic_defs_err.kr on 5:13
