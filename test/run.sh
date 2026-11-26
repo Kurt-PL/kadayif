@@ -12,6 +12,7 @@ pass=0 fail=0
 for src in test/cases/*.kr; do
     name=${src%.kr}
     flags=$(cat "$name.flags" 2>/dev/null)
+    rm -f "$T/a.out"   # 덮어쓰면 macOS가 앞 파일의 서명을 캐시해 죽일 수 있다
     if [ -f "$name.fail" ] || [ "${src#*_err}" != "$src" ]; then
         if $K "$src" -o "$T/a.out" $flags 2> "$T/out"; then
             echo "FAIL $src: translation succeeded"; fail=$((fail + 1)); continue
