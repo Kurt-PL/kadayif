@@ -302,6 +302,20 @@ package body Emit is
          then Asm_Symbol (To_String (Symbols.Get (Symbol_Id (Sym)).Link_Name))
          else Data_Label ("kstatic" & Img (Sym)));
 
+      --  static 바인딩의 주소: 가져온 것이면 GOT에서 (§10.5)
+      procedure Static_Address (R : Temp; Sym : Natural) is
+      begin
+         if Symbols.Get (Symbol_Id (Sym)).Imported then
+            if Helper then
+               --  번역 시점 평가가 닿으면 안 된다 (§10.5)
+               M.Call (Asm_Symbol ("kxe_forbidden"));
+            end if;
+            M.Import_Data_Address (R, Static_Label (Sym));
+         else
+            M.Data_Address (R, Static_Label (Sym));
+         end if;
+      end Static_Address;
+
       function Static_Global (Sym : Natural) return Boolean is
         (Sym /= 0
          and then Length (Symbols.Get (Symbol_Id (Sym)).Link_Name) > 0);
@@ -1339,7 +1353,7 @@ package body Emit is
          case Rec.Kind is
             when N_Name =>
                if Is_Static (N) then
-                  M.Data_Address (R, Static_Label (Rec.Sym));
+                  Static_Address (R, Rec.Sym);
                else
                   M.Frame_Address (R, Slot_Of (N));
                end if;
@@ -2888,7 +2902,7 @@ package body Emit is
                   end if;
                elsif Is_Static (N) then
                   if Class_Of (T) /= Nothing then
-                     M.Data_Address (R, Static_Label (Rec.Sym));
+                     Static_Address (R, Rec.Sym);
                      if Class_Of (T) = Scalar_Class then
                         M.Load_Field (R, R, 0, Shape (N, T));
                      end if;

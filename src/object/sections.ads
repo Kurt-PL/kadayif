@@ -29,7 +29,9 @@ package Sections is
      (Branch26,    --  b, bl의 26비트 PC 상대
       Page21,      --  adrp의 페이지
       Page_Off12,  --  add의 페이지 안 오프셋
-      Abs64);      --  데이터 안의 64비트 주소 (로더가 rebase한다)
+      Abs64,       --  데이터 안의 64비트 주소 (로더가 rebase한다)
+      Got_Page21,  --  adrp: 심볼의 GOT 칸이 있는 페이지
+      Got_Load12); --  ldr: 그 칸의 페이지 안 오프셋 (8로 나눈다)
 
    type Relocation is record
       Section : Section_Kind := Text;

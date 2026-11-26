@@ -1,0 +1,2 @@
+error - naming a permanent object declared in an #extern block requires airside at test/cases/extern_data_err.kr on 2:24
+error - an access to a multi-assignment static binding requires airside at test/cases/extern_data_err.kr on 2:24

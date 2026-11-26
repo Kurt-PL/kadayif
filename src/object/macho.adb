@@ -34,7 +34,9 @@ package body MachO is
         when Branch26   => 2,
         when Page21     => 3,
         when Page_Off12 => 4,
-        when Abs64      => 0);   --  ARM64_RELOC_UNSIGNED
+        when Abs64      => 0,    --  ARM64_RELOC_UNSIGNED
+        when Got_Page21 => 5,    --  ARM64_RELOC_GOT_LOAD_PAGE21
+        when Got_Load12 => 6);   --  ARM64_RELOC_GOT_LOAD_PAGEOFF12
 
    function Align (N, A : Natural) return Natural is ((N + A - 1) / A * A);
 

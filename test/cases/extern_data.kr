@@ -1,0 +1,17 @@
+#extern libc {
+    variadic fn printf(%ui1) -> si4;
+    variadic fn fprintf(%ui1, %ui1) -> si4;
+    static mut optind: si4;
+    #symbol "__stderrp"
+    static err_stream: %ui1;
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside {
+        libc::printf("%d\n\0".ptr, libc::optind);          // 1
+        libc::optind = 5~si4;
+        libc::printf("%d\n\0".ptr, libc::optind);          // 5
+        libc::fprintf(libc::err_stream, "to stderr\n\0".ptr);
+    }
+    return 0;
+}

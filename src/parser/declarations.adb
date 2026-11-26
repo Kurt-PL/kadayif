@@ -585,9 +585,23 @@ package body Declarations is
             Pub : constant Boolean := Skip (K_Pub);
          begin
             if Peek = K_Static then
-               Unimplemented ("#extern static declarations (§10.5)");
+               --  extern_static (§10.5): 초기식 없는 static, 밖의 저장
+               declare
+                  N : Node := Fresh (N_Static);
+               begin
+                  Advance;
+                  N.Flags (F_Pub) := Pub;
+                  N.Flags (F_Extern) := True;
+                  N.Flags (F_Mut) := Skip (K_Mut);
+                  N.Name := Take_Ident;
+                  Expect (P_Colon);
+                  N.A := Parse_Type;
+                  Expect (P_Semi);
+                  Items.Append (Add (N));
+               end;
+            else
+               Items.Append (Parse_Subroutine (Is_Proto => True, Pub => Pub));
             end if;
-            Items.Append (Parse_Subroutine (Is_Proto => True, Pub => Pub));
             if D.Inline or else D.No_Inline then
                Diagnostics.Error
                  (D.Pos, "'#inline' and '#no_inline' stand only upon a"

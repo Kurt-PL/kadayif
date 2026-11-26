@@ -1,0 +1,4 @@
+#extern libc { static mut optind: si4; }
+fn f() -> si4 { return libc::optind; }
+const c = g();
+fn g() -> si4 { airside { return libc::optind; } }

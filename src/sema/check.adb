@@ -2323,7 +2323,36 @@ package body Check is
                            then
                               Names.Report_Clash (MR.Pos, MR.Name);
                            end if;
-                           S := New_Fn_Symbol (M, True);
+                           if MR.Kind = N_Static then
+                              --  가져온 permanent object (§10.5)
+                              declare
+                                 X : Symbol;
+                                 T : constant Type_Id := Resolve_Type (MR.A);
+                              begin
+                                 X.Kind := Sym_Static;
+                                 X.Name := MR.Name;
+                                 X.Pos := MR.Pos;
+                                 X.Ty := Natural (T);
+                                 X.Decl := Natural (M);
+                                 X.Mutable := MR.Flags (F_Mut);
+                                 X.Pub := MR.Flags (F_Pub);
+                                 X.Imported := True;
+                                 X.Link_Name :=
+                                   (if MR.Flags (F_Symbol) then MR.Symbol_Text
+                                    else To_Unbounded_String
+                                           (Idents.Image (MR.Name)));
+                                 S := Add (X);
+                                 Nodes (Positive (M)).Ty := Natural (T);
+                                 if Has_Exclusive (T) then
+                                    Error (M, "the type of a static"
+                                           & " declaration shall not be or"
+                                           & " have an exclusive reference"
+                                           & " type");
+                                 end if;
+                              end;
+                           else
+                              S := New_Fn_Symbol (M, True);
+                           end if;
                            Nodes (Positive (M)).Sym := Natural (S);
                            Names.Declare_Member (NS, MR.Name, S);
                         end;
@@ -6021,6 +6050,12 @@ package body Check is
                   when V_Symbol =>
                      case Symbols.Get (V.Sym).Kind is
                         when Sym_Static =>
+                           if Symbols.Get (V.Sym).Imported then
+                              --  §10.5: #extern의 permanent object
+                              Require_Airside
+                                (N, "naming a permanent object declared in"
+                                 & " an #extern block");
+                           end if;
                            if Symbols.Get (V.Sym).Ty = 0 then
                               --  아직 검사하지 않은 static·const
                               Check_Static

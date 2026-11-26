@@ -468,7 +468,11 @@ package body MachO.Executable is
                         T : Natural;
                         W : Unsigned_32 := Word_At (Code, R.Offset);
                      begin
-                        if Obj.Symbols (R.Target).Defined then
+                        if R.Kind in Got_Page21 | Got_Load12 then
+                           --  가져온 것의 GOT 칸
+                           T := Data_Off
+                             + 8 * (Imports.Find_Index (R.Target) - 1);
+                        elsif Obj.Symbols (R.Target).Defined then
                            T := Addr_Of (R.Target);
                         else
                            T := Stubs_Off + 12 * (Imports.Find_Index (R.Target)
@@ -477,8 +481,10 @@ package body MachO.Executable is
                         case R.Kind is
                            when Branch26 =>
                               W := E.Patch_Branch (W, (T - P) / 4);
-                           when Page21 =>
+                           when Page21 | Got_Page21 =>
                               W := E.Patch_Page (W, T / 4096 - P / 4096);
+                           when Got_Load12 =>
+                              W := E.Patch_Imm12 (W, (T mod 4096) / 8);
                            when Page_Off12 =>
                               W := E.Patch_Imm12 (W, T mod 4096);
                            when Abs64 =>

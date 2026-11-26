@@ -135,6 +135,10 @@ package Instruction_Set is
    --  실행을 멈춘다 (trap의 기본 동작, §7.10)
    procedure Halt (M : in out ISA) is abstract;
 
+   --  가져온 데이터의 주소: GOT 칸에서 읽는다 (§10.5)
+   procedure Import_Data_Address
+     (M : in out ISA; Dst : Temp; Symbol : String) is abstract;
+
    --  가져온 서브루틴의 주소 (§5.10)
    procedure Import_Address (M : in out ISA; Dst : Temp; Symbol : String)
    is abstract;

@@ -537,6 +537,28 @@ package body AArch64 is
            E.Cas (Size, Phys (Expected), Phys (New_Value), Phys (Addr)));
    end Compare_Swap;
 
+   overriding procedure Import_Data_Address
+     (M : in out Machine; Dst : Temp; Symbol : String) is
+   begin
+      if M.Fmt = Format_MachO then
+         Put (M, "adrp " & X (Dst) & ", " & Symbol & "@GOTPAGE",
+              E.Adrp (Phys (Dst)), Got_Page, Symbol => Symbol);
+         Put (M, "ldr " & X (Dst) & ", [" & X (Dst) & ", " & Symbol
+              & "@GOTPAGEOFF]",
+              E.Load_Store_Unsigned (False, 8, False, Phys (Dst), Phys (Dst),
+                                     0),
+              Got_Offset, Symbol => Symbol);
+      else
+         Put (M, "adrp " & X (Dst) & ", :got:" & Symbol,
+              E.Adrp (Phys (Dst)), Got_Page, Symbol => Symbol);
+         Put (M, "ldr " & X (Dst) & ", [" & X (Dst) & ", :got_lo12:"
+              & Symbol & "]",
+              E.Load_Store_Unsigned (False, 8, False, Phys (Dst), Phys (Dst),
+                                     0),
+              Got_Offset, Symbol => Symbol);
+      end if;
+   end Import_Data_Address;
+
    --  텍스트는 GOT를 거치고, 기계어는 링커가 만드는 stub을 가리킨다:
    --  어느 쪽이든 그 서브루틴을 부르는 주소다
    overriding procedure Import_Address
@@ -904,6 +926,10 @@ package body AArch64 is
                      Relocate (Sections.Page21, Name);
                   when Symbol_Offset =>
                      Relocate (Sections.Page_Off12, Name);
+                  when Got_Page =>
+                     Relocate (Sections.Got_Page21, Name);
+                  when Got_Offset =>
+                     Relocate (Sections.Got_Load12, Name);
                   when others =>
                      null;
                end case;

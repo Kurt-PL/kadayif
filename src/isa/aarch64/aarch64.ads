@@ -81,6 +81,8 @@ package AArch64 is
    overriding procedure Move_From_Fp_Argument
      (M : in out Machine; Dst : Temp; Index : Natural; Bits : Positive);
    overriding procedure Halt (M : in out Machine);
+   overriding procedure Import_Data_Address
+     (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Import_Address
      (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Data_Address
@@ -141,6 +143,8 @@ private
       Symbol_Call,    --  심볼로 가는 bl
       Symbol_Page,    --  adrp
       Symbol_Offset,  --  add …@PAGEOFF
+      Got_Page,       --  adrp …@GOTPAGE
+      Got_Offset,     --  ldr …@GOTPAGEOFF
       Define_Label,
       Define_Symbol,
       Directive);     --  텍스트에만 있는 줄
