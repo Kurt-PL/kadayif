@@ -1,0 +1,12 @@
+// #add로 가져오는 원천 단위
+pub struct point { x: si4, y: si4 } with copyable;
+
+pub fn dot(a: point, b: point) -> si4 { return a.x * b.x + a.y * b.y; }
+
+fn hidden() -> si4 { return 1~si4; }
+
+pub fn twice_hidden() -> si4 { return hidden() * 2~si4; }
+
+pub module shapes {
+    pub fn square(p: srcroot::point) -> si4 { return p.x * p.x; }
+}

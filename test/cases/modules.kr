@@ -1,0 +1,41 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+}
+#path "modules_lib" as lib;
+#add lib::"geom.kr" as geom;
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+fn helper() -> si4 { return 7~si4; }
+
+pub module util {
+    pub fn add(a: si4, b: si4) -> si4 { return a + b; }
+    fn private_one() -> si4 { return 1~si4; }
+    pub fn uses_private() -> si4 { return private_one() + super::helper(); }
+
+    pub module deep {
+        pub fn up() -> si4 { return super::add(1~si4, 2~si4) + srcroot::helper(); }
+        pub fn helper() -> si4 { return 100~si4; }   // 바깥 helper와 다른 이름공간
+    }
+}
+
+use util::add;
+use util::deep::{ up, helper as deep_helper };
+use geom::point;
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(util::add(2~si4, 3~si4) as saddr);          // 5
+    show(add(4~si4, 5~si4) as saddr);                // 9
+    show(util::uses_private() as saddr);             // 8
+    show(up() as saddr);                             // 10
+    show(deep_helper() as saddr);                    // 100
+    show(helper() as saddr);                         // 7
+    let p = point.{ .x = 3~si4, .y = 4~si4 };
+    let q: geom::point = geom::point.{ .x = 1~si4, .y = 2~si4 };
+    show(geom::dot(p, q) as saddr);                  // 11
+    show(geom::twice_hidden() as saddr);             // 2
+    show(geom::shapes::square(p) as saddr);          // 9
+    return 0;
+}

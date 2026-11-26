@@ -1,0 +1,2 @@
+error - unknown prefix 'nope' at test/cases/modules_err.kr on 1:12
+error - cannot read the source unit 'modules_lib/missing.kr' at test/cases/modules_err.kr on 2:6

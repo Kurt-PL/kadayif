@@ -31,4 +31,14 @@ package body AST is
       return Id_Vectors.Empty_Vector;
    end Chain_Of;
 
+   function Namespace_Of (Item : Node_Id) return Node_Id is
+   begin
+      for E of reverse Owners loop
+         if E.Item = Item then
+            return E.Space;
+         end if;
+      end loop;
+      return No_Node;
+   end Namespace_Of;
+
 end AST;

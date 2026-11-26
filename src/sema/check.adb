@@ -475,6 +475,113 @@ package body Check is
       else Type_Vectors.Empty_Vector);
 
    ---------------------------------------------------------------------
+   --  이름공간 (§10.7): 원천 단위의 최상위, 모듈, #extern, #add의 별칭
+
+   package Space_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Symbol_Id);
+   package Sym_Maps is new Ada.Containers.Ordered_Maps
+     (Symbol_Id, Symbol_Id);
+   Root_Unit    : Node_Id := No_Node;
+   Space_Syms   : Space_Maps.Map;   --  이름공간 노드 → 그 심볼
+   Parent_Of    : Sym_Maps.Map;     --  이름공간 → 둘러싼 이름공간
+   Unit_Of      : Sym_Maps.Map;     --  이름공간 → 그 원천 단위의 최상위
+   Alias_Target : Sym_Maps.Map;     --  #add의 이름 → 가져온 단위의 최상위
+   Extern_Space : Sym_Maps.Map;     --  #extern 이름공간 → 둘러싼 이름공간
+
+   function Space_Sym (Space : Node_Id) return Symbol_Id;
+
+   --  항목 N을 선언하는 이름공간
+   function Space_Of (N : Node_Id) return Symbol_Id is
+     (Space_Sym (Namespace_Of (N)));
+
+   function Space_Sym (Space : Node_Id) return Symbol_Id is
+   begin
+      if Space = No_Node then
+         return Space_Sym (Root_Unit);
+      elsif Space_Syms.Contains (Space) then
+         return Space_Syms (Space);
+      end if;
+      declare
+         S : Symbol;
+         X : Symbol_Id;
+      begin
+         S.Kind := Sym_Namespace;
+         S.Decl := Natural (Space);
+         S.Pos := Get (Space).Pos;
+         if Kind (Space) = N_Module then
+            S.Name := Get (Space).Name;
+            S.Pub := Get (Space).Flags (F_Pub);
+         end if;
+         X := Add (S);
+         Space_Syms.Include (Space, X);
+         if Kind (Space) = N_Module then
+            declare
+               P : constant Symbol_Id := Space_Of (Space);
+               U : constant Symbol_Id :=
+                 (if Unit_Of.Contains (P) then Unit_Of.Element (P) else P);
+            begin
+               Parent_Of.Include (X, P);
+               Unit_Of.Include (X, U);
+            end;
+         else
+            Unit_Of.Include (X, X);
+         end if;
+         return X;
+      end;
+   end Space_Sym;
+
+   --  C가 T 안에 있는가 (T 자신 포함)
+   function Inside (C, T : Symbol_Id) return Boolean is
+      X : Symbol_Id := C;
+   begin
+      while X /= No_Symbol loop
+         if X = T then
+            return True;
+         end if;
+         X := (if Parent_Of.Contains (X) then Parent_Of (X) else No_Symbol);
+      end loop;
+      return False;
+   end Inside;
+
+   --  이름공간 S의 멤버 Name. pub이 아니면 그것을 선언한 이름공간 안에서만
+   --  보인다 (§4.13.1). #extern의 멤버는 그 블록을 둘러싼 이름공간 안에서
+   --  보인다 (§10.5의 예).
+   function Member (S : Symbol_Id; Name : Idents.Ident; At_N : Node_Id)
+                    return Symbol_Id
+   is
+      T : constant Symbol_Id :=
+        (if Alias_Target.Contains (S) then Alias_Target (S) else S);
+      X : constant Symbol_Id := Names.Lookup_Member (T, Name);
+      Owner : constant Symbol_Id :=
+        (if Extern_Space.Contains (T) then Extern_Space (T) else T);
+   begin
+      if X /= No_Symbol and then not Names.Member_Is_Pub (T, Name)
+        and then not Inside (Names.Current_Namespace, Owner)
+      then
+         Error (At_N, "'" & Idents.Image (Name) & "' is not visible here");
+      end if;
+      return X;
+   end Member;
+
+   --  경로의 첫 단계: super, srcroot, 아니면 바로 보이는 이름 (§10.7)
+   function First_Segment (Name : Idents.Ident; At_N : Node_Id)
+                           return Symbol_Id is
+      Image : constant String := Idents.Image (Name);
+      C     : constant Symbol_Id := Names.Current_Namespace;
+   begin
+      if Image = "super" then
+         if not Parent_Of.Contains (C) then
+            Error (At_N, "'super' here has no parent namespace");
+            return No_Symbol;
+         end if;
+         return Parent_Of (C);
+      elsif Image = "srcroot" then
+         return (if Unit_Of.Contains (C) then Unit_Of (C) else C);
+      end if;
+      return Names.Lookup (Name);
+   end First_Segment;
+
+   ---------------------------------------------------------------------
    --  타입 별칭 (§4.9): 쓰는 자리마다 가리키는 타입으로 바뀐다
 
    package Alias_Maps is new Ada.Containers.Ordered_Maps
@@ -528,9 +635,52 @@ package body Check is
    function Resolve_Path_Type (N : Node_Id) return Type_Id is
       Path : constant Node := Get (N);
    begin
-      if Path.List.Count /= 1 then
-         Unimplemented (N, "qualified type paths (§10.7)");
-         return Error_Type;
+      if Path.List.Count > 1 then
+         --  이름공간을 거친 타입 (§10.7): 앞 단계들이 이름공간에 닿고,
+         --  마지막 단계는 그 이름공간의 멤버다
+         declare
+            S : Symbol_Id :=
+              First_Segment (Get (Item (Path.List, 1)).Name, N);
+         begin
+            for I in 2 .. Path.List.Count loop
+               if S = No_Symbol then
+                  Error (N, "unknown name '" & Idents.Image
+                           (Get (Item (Path.List, I - 1)).Name) & "'");
+                  return Error_Type;
+               elsif Symbols.Get (S).Kind /= Sym_Namespace then
+                  Unimplemented (N, "type paths through '"
+                                 & Idents.Image (Symbols.Get (S).Name)
+                                 & "' (§10.7)");
+                  return Error_Type;
+               elsif Get (Item (Path.List, I - 1)).List.Count > 0 then
+                  Error (N, "a namespace takes no generic arguments");
+                  return Error_Type;
+               end if;
+               S := Member (S, Get (Item (Path.List, I)).Name, N);
+            end loop;
+            if S = No_Symbol then
+               Error (N, "unknown type '" & Idents.Image
+                        (Get (Item (Path.List, Path.List.Count)).Name)
+                      & "'");
+               return Error_Type;
+            end if;
+            declare
+               Last : Node;
+               T    : Type_Id;
+            begin
+               Last.Kind := N_Path;
+               Last.Pos := Path.Pos;
+               Last.List := Make_List (Id_Vectors.To_Vector
+                                         (Item (Path.List, Path.List.Count),
+                                          1));
+               Names.Push_Scope;
+               Names.Declare_Local
+                 (Get (Item (Path.List, Path.List.Count)).Name, S);
+               T := Resolve_Path_Type (Add (Last));
+               Names.Pop_Scope;
+               return T;
+            end;
+         end;
       end if;
       declare
          Seg  : constant Node := Get (Item (Path.List, 1));
@@ -1027,6 +1177,8 @@ package body Check is
         (if N = No_Node or else not Get (N).Flags (F_Local)
          then Id_Vectors.Empty_Vector else Chain_Of (N));
    begin
+      Names.Current_Namespace :=
+        (if N = No_Node then Space_Sym (Root_Unit) else Space_Of (N));
       if Id_Vectors."=" (Want, Context_Chain) then
          return;
       end if;
@@ -1805,9 +1957,121 @@ package body Check is
       Proto_Impls.Include (Impl_Key (T, Natural (P)), Provided);
    end Declare_Protocol_Impl;
 
+   ---------------------------------------------------------------------
+   --  use (§4.13.2): 경로가 가리키는 것을 지금 이름공간에 다시 들인다
+
+   Uses_Done : Node_Sets.Set;
+
+   procedure Resolve_Uses (Unit : Node_Id; Final : Boolean) is
+      U        : constant Node := Get (Unit);
+      Progress : Boolean := True;
+
+      --  항목 하나를 풀면 True
+      function Try (N, E : Node_Id) return Boolean is
+         R    : constant Node := Get (E);
+         Path : constant Node := Get (R.A);
+         S    : Symbol_Id := No_Symbol;
+         Pub  : constant Boolean := Get (N).Flags (F_Pub);
+      begin
+         if Path.List.Count = 0 then
+            return False;
+         end if;
+         S := First_Segment (Get (Item (Path.List, 1)).Name, E);
+         for I in 2 .. Path.List.Count loop
+            if S = No_Symbol then
+               return False;
+            elsif Symbols.Get (S).Kind /= Sym_Namespace then
+               if Final then
+                  Unimplemented (E, "use of variants and implanted items"
+                                 & " (§4.13.2)");
+                  return True;
+               end if;
+               return False;
+            end if;
+            S := Member (S, Get (Item (Path.List, I)).Name, E);
+         end loop;
+         if S = No_Symbol then
+            return False;
+         end if;
+         if R.Flags (F_Ellipsis) then
+            --  보이는 자식 전부: 모든 선언이 들어온 뒤에
+            if not Final then
+               return False;
+            elsif Symbols.Get (S).Kind /= Sym_Namespace then
+               Unimplemented (E, "use of the children of a type (§4.13.2)");
+               return True;
+            end if;
+            declare
+               T : constant Symbol_Id :=
+                 (if Alias_Target.Contains (S) then Alias_Target (S) else S);
+               Owner : constant Symbol_Id :=
+                 (if Extern_Space.Contains (T) then Extern_Space (T) else T);
+            begin
+               for X of Names.Members (T) loop
+                  if (X.Pub or else Inside (Names.Current_Namespace, Owner))
+                    and then Names.Clash (X.Name) = No_Symbol
+                  then
+                     Names.Declare_Global (X.Name, X.Sym, Pub);
+                  end if;
+               end loop;
+            end;
+            return True;
+         end if;
+         if Names.Clash (R.Name) /= No_Symbol then
+            Names.Report_Clash (R.Pos, R.Name);
+         else
+            Names.Declare_Global (R.Name, S, Pub);
+         end if;
+         return True;
+      end Try;
+   begin
+      while Progress loop
+         Progress := False;
+         for I in 1 .. U.List.Count loop
+            if Kind (Item (U.List, I)) = N_Use then
+               Set_Context (Item (U.List, I));
+               declare
+                  N : constant Node_Id := Item (U.List, I);
+               begin
+                  for J in 1 .. Get (N).List.Count loop
+                     declare
+                        E : constant Node_Id := Item (Get (N).List, J);
+                     begin
+                        if not Uses_Done.Contains (E)
+                          and then Try (N, E)
+                        then
+                           Uses_Done.Include (E);
+                           Progress := True;
+                        end if;
+                     end;
+                  end loop;
+               end;
+            end if;
+         end loop;
+      end loop;
+      if Final then
+         for I in 1 .. U.List.Count loop
+            if Kind (Item (U.List, I)) = N_Use then
+               for J in 1 .. Get (Item (U.List, I)).List.Count loop
+                  if not Uses_Done.Contains
+                           (Item (Get (Item (U.List, I)).List, J))
+                  then
+                     Error (Item (Get (Item (U.List, I)).List, J),
+                            "this use path names nothing that is visible"
+                            & " here");
+                  end if;
+               end loop;
+            end if;
+         end loop;
+      end if;
+      Set_Context (No_Node);
+   end Resolve_Uses;
+
    procedure Collect (Unit : Node_Id) is
       U : constant Node := Get (Unit);
    begin
+      Root_Unit := Unit;
+      Names.Current_Namespace := Space_Sym (Unit);
       --  1단계: 이름
       for I in 1 .. U.List.Count loop
          Set_Context (Item (U.List, I));
@@ -1820,6 +2084,28 @@ package body Check is
             end if;
             if R.Kind in N_Struct | N_Enum | N_Contract then
                Declare_Composite (N);
+            elsif R.Kind = N_Module then
+               Declare_Item_Name (N, R.Name, Space_Sym (N));
+            elsif R.Kind = N_Add then
+               --  가져온 단위의 이름공간에 이름을 붙인다 (§10.4)
+               for J in 1 .. R.List.Count loop
+                  declare
+                     E : constant Node := Get (Item (R.List, J));
+                     A : Symbol;
+                     X : Symbol_Id;
+                  begin
+                     A.Kind := Sym_Namespace;
+                     A.Name := E.Name;
+                     A.Pos := E.Pos;
+                     A.Pub := R.Flags (F_Pub);
+                     A.Decl := Natural (Item (R.List, J));
+                     X := Add (A);
+                     if E.Sym /= 0 then
+                        Alias_Target.Include (X, Space_Sym (Node_Id (E.Sym)));
+                     end if;
+                     Declare_Item_Name (N, E.Name, X);
+                  end;
+               end loop;
             elsif R.Kind = N_Type_Alias then
                declare
                   S : Symbol;
@@ -1848,6 +2134,8 @@ package body Check is
             end if;
          end;
       end loop;
+
+      Resolve_Uses (Unit, Final => False);
 
       --  2단계: 타입의 내용
       for I in 1 .. U.List.Count loop
@@ -1978,8 +2266,11 @@ package body Check is
                      S : constant Symbol_Id := New_Fn_Symbol (N, False);
                   begin
                      Nodes (Positive (N)).Sym := Natural (S);
-                     if R.Flags (F_Local) then
-                        --  블록마다 같은 이름이 있을 수 있다
+                     if (R.Flags (F_Local)
+                         or else Namespace_Of (N) /= Root_Unit)
+                       and then not R.Flags (F_Extern)
+                     then
+                        --  블록·이름공간마다 같은 이름이 있을 수 있다
                         declare
                            Sym : Symbol := Symbols.Get (S);
                         begin
@@ -2012,9 +2303,11 @@ package body Check is
                      NS_Rec.Name := R.Name;
                      NS_Rec.Pos := R.Pos;
                      NS_Rec.Decl := Natural (N);
+                     NS_Rec.Pub := R.Flags (F_Pub);
                      NS := Add (NS_Rec);
                      Nodes (Positive (N)).Sym := Natural (NS);
-                     Names.Declare_Global (R.Name, NS);
+                     Extern_Space.Include (NS, Names.Current_Namespace);
+                     Declare_Item_Name (N, R.Name, NS);
                      for J in 1 .. R.List.Count loop
                         declare
                            M  : constant Node_Id := Item (R.List, J);
@@ -2037,6 +2330,8 @@ package body Check is
          end;
          <<Next_Item>>
       end loop;
+
+      Resolve_Uses (Unit, Final => True);
 
       --  protocol impl의 대상은 protocol의 bound도 만족해야 한다 (§9.4)
       for I in 1 .. U.List.Count loop
@@ -2350,7 +2645,7 @@ package body Check is
       Count  : constant Natural := Path.List.Count;
       First  : constant Node := Get (Item (Path.List, 1));
       Name   : constant String := Idents.Image (First.Name);
-      S      : Symbol_Id := Names.Lookup (First.Name);
+      S      : Symbol_Id := First_Segment (First.Name, N);
       Result : Value_Target;
 
       function Seg (I : Positive) return Node is (Get (Item (Path.List, I)));
@@ -2376,7 +2671,9 @@ package body Check is
          end if;
       end loop;
 
-      if S = No_Symbol then
+      if S = No_Symbol and then Name in "super" | "srcroot" then
+         return Result;   --  First_Segment가 이미 알렸다
+      elsif S = No_Symbol then
          if Name = "verdict" then
             if First.List.Count = 2 then
                Result.Ty := Verdict (Resolve_Type (Item (First.List, 1)),
@@ -2412,7 +2709,7 @@ package body Check is
       for I in 2 .. Count loop
          case Symbols.Get (S).Kind is
             when Sym_Namespace =>
-               S := Names.Lookup_Member (S, Seg (I).Name);
+               S := Member (S, Seg (I).Name, N);
                if S = No_Symbol then
                   return Not_Found (Seg (I).Name);
                end if;
@@ -4645,7 +4942,7 @@ package body Check is
                                         & "' is named twice");
                               else
                                  Seen (Index) := True;
-                                 Nodes (Positive (F)).C := Node_Id (Index);
+                                 Nodes (Positive (F)).Index := Index;
                                  Set_Type (F, Fields (Index).Ty);
                                  if FR.Flags (F_Bind) then
                                     Bind_Name
@@ -4882,10 +5179,10 @@ package body Check is
                      declare
                         F : constant Node := Get (Item (R.List, I));
                      begin
-                        if Natural (F.C) in 1 .. N and then F.P /= No_Node
+                        if F.Index in 1 .. N and then F.P /= No_Node
                         then
                            Rec.Args.Replace_Element
-                             (Natural (F.C), To_Pat (F.P));
+                             (F.Index, To_Pat (F.P));
                         end if;
                      end;
                   end loop;

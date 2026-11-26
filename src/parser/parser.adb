@@ -128,20 +128,33 @@ package body Parser is
       Toks := Scanner.Run (S);
       Cur := 1;
       Unit := Fresh (AST.N_Unit);
-      while Peek /= T_EOF loop
-         declare
-            Item_Start : constant Positive := Cur;
-         begin
-            Items.Append (Declarations.Parse_Item);
-         exception
-            when Syntax_Error =>
-               Recover (Item_Start);
-         end;
-      end loop;
-      --  블록 안의 항목도 단위의 항목으로 (§4.1)
-      Items.Append_Vector (AST.Local_Items);
-      Unit.List := AST.Make_List (Items);
-      return AST.Add (Unit);
+      AST.Local_Items.Clear;
+      declare
+         Self : constant AST.Node_Id := AST.Add (Unit);
+      begin
+         AST.Open_Namespaces.Append (Self);
+         while Peek /= T_EOF loop
+            declare
+               Item_Start : constant Positive := Cur;
+            begin
+               declare
+                  It : constant AST.Node_Id := Declarations.Parse_Item;
+               begin
+                  Items.Append (It);
+                  AST.Owners.Append (AST.Owner_Entry'(It, Self));
+               end;
+            exception
+               when Syntax_Error =>
+                  Recover (Item_Start);
+            end;
+         end loop;
+         AST.Open_Namespaces.Delete_Last;
+         --  블록과 모듈 안의 항목도 단위의 항목으로 (§4.1, §10.7)
+         Items.Append_Vector (AST.Local_Items);
+         Unit.List := AST.Make_List (Items);
+         AST.Nodes (Positive (Self)) := Unit;
+         return Self;
+      end;
    end Parse;
 
 end Parser;

@@ -2521,7 +2521,7 @@ package body Emit is
                      declare
                         It    : constant Node_Id := Item (Rec.List, I);
                         Index : constant Positive :=
-                          (if Rec.Flags (F_Named) then Natural (Get (It).C)
+                          (if Rec.Flags (F_Named) then Get (It).Index
                            else I);
                         FT    : constant Type_Id := Field_Type (MT, V, Index);
                         Off   : constant Natural :=

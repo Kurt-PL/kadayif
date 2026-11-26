@@ -1,5 +1,7 @@
 with AArch64;
 with AST;
+with Ada.Containers.Indefinite_Ordered_Maps;
+with Idents;
 with Ada.Directories;
 with Ada.Environment_Variables;
 with Ada.Streams.Stream_IO;
@@ -169,6 +171,114 @@ package body Pipeline is
       return True;
    end Evaluate_Roots;
 
+   --  #add가 가져오는 원천 단위 (§10.2 2단계, §10.3, §10.4): 같은 단위는
+   --  한 번만. 경로는 가져오는 단위의 디렉터리를 기준으로, 접두가 있으면
+   --  같은 단위의 #path가 주는 디렉터리를 기준으로 푼다.
+   package Unit_Maps is new Ada.Containers.Indefinite_Ordered_Maps
+     (String, AST.Node_Id, "<", AST."=");
+
+   procedure Load_Imports
+     (Unit   : AST.Node_Id;
+      Dir    : String;
+      Loaded : in out Unit_Maps.Map;
+      Extra  : in out AST.Id_Vectors.Vector)
+   is
+      use AST;
+      use Ada.Strings.Unbounded;
+      use type Idents.Ident;
+      L : constant List_Id := Nodes (Positive (Unit)).List;
+
+      function Absolute (P : String) return Boolean is
+        (P'Length > 0 and then P (P'First) = '/');
+
+      --  같은 단위의 #path (§10.6)
+      function Prefix_Dir (Name : Idents.Ident) return String is
+      begin
+         for I in 1 .. L.Count loop
+            declare
+               R : constant Node := Nodes (Positive (Item (L, I)));
+            begin
+               if R.Kind = N_Path_Decl and then R.Name = Name then
+                  return (if Absolute (To_String (R.Text))
+                          then To_String (R.Text)
+                          else Dir & "/" & To_String (R.Text));
+               end if;
+            end;
+         end loop;
+         return "";
+      end Prefix_Dir;
+   begin
+      for I in 1 .. L.Count loop
+         if Nodes (Positive (Item (L, I))).Kind = N_Add then
+            declare
+               A : constant Node := Nodes (Positive (Item (L, I)));
+            begin
+               for J in 1 .. A.List.Count loop
+                  declare
+                     E_Id : constant Node_Id := Item (A.List, J);
+                     E    : Node := Nodes (Positive (E_Id));
+                     Base : constant String :=
+                       (if E.Name2 = Idents.No_Ident then Dir
+                        else Prefix_Dir (E.Name2));
+                     Text : constant String := To_String (E.Text);
+                  begin
+                     if Base = "" then
+                        Diagnostics.Error
+                          (E.Pos, "unknown prefix '"
+                           & Idents.Image (E.Name2) & "'");
+                     else
+                        declare
+                           Path : constant String :=
+                             (if Absolute (Text) then Text
+                              else Base & "/" & Text);
+                           Full : constant String :=
+                             (if Ada.Directories.Exists (Path)
+                              then Ada.Directories.Full_Name (Path)
+                              else Path);
+                        begin
+                           if Loaded.Contains (Full) then
+                              E.Sym := Natural (Loaded.Element (Full));
+                           else
+                              declare
+                                 Id : constant Source_Map.Source_Id :=
+                                   Source_Map.Load (Full);
+                              begin
+                                 if Id = Source_Map.No_Source then
+                                    Diagnostics.Error
+                                      (E.Pos, "cannot read the source unit '"
+                                       & Text & "'");
+                                 else
+                                    declare
+                                       U2 : constant Node_Id :=
+                                         Parser.Parse (Strip.Run (Id));
+                                       L2 : constant List_Id :=
+                                         Nodes (Positive (U2)).List;
+                                    begin
+                                       Loaded.Insert (Full, U2);
+                                       E.Sym := Natural (U2);
+                                       Nodes (Positive (E_Id)) := E;
+                                       for K in 1 .. L2.Count loop
+                                          Extra.Append (Item (L2, K));
+                                       end loop;
+                                       Load_Imports
+                                         (U2,
+                                          Ada.Directories.Containing_Directory
+                                            (Full),
+                                          Loaded, Extra);
+                                    end;
+                                 end if;
+                              end;
+                           end if;
+                           Nodes (Positive (E_Id)) := E;
+                        end;
+                     end if;
+                  end;
+               end loop;
+            end;
+         end if;
+      end loop;
+   end Load_Imports;
+
    function Translate
      (Input  : String;
       Output : String;
@@ -186,6 +296,30 @@ package body Pipeline is
       --  1단계: 소스 처리. 2단계(#add 수집)는 #add를 아직 받지 않으므로
       --  할 일이 없다.
       Unit := Parser.Parse (Strip.Run (Id));
+
+      --  2단계: #add가 가져오는 단위를 읽고 그 항목을 번역 단위에 더한다
+      declare
+         Loaded : Unit_Maps.Map;
+         Extra  : AST.Id_Vectors.Vector;
+         Full   : constant String := Ada.Directories.Full_Name (Input);
+      begin
+         Loaded.Insert (Full, Unit);
+         Load_Imports (Unit, Ada.Directories.Containing_Directory (Full),
+                       Loaded, Extra);
+         if not Extra.Is_Empty then
+            declare
+               R     : AST.Node := AST.Nodes (Positive (Unit));
+               Items : AST.Id_Vectors.Vector;
+            begin
+               for I in 1 .. R.List.Count loop
+                  Items.Append (AST.Item (R.List, I));
+               end loop;
+               Items.Append_Vector (Extra);
+               R.List := AST.Make_List (Items);
+               AST.Nodes (Positive (Unit)) := R;
+            end;
+         end if;
+      end;
 
       --  3, 4단계
       if Diagnostics.Failures = 0 then

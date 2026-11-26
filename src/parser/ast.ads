@@ -95,7 +95,7 @@ package AST is
       N_Pat_Composite, --  A: N_Path, List: 패턴 또는 N_Pat_Field,
       --  (N_Pat_Composite) F_Braces, F_Named, F_Ellipsis
       N_Pat_Field,     --  Name: 필드, Name2: 바인딩 이름, F_Mut, P: @ 뒤,
-      --  (N_Pat_Field) C: 필드 색인 (검사가 채운다), Sym: 바인딩
+      --  (N_Pat_Field) Index: 필드 번호 (검사가 채운다), Sym: 바인딩
       N_Pat_Anon,      --  List: 패턴
       N_Pat_Range,     --  A, B: 리터럴 패턴, F_Closed면 ..=
       N_Pat_Bind,      --  Name, F_Mut, P: @ 뒤
@@ -145,7 +145,14 @@ package AST is
       N_Extract,     --  contract A else[.D] C (§7.2.3)
       N_Propagate,   --  A? (§6.3.4)
       N_Trap,        --  trap: 구현이 주는 fn() -> ! (§7.10)
-      N_Type_Alias); --  Name, P: generic_clause, A: 타입 (§4.9)
+      N_Type_Alias,  --  Name, P: generic_clause, A: 타입 (§4.9)
+      N_Module,      --  Name, F_Pub (§10.7): 항목은 단위로 끌어올린다
+      N_Use,         --  F_Pub, List: N_Use_Entry (§4.13.2)
+      N_Use_Entry,   --  A: 경로, Name: as 이름, F_Ellipsis면 '*'
+      N_Add,         --  F_Pub, List: N_Add_Entry (§10.4)
+      N_Add_Entry,   --  Text: 원천 경로, Name: as 이름, Name2: 접두,
+                     --  Sym: 가져온 단위 (N_Unit)
+      N_Path_Decl);  --  Text: 원천 경로, Name (§10.6)
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 
@@ -178,6 +185,7 @@ package AST is
       Flags : Flag_Set := No_Flags;
       Ty    : Natural := 0;  --  Types.Type_Id
       Sym   : Natural := 0;  --  Symbols.Symbol_Id
+      Index : Natural := 0;  --  N_Pat_Field: 필드 번호 (검사가 채운다)
    end record;
 
    package Node_Vectors is new Ada.Containers.Vectors (Positive, Node);
@@ -196,6 +204,15 @@ package AST is
    package Chain_Vectors is new Ada.Containers.Vectors (Positive, Chain_Entry);
    Chains : Chain_Vectors.Vector;
    function Chain_Of (Item : Node_Id) return Id_Vectors.Vector;
+
+   --  항목을 선언하는 이름공간 (§10.7): 원천 단위(N_Unit)나 N_Module
+   Open_Namespaces : Id_Vectors.Vector;
+   type Owner_Entry is record
+      Item, Space : Node_Id;
+   end record;
+   package Owner_Vectors is new Ada.Containers.Vectors (Positive, Owner_Entry);
+   Owners : Owner_Vectors.Vector;
+   function Namespace_Of (Item : Node_Id) return Node_Id;
 
    function Add (N : Node) return Node_Id;
 

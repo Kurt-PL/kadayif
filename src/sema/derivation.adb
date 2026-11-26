@@ -800,7 +800,7 @@ package body Derivation is
                   declare
                      It    : constant Node_Id := Item (R.List, I);
                      Index : constant Positive :=
-                       (if R.Flags (F_Named) then Natural (Get (It).C) else I);
+                       (if R.Flags (F_Named) then Get (It).Index else I);
                      FT    : constant Type_Id := Step_Type (T, Base + Index);
                      FV    : constant Natural :=
                        Project (V, Base + Index, FT, P);

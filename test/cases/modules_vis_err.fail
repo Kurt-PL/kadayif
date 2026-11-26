@@ -1,0 +1,5 @@
+error - this use path names nothing that is visible here at test/cases/modules_vis_err.kr on 14:15
+error - 'secret' is not visible here at test/cases/modules_vis_err.kr on 11:25
+error - 'hidden' is not visible here at test/cases/modules_vis_err.kr on 12:25
+error - 'super' here has no parent namespace at test/cases/modules_vis_err.kr on 13:25
+error - unknown name 'outer' at test/cases/modules_vis_err.kr on 8:41

@@ -10,6 +10,7 @@ package body Names is
       Owner : Symbols.Symbol_Id := Symbols.No_Symbol;  --  멤버의 네임스페이스
       Name  : Idents.Ident;
       Sym   : Symbols.Symbol_Id;
+      Pub   : Boolean := False;
    end record;
 
    package Binding_Vectors is new Ada.Containers.Vectors (Positive, Binding);
@@ -35,7 +36,13 @@ package body Names is
 
    procedure Declare_Global (Name : Idents.Ident; Sym : Symbols.Symbol_Id) is
    begin
-      Globals.Append (Binding'(Symbols.No_Symbol, Name, Sym));
+      Declare_Global (Name, Sym, Symbols.Get (Sym).Pub);
+   end Declare_Global;
+
+   procedure Declare_Global
+     (Name : Idents.Ident; Sym : Symbols.Symbol_Id; Pub : Boolean) is
+   begin
+      Globals.Append (Binding'(Current_Namespace, Name, Sym, Pub));
    end Declare_Global;
 
    procedure Declare_Member
@@ -44,7 +51,7 @@ package body Names is
       Sym       : Symbols.Symbol_Id)
    is
    begin
-      Globals.Append (Binding'(Namespace, Name, Sym));
+      Globals.Append (Binding'(Namespace, Name, Sym, Symbols.Get (Sym).Pub));
    end Declare_Member;
 
    procedure Push_Scope is
@@ -62,7 +69,7 @@ package body Names is
 
    procedure Declare_Local (Name : Idents.Ident; Sym : Symbols.Symbol_Id) is
    begin
-      Locals.Append (Binding'(Symbols.No_Symbol, Name, Sym));
+      Locals.Append (Binding'(Symbols.No_Symbol, Name, Sym, False));
    end Declare_Local;
 
    function Lookup (Name : Idents.Ident) return Symbols.Symbol_Id is
@@ -72,7 +79,7 @@ package body Names is
       if S /= Symbols.No_Symbol then
          return S;
       end if;
-      return Find (Globals, 1, Symbols.No_Symbol, Name);
+      return Find (Globals, 1, Current_Namespace, Name);
    end Lookup;
 
    function Lookup_Member
@@ -80,10 +87,45 @@ package body Names is
       Name      : Idents.Ident) return Symbols.Symbol_Id is
      (Find (Globals, 1, Namespace, Name));
 
+   function Member_Is_Pub
+     (Namespace : Symbols.Symbol_Id;
+      Name      : Idents.Ident) return Boolean is
+   begin
+      for I in reverse Globals.First_Index .. Globals.Last_Index loop
+         if Globals (I).Name = Name and then Globals (I).Owner = Namespace
+         then
+            return Globals (I).Pub;
+         end if;
+      end loop;
+      return False;
+   end Member_Is_Pub;
+
+   function Members (Namespace : Symbols.Symbol_Id) return Member_Array is
+      N : Natural := 0;
+   begin
+      for B of Globals loop
+         if B.Owner = Namespace then
+            N := N + 1;
+         end if;
+      end loop;
+      declare
+         R : Member_Array (1 .. N);
+         K : Natural := 0;
+      begin
+         for B of Globals loop
+            if B.Owner = Namespace then
+               K := K + 1;
+               R (K) := (B.Name, B.Sym, B.Pub);
+            end if;
+         end loop;
+         return R;
+      end;
+   end Members;
+
    function Clash (Name : Idents.Ident) return Symbols.Symbol_Id is
    begin
       if Marks.Is_Empty then
-         return Find (Globals, 1, Symbols.No_Symbol, Name);
+         return Find (Globals, 1, Current_Namespace, Name);
       end if;
       return Find (Locals, Marks.Last_Element, Symbols.No_Symbol, Name);
    end Clash;

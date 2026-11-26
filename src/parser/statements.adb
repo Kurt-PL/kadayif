@@ -99,6 +99,7 @@ package body Statements is
                end if;
                Nodes (Positive (It)).Flags (F_Local) := True;
                Local_Items.Append (It);
+               Owners.Append (Owner_Entry'(It, Open_Namespaces.Last_Element));
                Chains.Append (Chain_Entry'(It, Open_Blocks));
             end;
          elsif Starts_Control then

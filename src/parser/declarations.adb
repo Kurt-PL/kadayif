@@ -2,6 +2,7 @@ with Ada.Strings.Unbounded;
 with Expressions;
 with Idents;
 with Parser;
+with Scanner;
 with Statements;
 with Tokens;
 
@@ -44,8 +45,10 @@ package body Declarations is
                   Seg.Name := Idents.Intern ("selftype");
                   Advance;
                when K_Super | K_Srcroot =>
-                  Unimplemented ("'" & Current_Text
-                                 & "' path segments (§10.7)");
+                  --  super, srcroot (§10.7): 검사가 이름공간으로 푼다
+                  Seg.Name := Idents.Intern
+                    ((if Peek = K_Super then "super" else "srcroot"));
+                  Advance;
                when P_LParen =>
                   Unimplemented ("qualified path segments (§10.7)");
                when others =>
@@ -763,9 +766,64 @@ package body Declarations is
          when D_Extern =>
             return Parse_Extern;
          when D_Add =>
-            Unimplemented ("#add declarations (§10.4)");
+            --  add_decl (§10.4)
+            declare
+               N       : Node := Fresh (N_Add);
+               Entries : Id_Vectors.Vector;
+               Prefix  : Idents.Ident := Idents.No_Ident;
+
+               procedure Entry_At is
+                  E : Node := Fresh (N_Add_Entry);
+               begin
+                  if Peek not in T_String | T_Raw_String then
+                     Fail ("expected a source path");
+                  end if;
+                  E.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                    (Scanner.Literal_Content (Source, Current));
+                  Advance;
+                  Expect (K_As);
+                  E.Name := Take_Ident;
+                  E.Name2 := Prefix;
+                  Entries.Append (Add (E));
+               end Entry_At;
+            begin
+               Advance;
+               N.Flags (F_Pub) := Skip (K_Pub);
+               if Peek = T_Ident then
+                  Prefix := Take_Ident;
+                  Expect (P_Colon_Colon);
+               end if;
+               if Skip (P_LBrace) then
+                  loop
+                     Entry_At;
+                     exit when not Skip (P_Comma) or else Peek = P_RBrace;
+                  end loop;
+                  Expect (P_RBrace);
+               else
+                  Entry_At;
+               end if;
+               Expect (P_Semi);
+               N.List := Make_List (Entries);
+               return Add (N);
+            end;
          when D_Path =>
-            Unimplemented ("#path declarations (§10.6)");
+            --  path_decl (§10.6)
+            declare
+               N : Node := Fresh (N_Path_Decl);
+            begin
+               Advance;
+               N.Flags (F_Pub) := Skip (K_Pub);
+               if Peek not in T_String | T_Raw_String then
+                  Fail ("expected a source path");
+               end if;
+               N.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                 (Scanner.Literal_Content (Source, Current));
+               Advance;
+               Expect (K_As);
+               N.Name := Take_Ident;
+               Expect (P_Semi);
+               return Add (N);
+            end;
          when others =>
             null;
       end case;
@@ -839,9 +897,102 @@ package body Declarations is
                   return Add (N);
                end;
             when K_Use =>
-               Unimplemented ("use declarations (§4.13.2)");
+               --  use_decl (§4.13.2): 트리를 펼쳐 항목마다 온전한 경로로
+               declare
+                  N       : Node := Fresh (N_Use);
+                  Entries : Id_Vectors.Vector;
+
+                  procedure Tree (Prefix : Id_Vectors.Vector) is
+                     Segs : Id_Vectors.Vector := Prefix;
+                  begin
+                     loop
+                        if Peek = P_Star then
+                           Advance;
+                           declare
+                              E : Node := Fresh (N_Use_Entry);
+                              P : Node := Fresh (N_Path);
+                           begin
+                              P.List := Make_List (Segs);
+                              E.A := Add (P);
+                              E.Flags (F_Ellipsis) := True;
+                              Entries.Append (Add (E));
+                           end;
+                           return;
+                        elsif Peek = P_LBrace then
+                           Advance;
+                           while Peek /= P_RBrace loop
+                              Tree (Segs);
+                              exit when not Skip (P_Comma);
+                           end loop;
+                           Expect (P_RBrace);
+                           return;
+                        end if;
+                        declare
+                           Seg : Node := Fresh (N_Segment);
+                        begin
+                           case Peek is
+                              when T_Ident =>
+                                 Seg.Name := Take_Ident;
+                              when K_Super =>
+                                 Seg.Name := Idents.Intern ("super");
+                                 Advance;
+                              when K_Srcroot =>
+                                 Seg.Name := Idents.Intern ("srcroot");
+                                 Advance;
+                              when K_Selftype =>
+                                 Seg.Name := Idents.Intern ("selftype");
+                                 Advance;
+                              when others =>
+                                 Fail ("expected path");
+                           end case;
+                           Segs.Append (Add (Seg));
+                        end;
+                        exit when not Skip (P_Colon_Colon);
+                     end loop;
+                     declare
+                        E : Node := Fresh (N_Use_Entry);
+                        P : Node := Fresh (N_Path);
+                     begin
+                        P.List := Make_List (Segs);
+                        E.A := Add (P);
+                        E.Name :=
+                          (if Skip (K_As) then Take_Ident
+                           else Nodes (Positive (Segs.Last_Element)).Name);
+                        Entries.Append (Add (E));
+                     end;
+                  end Tree;
+               begin
+                  Advance;
+                  N.Flags (F_Pub) := Pub;
+                  Tree (Id_Vectors.Empty_Vector);
+                  Expect (P_Semi);
+                  N.List := Make_List (Entries);
+                  return Add (N);
+               end;
             when K_Module =>
-               Unimplemented ("modules (§10.7)");
+               --  module_decl (§10.7): 안의 항목은 단위로 끌어올린다
+               declare
+                  N    : Node := Fresh (N_Module);
+                  Self : Node_Id;
+               begin
+                  Advance;
+                  N.Flags (F_Pub) := Pub;
+                  N.Name := Take_Ident;
+                  Self := Add (N);
+                  Expect (P_LBrace);
+                  Open_Namespaces.Append (Self);
+                  while Peek /= P_RBrace and then Peek /= T_EOF loop
+                     declare
+                        It : constant Node_Id := Parse_Item;
+                     begin
+                        Local_Items.Append (It);
+                        Owners.Append (Owner_Entry'(It, Self));
+                     end;
+                  end loop;
+                  Open_Namespaces.Delete_Last;
+                  Expect (P_RBrace);
+                  return Self;
+               end;
             when K_Impl =>
                declare
                   N     : Node := Fresh (N_Impl);

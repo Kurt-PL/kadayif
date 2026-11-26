@@ -1,0 +1,14 @@
+#add "modules_lib/geom.kr" as geom;
+
+fn outer() -> si4 { return 1~si4; }
+
+module m {
+    fn secret() -> si4 { return 2~si4; }
+    // 모듈 안에서는 바깥 이름공간의 이름이 바로 보이지 않는다
+    pub fn sees_outer() -> si4 { return outer(); }
+}
+
+fn f1() -> si4 { return m::secret(); }          // pub 아님
+fn f2() -> si4 { return geom::hidden(); }       // 가져온 단위의 pub 아닌 항목
+fn f3() -> si4 { return super::outer(); }        // 최상위에는 부모가 없다
+use m::nothing;
