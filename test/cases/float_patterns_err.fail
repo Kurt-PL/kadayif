@@ -1,0 +1,4 @@
+error - a floating radix point literal pattern needs a floating radix point matched type, found 'ui4' at test/cases/float_patterns_err.kr on 1:40
+error - this range pattern matches no value at test/cases/float_patterns_err.kr on 2:44
+error - this match is not exhaustive at test/cases/float_patterns_err.kr on 3:34
+error - this alternative matches no value that the preceding alternatives do not cover at test/cases/float_patterns_err.kr on 4:62

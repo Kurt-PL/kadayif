@@ -59,6 +59,10 @@ package Check is
    function Literal_Bits (N : AST.Node_Id)
      return Ada.Numerics.Big_Numbers.Big_Integers.Big_Integer;
 
+   --  부동소수점 리터럴의 전순서 키 (§5.4.3)
+   function Float_Key (N : AST.Node_Id)
+     return Ada.Numerics.Big_Numbers.Big_Integers.Big_Integer;
+
    --  N이 서브루틴 본문 끝까지 실행이 이어지지 못하게 하는가 (§2.4)
    function Diverges (N : AST.Node_Id) return Boolean;
 

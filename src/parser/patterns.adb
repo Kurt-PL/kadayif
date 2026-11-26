@@ -47,7 +47,14 @@ package body Patterns is
               (Scanner.Literal_Content (Source, Current));
             Advance;
          when T_Float =>
-            Unimplemented ("floating radix point literal patterns (§4.11)");
+            --  부동소수점 리터럴 패턴 (§4.11): 전순서의 == 로 맞춘다
+            L.Kind := N_Float_Lit;
+            L.Text := Ada.Strings.Unbounded.To_Unbounded_String
+              ((if Sign then "-" else "") & Current_Text);
+            Advance;
+            if Skip (P_Tilde) then
+               L.A := Declarations.Parse_Path (In_Type => True);
+            end if;
          when others =>
             Fail ("expected literal");
       end case;

@@ -2812,11 +2812,46 @@ package body Emit is
                   V      : constant Temp := (if A then X + 1 else X);
                   Signed : constant Boolean := Is_Signed (MT);
                begin
-                  Check_Temp (P, V + 1);
+                  Check_Temp (P, V + 2);
                   if A then
                      M.Load_Field (V, X, 0, Shape (P, MT));
                   end if;
-                  if Rec.Kind = N_Pat_Lit then
+                  if Is_Float (MT) then
+                     --  전순서 키를 부호 없이 비교한다 (§5.4.3)
+                     if not A then
+                        M.Move (V + 1, V);
+                        Check_Temp (P, V + 3);
+                     end if;
+                     declare
+                        K : constant Temp := (if A then V else V + 1);
+                        procedure Key_Of (L : Node_Id) is
+                           use Ada.Numerics.Big_Numbers.Big_Integers;
+                           W   : constant Natural :=
+                             8 * Types.Get (MT).Cells;
+                           Key : constant Big_Integer :=
+                             Check.Float_Key (L)
+                             * To_Big_Integer (2) ** (64 - W);
+                        begin
+                           M.Load_Immediate
+                             (K + 1, Interfaces.Unsigned_64'Value
+                                       (To_String (Key)));
+                        end Key_Of;
+                     begin
+                        Total_Key (MT, K, K + 1, K + 2);
+                        if Rec.Kind = N_Pat_Lit then
+                           Key_Of (Rec.A);
+                           M.Compare_And_Branch (K, K + 1, Ne, Fail);
+                        else
+                           Key_Of (Get (Rec.A).A);
+                           M.Compare_And_Branch (K, K + 1, Lo, Fail);
+                           Key_Of (Get (Rec.B).A);
+                           M.Compare_And_Branch
+                             (K, K + 1,
+                              (if Rec.Flags (F_Closed) then Hi else Hs),
+                              Fail);
+                        end if;
+                     end;
+                  elsif Rec.Kind = N_Pat_Lit then
                      Literal (Rec.A, V + 1);
                      M.Compare_And_Branch (V, V + 1, Ne, Fail);
                   else

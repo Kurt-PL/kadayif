@@ -3722,8 +3722,20 @@ package body Check is
                 & Quote (Expected));
          return Error_Type;
       end if;
-      Floats.Literal (To_String (R.Text), Get (T).Exp_Bits, Get (T).Sig_Bits,
-                      Bits, Why);
+      declare
+         Text : constant String := To_String (R.Text);
+         Neg  : constant Boolean :=
+           Text'Length > 0 and then Text (Text'First) = '-';
+      begin
+         --  패턴의 리터럴은 부호를 글자로 갖는다 (§4.11)
+         Floats.Literal ((if Neg then Text (Text'First + 1 .. Text'Last)
+                          else Text),
+                         Get (T).Exp_Bits, Get (T).Sig_Bits, Bits, Why);
+         if Neg then
+            Bits := Bits + To_Big_Integer (2)
+                      ** (Get (T).Exp_Bits + Get (T).Sig_Bits);
+         end if;
+      end;
       if Length (Why) > 0 then
          Error (N, To_String (Why));
          return Error_Type;
@@ -3736,6 +3748,19 @@ package body Check is
      (if Kind (N) = N_Float_Lit then Float_Literal_Bits (N)
       else Floats.Integer_Bits (Int_Value (N), Get (Type_Of (N)).Exp_Bits,
                                 Get (Type_Of (N)).Sig_Bits));
+
+   --  리터럴의 전순서 키 (§5.4.3): W비트 비트열을 부호 없이 비교하면
+   --  전순서가 되게 바꾼 값
+   function Float_Key (N : Node_Id) return Big_Integer is
+      W    : constant Natural := 8 * Get (Type_Of (N)).Cells;
+      Bits : constant Big_Integer := Literal_Bits (N);
+      Half : constant Big_Integer := To_Big_Integer (2) ** (W - 1);
+   begin
+      if Bits >= Half then
+         return To_Big_Integer (2) ** W - 1 - Bits;
+      end if;
+      return Bits + Half;
+   end Float_Key;
 
    function Check_Int_Literal (N : Node_Id; Expected : Type_Id)
                                return Type_Id
@@ -6132,9 +6157,26 @@ package body Check is
       begin
          if Kind (T) = Ty_Error then
             return;
+         elsif Is_Float (T) then
+            declare
+               LT : constant Type_Id :=
+                 (if Kind (Get (L).A) = N_Float_Lit
+                  then Check_Float_Literal (Get (L).A, T)
+                  else Check_Int_Literal (Get (L).A, T));
+            begin
+               Set_Type (Get (L).A, LT);
+               if LT /= T and then Kind (LT) /= Ty_Error then
+                  Error (L, "expected " & Quote (T) & ", found " & Quote (LT));
+               end if;
+            end;
+            return;
+         elsif Kind (Get (L).A) = N_Float_Lit then
+            Error (L, "a floating radix point literal pattern needs a"
+                   & " floating radix point matched type, found " & Quote (T));
+            return;
          elsif not Is_Int (T) then
-            Error (L, "a literal pattern needs an integer matched type,"
-                   & " found " & Quote (T));
+            Error (L, "a literal pattern needs an integer or floating radix"
+                   & " point matched type, found " & Quote (T));
             return;
          end if;
          declare
@@ -6182,7 +6224,14 @@ package body Check is
             Transparent;
             Literal (R.A);
             Literal (R.B);
-            if Is_Int (T)
+            if Is_Float (T)
+              and then (Float_Key (Get (R.A).A) > Float_Key (Get (R.B).A)
+                        or else (not R.Flags (F_Closed)
+                                 and then Float_Key (Get (R.A).A)
+                                          = Float_Key (Get (R.B).A)))
+            then
+               Error (P, "this range pattern matches no value");
+            elsif Is_Int (T)
               and then (Int_Value (Get (R.A).A) > Int_Value (Get (R.B).A)
                         or else (not R.Flags (F_Closed)
                                  and then Int_Value (Get (R.A).A)
@@ -6456,11 +6505,16 @@ package body Check is
    function Base_Type (T : Type_Id) return Type_Id is
      (if T /= No_Type and then Kind (T) = Ty_Ref then Get (T).Target else T);
 
+   --  부동소수점 열은 전순서 키의 구간으로 나눈다 (§5.4.3)
    function Int_Min (T : Type_Id) return Big_Integer is
-     (if Get (T).Signed then -(To_Big_Integer (2) ** (8 * Get (T).Cells - 1))
+     (if Is_Float (T) then To_Big_Integer (0)
+      elsif Get (T).Signed
+      then -(To_Big_Integer (2) ** (8 * Get (T).Cells - 1))
       else To_Big_Integer (0));
    function Int_Max (T : Type_Id) return Big_Integer is
-     (if Get (T).Signed then To_Big_Integer (2) ** (8 * Get (T).Cells - 1) - 1
+     (if Is_Float (T) then To_Big_Integer (2) ** (8 * Get (T).Cells) - 1
+      elsif Get (T).Signed
+      then To_Big_Integer (2) ** (8 * Get (T).Cells - 1) - 1
       else To_Big_Integer (2) ** (8 * Get (T).Cells) - 1);
 
    --  타입의 생성자 수 (0이면 생성자로 나누지 않는다). 변형 타입에
@@ -6543,15 +6597,21 @@ package body Check is
                              B => Natural (To_Pat (R.B)), others => <>));
          when N_Pat_Lit =>
             declare
-               V : constant Big_Integer := Int_Value (R.A);
+               V : constant Big_Integer :=
+                 (if Is_Float (Type_Of (R.A)) then Float_Key (R.A)
+                  else Int_Value (R.A));
             begin
                return New_Pat ((Kind => Pk_Ints, Lo => V, Hi => V,
                                 others => <>));
             end;
          when N_Pat_Range =>
             declare
-               Lo : constant Big_Integer := Int_Value (Get (R.A).A);
-               Hi : constant Big_Integer := Int_Value (Get (R.B).A);
+               Lo : constant Big_Integer :=
+                 (if Is_Float (Type_Of (Get (R.A).A))
+                  then Float_Key (Get (R.A).A) else Int_Value (Get (R.A).A));
+               Hi : constant Big_Integer :=
+                 (if Is_Float (Type_Of (Get (R.B).A))
+                  then Float_Key (Get (R.B).A) else Int_Value (Get (R.B).A));
             begin
                return New_Pat ((Kind => Pk_Ints, Lo => Lo,
                                 Hi => (if R.Flags (F_Closed) then Hi
@@ -6864,7 +6924,7 @@ package body Check is
                                  Q2, Args);
                end;
             when Pk_Ints | Pk_Any =>
-               if Is_Int (T) then
+               if Is_Int (T) or else Is_Float (T) then
                   --  구간의 경계로 나눈 기본 구간마다
                   declare
                      Lo : constant Big_Integer :=

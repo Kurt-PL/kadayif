@@ -1,0 +1,36 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+fn classify(x: fe11s52) -> saddr {
+    return match x {
+        0.0 -> 0;
+        -0.0 -> -100;
+        1.5 -> 15;
+        2 -> 2;
+        -1.0e300 ..= -1.0 -> -1;
+        1.0 .. 1.5 -> 11;
+        ? -> 99;
+    };
+}
+
+fn small(x: &fe8s23) -> saddr {
+    return match x { 0.25 -> 1; 0.5 ..= 0.75 -> 2; ? -> 3; };
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(classify(0.0));         // 0
+    show(classify(-0.0));        // -100
+    show(classify(1.5));         // 15
+    show(classify(2.0));         // 2
+    show(classify(-3.0));        // -1
+    show(classify(1.25));        // 11
+    show(classify(1.0e301));     // 99
+    show(classify(0.0 / 0.0));   // 99
+    let a = 0.25~fe8s23;
+    let b = 0.6~fe8s23;
+    let c = 0.8~fe8s23;
+    show(small(&a));             // 1
+    show(small(&b));             // 2
+    show(small(&c));             // 3
+    return 0;
+}
