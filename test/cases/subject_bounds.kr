@@ -1,0 +1,27 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct box[T] { v: T }
+protocol weigh { fn weight(&self) -> uaddr; }
+protocol heavy: weigh { fn extra(&self) -> uaddr; }
+
+impl box[ui1] as weigh { fn weight(&self) -> uaddr { return 1; } }
+impl box[ui4] as weigh { fn weight(&self) -> uaddr { return 4; } }
+impl box[ui4] as heavy { fn extra(&self) -> uaddr { return 40; } }
+
+fn weigh_box[T](b: &box[T]) -> uaddr with impl box[T] as weigh {
+    return b.weight();
+}
+
+fn both[T](b: &box[T]) -> uaddr with impl box[T] as heavy {
+    return b.weight() + b.extra() + weigh_box(b);
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = box.{ .v = 1~ui1 };
+    let c = box.{ .v = 2~ui4 };
+    show(weigh_box(&a) as saddr);    // 1
+    show(weigh_box(&c) as saddr);    // 4
+    show(both(&c) as saddr);         // 48
+    return 0;
+}

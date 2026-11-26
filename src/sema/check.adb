@@ -153,6 +153,18 @@ package body Check is
 
    function Has_Impl (T : Type_Id; P : Natural) return Boolean;
 
+   --  subject bound (§9.4.2): 서브루틴 선언 → (subject, protocol) 들, 그리고
+   --  지금 검사하는 본문에서 witnessed인 것
+   type Subject is record
+      T : Type_Id;
+      P : Natural;
+   end record;
+   package Subject_Vectors is new Ada.Containers.Vectors (Positive, Subject);
+   package Subject_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Subject_Vectors.Vector, "<", Subject_Vectors."=");
+   Fn_Subjects      : Subject_Maps.Map;
+   Current_Subjects : Subject_Vectors.Vector;
+
    --  protocol 항목의 심볼 → 그 protocol
    package Owner_Maps is new Ada.Containers.Ordered_Maps (Natural, Natural);
    Method_Owner : Owner_Maps.Map;
@@ -278,7 +290,10 @@ package body Check is
       Args : Type_Vectors.Vector;
       R    : Boolean;
    begin
-      if Proto_Impls.Contains (Impl_Key (T, P)) then
+      if Proto_Impls.Contains (Impl_Key (T, P))
+        or else (for some S of Current_Subjects =>
+                   S.T = T and then Entails (S.P, P))
+      then
          return True;
       elsif Match_Depth > 8 then
          return False;   --  impl(T: P) T as P 같은 되돌이
@@ -1720,6 +1735,9 @@ package body Check is
       return E;
    end Route_End_Of;
 
+   In_Protocol_Body : Boolean := False;
+   In_Proto_Impl    : Boolean := False;
+
    function Fn_Type (N : Node_Id; Airside : Boolean) return Type_Id is
       R   : constant Node := Get (N);
       Rec : Type_Rec;
@@ -1759,6 +1777,66 @@ package body Check is
                Rec.Routes.Append (Rt);
             end;
          end loop;
+      end if;
+      if AST.Fn_Withs.Contains (N) then
+         declare
+            W    : constant Node := Get (AST.Fn_Withs (N));
+            Subs : Subject_Vectors.Vector;
+         begin
+            for I in 1 .. W.List.Count loop
+               declare
+                  WI : constant Node_Id := Item (W.List, I);
+                  WR : constant Node := Get (WI);
+               begin
+                  if WR.Name = Idents.No_Ident
+                    or else Idents.Image (WR.Name) /= "impl"
+                  then
+                     Error (WI, "a with clause of a subroutine carries only"
+                            & " subject bounds");
+                  elsif Current_Selftype /= No_Type
+                    and then Kind (Current_Selftype) = Ty_Param
+                    and then Get (Current_Selftype).Owner < 1_000_000_000
+                    and then Get (Current_Selftype).Index = 0
+                    and then In_Protocol_Body
+                  then
+                     Unimplemented (WI, "subject bounds of protocol items"
+                                    & " (§9.4.2)");
+                  else
+                     declare
+                        T : constant Type_Id := Resolve_Type (WR.A);
+                        P : constant Symbol_Id := Protocol_Path (WR.B);
+                     begin
+                        if P = No_Symbol then
+                           if not Path_Reported then
+                              Error (WR.B, "the path after 'as' shall denote"
+                                     & " a protocol");
+                           end if;
+                        elsif Kind (T) = Ty_Error then
+                           null;
+                        elsif not In_Proto_Impl
+                          and then not Is_Open (T)
+                          and then not Is_Open_Protocol (Natural (P))
+                        then
+                           Error (WI, "a generic parameter shall occur free"
+                                  & " in the subject of a subject bound or"
+                                  & " in a generic argument of its protocol");
+                        elsif not In_Proto_Impl and then Kind (T) = Ty_Param
+                        then
+                           Error (WI, "the subject of a subject bound shall"
+                                  & " not be a type parameter");
+                        elsif (for some X of Subs =>
+                                 X.T = T and then X.P = Natural (P))
+                        then
+                           Error (WI, "this subject bound is repeated");
+                        else
+                           Subs.Append (Subject'(T, Natural (P)));
+                        end if;
+                     end;
+                  end if;
+               end;
+            end loop;
+            Fn_Subjects.Include (N, Subs);
+         end;
       end if;
       Pop_Generics (Rec.Generics);
       return Make (Rec);
@@ -2478,6 +2556,7 @@ package body Check is
          else (others => <>));
    begin
       Push_Generics (Info.Gens);
+      In_Protocol_Body := True;
       if R.A /= No_Node then
          for J in 1 .. Get (R.A).List.Count loop
             declare
@@ -2563,6 +2642,7 @@ package body Check is
       Current_Selftype := No_Type;
       Protocols.Include (R.Sym, Info);
       Pop_Generics (Info.Gens);
+      In_Protocol_Body := False;
    end Declare_Protocol;
 
    --  protocol impl 블록 (§9.4)
@@ -2850,7 +2930,9 @@ package body Check is
                                         Get (N).A), Get (N).B);
    begin
       Push_Generics (Gens);
+      In_Proto_Impl := True;
       Declare_Protocol_Impl_1 (N, Gens);
+      In_Proto_Impl := False;
       Pop_Generics (Gens);
    end Declare_Protocol_Impl;
 
@@ -4187,6 +4269,36 @@ package body Check is
             return Error_Type;
          end if;
       end loop;
+      --  subject bound: 인자를 대입한 implantation이 여기서 witnessed여야
+      --  한다 (§9.4.2)
+      if S /= No_Symbol
+        and then Fn_Subjects.Contains (Node_Id (Symbols.Get (S).Decl))
+      then
+         for X of Fn_Subjects (Node_Id (Symbols.Get (S).Decl)) loop
+            declare
+               T  : constant Type_Id := Substitute (X.T, Ps, Args);
+               PA : Type_Vectors.Vector := Protocols (X.P).Args;
+               P  : Natural := X.P;
+            begin
+               if not PA.Is_Empty and then Protocols (X.P).Origin /= X.P then
+                  for E of PA loop
+                     E := Substitute (E, Ps, Args);
+                  end loop;
+                  declare
+                     O : constant Natural := Protocols.Element (X.P).Origin;
+                  begin
+                     P := Instantiate_Protocol (O, PA);
+                  end;
+               end if;
+               if not Witnessed (T, P) then
+                  Error (N, "no implantation of '"
+                         & Idents.Image (Symbols.Get (Symbol_Id (P)).Name)
+                         & "' for " & Quote (T) & " is witnessed here");
+                  return Error_Type;
+               end if;
+            end;
+         end loop;
+      end if;
       Call_Instances.Include (N, Args);
       for I in 1 .. Params loop
          Check_Against (Item (R.List, I),
@@ -4241,6 +4353,12 @@ package body Check is
                  and then not Found.Contains (Q)
                then
                   Found.Append (Q);
+               end if;
+            end loop;
+            --  subject bound가 witnessed로 하는 것 (§9.4.2)
+            for X of Current_Subjects loop
+               if X.T = Base then
+                  Search (X.P);
                end if;
             end loop;
          end;
@@ -7952,6 +8070,9 @@ package body Check is
       Defaulted.Clear;
       Collect_Untyped (R.B);
       Push_Generics (FT.Generics);
+      Current_Subjects :=
+        (if Fn_Subjects.Contains (N) then Fn_Subjects (N)
+         else Subject_Vectors.Empty_Vector);
       Names.Push_Scope;
       for I in 1 .. R.List.Count loop
          declare
@@ -8022,6 +8143,7 @@ package body Check is
       end if;
       Names.Pop_Scope;
       Pop_Generics (FT.Generics);
+      Current_Subjects.Clear;
    end Analyse_Fn;
 
    procedure Analyse (Unit : Node_Id) is

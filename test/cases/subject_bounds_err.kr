@@ -1,0 +1,11 @@
+struct box[T] { v: T }
+protocol weigh { fn weight(&self) -> uaddr; }
+impl box[ui1] as weigh { fn weight(&self) -> uaddr { return 1; } }
+fn w[T](b: &box[T]) -> uaddr with impl box[T] as weigh { return b.weight(); }
+fn a(b: &box[ui1]) with impl box[ui1] as weigh {}
+fn c[T](x: T) with impl T as weigh {}
+fn d[T](x: T) with { impl box[T] as weigh, impl box[T] as weigh } {}
+fn e[T](x: T) with copyable {}
+fn f[T](b: &box[T]) -> uaddr { return w(b); }
+fn g(b: &box[ui2]) -> uaddr { return w(b); }
+fn h[T](b: &box[T]) -> uaddr { return b.weight(); }

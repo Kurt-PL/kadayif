@@ -1,0 +1,7 @@
+error - a generic parameter shall occur free in the subject of a subject bound or in a generic argument of its protocol at test/cases/subject_bounds_err.kr on 5:25
+error - the subject of a subject bound shall not be a type parameter at test/cases/subject_bounds_err.kr on 6:20
+error - this subject bound is repeated at test/cases/subject_bounds_err.kr on 7:44
+error - a with clause of a subroutine carries only subject bounds at test/cases/subject_bounds_err.kr on 8:20
+error - no implantation of 'weigh' for 'box[T]' is witnessed here at test/cases/subject_bounds_err.kr on 9:40
+error - no implantation of 'weigh' for 'box[ui2]' is witnessed here at test/cases/subject_bounds_err.kr on 10:39
+error - 'box[T]' has no method 'weight' at test/cases/subject_bounds_err.kr on 11:40

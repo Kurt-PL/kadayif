@@ -100,3 +100,4 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - 제네릭 protocol 항목(§9.3): protocol의 서브루틴이 자신의 제네릭 매개변수를 가질 수 있습니다. impl 블록은 같은 수와 같은 bound의 매개변수를 선언해야 합니다. 기본 본문도 됩니다. 이 구현은 단형화하므로 그런 protocol을 protocol 타입으로 쓰는 것(디스크립터의 다형 진입점, §9.5.4)은 미구현입니다.
 - `numeric`·`integer`·`primitive` bound를 단 타입 매개변수와 수 타입 사이의 cast(`e as V`)를 받습니다.
 - 제네릭 protocol(§9.3): `protocol conv[U: integer] { … }`, `impl ui1 as conv[ui2]`, `T: conv[V]`, `dyn conv[ui2]`, `(x impl conv[si8]).to()`, 상위 protocol `both[U]: conv[U]`, `impl(T) box[T] as conv[T]`. 인자마다 대입한 protocol 인스턴스를 만들어 쓰고, emit은 제네릭 본문 안의 인스턴스를 그 자리의 대입으로 다시 고릅니다. 같은 제네릭 절에서 앞 매개변수를 뒤 매개변수의 bound에 쓸 수 있습니다. 인자에 제네릭 매개변수가 남은 protocol 타입(`dyn conv[V]`)의 디스크립터는 미구현입니다.
+- subject bound(§9.4.2): `fn f[T](b: &box[T]) with impl box[T] as P`. 본문 안에서는 그 implantation(과 P가 entail하는 protocol의 것)이 witnessed이고, 호출할 때마다 인자를 대입한 implantation이 호출하는 쪽에서 witnessed여야 합니다. protocol 항목과 서브루틴 포인터 타입의 subject bound는 미구현입니다.

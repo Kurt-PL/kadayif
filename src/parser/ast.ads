@@ -3,6 +3,7 @@
 --  c1974의 tnode처럼 모든 노드가 같은 모양이다. 종류별로 A, B, C와
 --  List가 무엇을 가리키는지는 Node_Kind 옆 주석에 적는다. Ty와 Sym은
 --  의미 분석이 채운다.
+with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Vectors;
 with Ada.Strings.Unbounded;
 with Idents;
@@ -200,6 +201,10 @@ package AST is
    package Id_Vectors is new Ada.Containers.Vectors (Positive, Node_Id);
 
    Nodes : Node_Vectors.Vector;
+
+   --  서브루틴의 with 절 (§4.12): N_Fn → N_With
+   package Node_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Node_Id);
+   Fn_Withs : Node_Maps.Map;
 
    --  블록 안의 항목 (§4.1): 단위 수준으로 끌어올리되 이름은 그 블록에서만
    --  보인다. Chain은 항목을 둘러싼 블록들 (바깥쪽부터).
