@@ -1926,7 +1926,10 @@ package body Check is
                Key : constant Long_Long_Integer := Item_Key (0, FR.Name);
                S   : Symbol_Id;
             begin
-               if not PI.Methods.Contains (Key) then
+               if FR.Kind = N_Static then
+                  Unimplemented (F, "implanted constants of protocol"
+                                 & " implantations (§9.3)");
+               elsif not PI.Methods.Contains (Key) then
                   Error (F, "'" & Idents.Image (Symbols.Get (P).Name)
                          & "' declares no item '" & Idents.Image (FR.Name)
                          & "'");
@@ -2267,6 +2270,25 @@ package body Check is
                               Error (F, "'" & Idents.Image (FR.Name)
                                      & "' is already implanted on "
                                      & Quote (T));
+                           elsif FR.Kind = N_Static then
+                              --  implanted constant (§9.1): 번역 시점 상수
+                              if not Impl_Generics.Is_Empty then
+                                 Unimplemented
+                                   (F, "implanted constants of generic"
+                                    & " implantations (§9.1)");
+                              end if;
+                              declare
+                                 C : Symbol;
+                              begin
+                                 C.Kind := Sym_Static;
+                                 C.Name := FR.Name;
+                                 C.Pos := FR.Pos;
+                                 C.Decl := Natural (F);
+                                 C.Pub := FR.Flags (F_Pub);
+                                 S := Add (C);
+                                 Nodes (Positive (F)).Sym := Natural (S);
+                                 Impl_Items.Insert (Key, S);
+                              end;
                            else
                               S := New_Fn_Symbol (F, False);
                               declare
@@ -2470,6 +2492,18 @@ package body Check is
          Set_Context (Item (U.List, I));
          if Kind (Item (U.List, I)) = N_Static then
             Check_Static (Item (U.List, I));
+         elsif Kind (Item (U.List, I)) = N_Impl
+           and then Get (Item (U.List, I)).B = No_Node
+         then
+            --  implanted constant: selftype은 그 impl의 대상 (§9.1)
+            Current_Selftype := Type_Id (Get (Item (U.List, I)).Ty);
+            for J in 1 .. Get (Item (U.List, I)).List.Count loop
+               if Kind (Item (Get (Item (U.List, I)).List, J)) = N_Static
+               then
+                  Check_Static (Item (Get (Item (U.List, I)).List, J));
+               end if;
+            end loop;
+            Current_Selftype := No_Type;
          end if;
       end loop;
       Set_Context (No_Node);
@@ -2771,7 +2805,31 @@ package body Check is
          end if;
       end loop;
 
-      if S = No_Symbol and then Name in "super" | "srcroot" then
+      if S = No_Symbol and then Name = "selftype"
+        and then Current_Selftype /= No_Type and then Count <= 2
+      then
+         --  selftype, selftype::item, selftype::variant (§9.2)
+         declare
+            T : constant Type_Id := Current_Selftype;
+         begin
+            if Count = 1 then
+               return (V_Type, No_Symbol, T, 0);
+            elsif Impl_Items.Contains (Item_Key (T, Seg (2).Name)) then
+               S := Impl_Items (Item_Key (T, Seg (2).Name));
+               Nodes (Positive (N)).Sym := Natural (S);
+               return (V_Symbol, S, No_Type, 0);
+            elsif Is_Variant (T) and then Kind (T) = Ty_Composite then
+               for V in Info (T).Variants.First_Index
+                        .. Info (T).Variants.Last_Index
+               loop
+                  if Variant (T, V).Name = Seg (2).Name then
+                     return (V_Variant, No_Symbol, T, V);
+                  end if;
+               end loop;
+            end if;
+            return Not_Found (Seg (2).Name);
+         end;
+      elsif S = No_Symbol and then Name in "super" | "srcroot" then
          return Result;   --  First_Segment가 이미 알렸다
       elsif S = No_Symbol then
          if Name = "verdict" then
@@ -6822,7 +6880,9 @@ package body Check is
             begin
                Current_Selftype := Type_Id (Imp.Ty);
                for J in 1 .. Imp.List.Count loop
-                  if Get (Item (Imp.List, J)).Sym /= 0 then
+                  if Get (Item (Imp.List, J)).Sym /= 0
+                    and then Kind (Item (Imp.List, J)) = N_Fn
+                  then
                      Analyse_Fn (Item (Imp.List, J));
                   end if;
                end loop;

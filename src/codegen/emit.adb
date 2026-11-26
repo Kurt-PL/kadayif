@@ -4077,6 +4077,14 @@ package body Emit is
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Static then
             Static_Data (Item (U.List, I));
+         elsif Kind (Item (U.List, I)) = N_Impl then
+            --  implanted constant (§9.1)
+            for J in 1 .. Get (Item (U.List, I)).List.Count loop
+               if Kind (Item (Get (Item (U.List, I)).List, J)) = N_Static
+               then
+                  Static_Data (Item (Get (Item (U.List, I)).List, J));
+               end if;
+            end loop;
          end if;
       end loop;
       for N of Check.Roots loop
@@ -4125,7 +4133,7 @@ package body Emit is
                     Item (Get (Item (U.List, I)).List, J);
                begin
                   --  제네릭 impl의 서브루틴은 인스턴스로만 만든다
-                  if Get (F).Sym /= 0
+                  if Get (F).Sym /= 0 and then Kind (F) = N_Fn
                     and then Types.Get (Type_Id (Symbols.Get
                                (Symbol_Id (Get (F).Sym)).Ty)).Generics
                                .Is_Empty

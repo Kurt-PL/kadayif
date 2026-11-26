@@ -1174,20 +1174,32 @@ package body Declarations is
                   end if;
                   Expect (P_LBrace);
                   while Peek /= P_RBrace loop
-                     if Peek in D_Symbol | D_Inline | D_No_Inline
-                              | T_Annotation
-                     then
-                        Unimplemented ("item decorations (§4.15, §4.16,"
-                                       & " §4.17)");
-                     end if;
                      declare
+                        D        : constant Decorations := Parse_Decorations;
                         Item_Pub : constant Boolean := Skip (K_Pub);
                      begin
                         if Peek = K_Const then
-                           Unimplemented ("implanted constants (§9.1)");
+                           --  implanted_const_def (§9.1)
+                           declare
+                              C : Node := Fresh (N_Static);
+                           begin
+                              Advance;
+                              C.Flags (F_Pub) := Item_Pub;
+                              C.Flags (F_Const) := True;
+                              C.Name := Take_Ident;
+                              if Skip (P_Colon) then
+                                 C.A := Parse_Type;
+                              end if;
+                              Expect (P_Eq);
+                              C.B := Expressions.Parse_Expression;
+                              Expect (P_Semi);
+                              Items.Append (Add (C));
+                           end;
+                        else
+                           Items.Append (Parse_Subroutine (Is_Proto => False,
+                                                           Pub => Item_Pub));
                         end if;
-                        Items.Append (Parse_Subroutine (Is_Proto => False,
-                                                        Pub => Item_Pub));
+                        Decorate (Items.Last_Element, D);
                      end;
                   end loop;
                   Expect (P_RBrace);
@@ -1226,21 +1238,22 @@ package body Declarations is
                   Expect (P_LBrace);
                   In_Protocol := True;
                   while Peek /= P_RBrace loop
-                     if Peek in D_Symbol | D_Inline | D_No_Inline
-                              | T_Annotation
-                     then
-                        Unimplemented ("item decorations (§4.15, §4.16,"
-                                       & " §4.17)");
-                     elsif Peek = K_Const
-                       or else (Peek = K_Pub and then Peek (1) = K_Const)
-                     then
-                        Unimplemented ("implanted constants (§9.1)");
-                     end if;
                      declare
-                        Item_Pub : constant Boolean := Skip (K_Pub);
+                        D : constant Decorations := Parse_Decorations;
                      begin
-                        Items.Append (Parse_Subroutine (Is_Proto => False,
-                                                        Pub => Item_Pub));
+                        if Peek = K_Const
+                          or else (Peek = K_Pub and then Peek (1) = K_Const)
+                        then
+                           Unimplemented ("implanted constants of protocols"
+                                          & " (§9.3)");
+                        end if;
+                        declare
+                           Item_Pub : constant Boolean := Skip (K_Pub);
+                        begin
+                           Items.Append (Parse_Subroutine (Is_Proto => False,
+                                                           Pub => Item_Pub));
+                        end;
+                        Decorate (Items.Last_Element, D);
                      end;
                   end loop;
                   In_Protocol := False;

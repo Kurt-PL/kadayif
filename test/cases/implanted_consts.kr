@@ -1,0 +1,27 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct circle { r: si4 }
+
+impl si4 {
+    pub const min: si4 = -2147483648;
+    pub const max: si4 = 2147483647;
+    pub const zero = 0~si4;
+}
+
+fn square(x: si4) -> si4 { return x * x; }
+
+impl circle {
+    pub const unit: si4 = square(3~si4);       // 번역 시점에 부른다
+    pub fn area(&self) -> si4 { return self.r * self.r * selftype::unit; }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(si4::max as saddr);                   // 2147483647
+    show(si4::min as saddr);                   // -2147483648
+    show(si4::zero as saddr);                  // 0
+    show(circle::unit as saddr);               // 9
+    let c = circle.{ .r = 2~si4 };
+    show(c.area() as saddr);                   // 36
+    return 0;
+}
