@@ -206,6 +206,10 @@ package Types is
    function Variant (T : Type_Id; Index : Positive) return Variant_Info;
    procedure Set_Info (T : Type_Id; Info : Composite_Info);
 
+   --  타입 매개변수의 bound를 바꾼다 (같음은 Owner와 Index로만 따진다)
+   procedure Set_Param (T : Type_Id; R : Type_Rec)
+     with Pre => Get (T).Kind = Ty_Param and then R.Kind = Ty_Param;
+
    function Anon (Fields : Type_Vectors.Vector) return Type_Id;
 
    --  contract 타입인가: verdict, 또는 contract 선언이 들인 타입

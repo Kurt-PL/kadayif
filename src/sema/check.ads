@@ -29,6 +29,10 @@ package Check is
    function Impl_Method (S : Symbols.Symbol_Id; T : Types.Type_Id)
                          return Symbols.Symbol_Id;
 
+   --  Impl_Method가 제네릭 impl 블록의 것이면 그 impl(…) 매개변수의 인자
+   function Impl_Args (S : Symbols.Symbol_Id; T : Types.Type_Id)
+                       return Types.Type_Vectors.Vector;
+
    --  디스크립터를 만들려고 (§9.5.3): 항목이 속한 protocol, protocol의
    --  bound의 protocol들(선언 순서), 항목들(선언 순서)
    function Owner_Of (S : Symbols.Symbol_Id) return Natural;

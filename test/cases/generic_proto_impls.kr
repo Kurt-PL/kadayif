@@ -1,0 +1,31 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct box[T: sized] { v: T }
+struct pair[A: sized, B: sized] { a: A, b: B }
+
+protocol sized {
+    fn size(&self) -> uaddr;
+    fn twice(&self) -> uaddr { return self.size() * 2; }
+}
+
+impl ui1 as sized { fn size(&self) -> uaddr { return 1; } }
+impl ui4 as sized { fn size(&self) -> uaddr { return 4; } }
+impl(T) box[T] as sized { fn size(&self) -> uaddr { return 100 + self.v.size(); } }
+impl(A, B) pair[A, B] as sized {
+    fn size(&self) -> uaddr { return self.a.size() + self.b.size(); }
+}
+
+fn measure[T: sized](x: &T) -> uaddr { return x.size(); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let b = box.{ .v = 3~ui4 };
+    show(b.size() as saddr);                        // 104
+    show(b.twice() as saddr);                       // 208
+    show(measure(&b) as saddr);                     // 104
+    let p = pair.{ .a = 1~ui1, .b = box.{ .v = 2~ui1 } };
+    show(measure(&p) as saddr);                     // 102
+    let d: &dyn sized = &b;
+    show(d.size() as saddr);                        // 104
+    return 0;
+}

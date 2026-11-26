@@ -1620,12 +1620,44 @@ package body Emit is
 
       --  타입 디스크립터 (§9.5.1)
       procedure Emit_Type_Desc (R : Desc_Request) is
+         Args : constant String := To_String (R.Label) & "_args";
+         Inst : constant Boolean :=
+           Kind (R.T) = Ty_Composite and then Info (R.T).Template /= 0;
       begin
-         if Kind (R.T) = Ty_Composite and then Info (R.T).Template /= 0 then
-            Unimplemented (No_Node, "type descriptors of generic"
-                           & " instantiations (§9.5.1)");
-         end if;
          Need_Helpers;
+         if Inst then
+            --  field 3: 제네릭 인자 벡터 (§9.5.1, §4.10.2 zone 3) — 매개변수
+            --  마다 type 디스크립터, 이어서 bound의 protocol 디스크립터
+            declare
+               Ps : constant Types.Type_Vectors.Vector :=
+                 Info (Types.Template_Of (R.T)).Generics;
+               As : constant Types.Type_Vectors.Vector := Info (R.T).Args;
+            begin
+               Align_Section (Sections.Ptr_Data, 8);
+               Sections.Define (Obj, Args, Sections.Ptr_Data,
+                                Sections.Size (Obj, Sections.Ptr_Data), False);
+               for I in 1 .. Natural (Ps.Length) loop
+                  declare
+                     G : constant Type_Rec := Types.Get (Ps (I));
+                  begin
+                     if G.Bound_Integer or else G.Bound_Numeric
+                       or else G.Bound_Primitive or else G.Bound_Copyable
+                       or else G.Bound_Atomic or else G.Bound_Transact
+                       or else G.Bound_Variadic
+                     then
+                        Unimplemented (No_Node, "type descriptors of"
+                                       & " instantiations whose parameters"
+                                       & " carry built-in bounds (§6.13.2)");
+                     end if;
+                     Put_Pointer (Sections.Ptr_Data, Type_Desc (As (I)));
+                     for Q of G.Protocols loop
+                        Put_Pointer (Sections.Ptr_Data,
+                                     Proto_Desc (As (I), Natural (Q)));
+                     end loop;
+                  end;
+               end loop;
+            end;
+         end if;
          Align_Section (Sections.Ptr_Data, 8);
          Sections.Define (Obj, To_String (R.Label), Sections.Ptr_Data,
                           Sections.Size (Obj, Sections.Ptr_Data), False);
@@ -1634,10 +1666,31 @@ package body Emit is
          Put_Pointer (Sections.Ptr_Data,
                       (if Needs_Destroy (R.T) then Destroy_Entry (R.T)
                        else Asm_Symbol ("kd_noop")));
-         Put_Pointer (Sections.Ptr_Data, Data_Label ("kd_empty"));
+         Put_Pointer (Sections.Ptr_Data,
+                      (if Inst then Args else Data_Label ("kd_empty")));
       end Emit_Type_Desc;
 
       --  protocol 디스크립터 (§9.5.3): zone 1, zone 2
+      --  protocol 메서드 S를 Args (selftype, 메서드의 인자들)로: impl
+      --  블록이 준 서브루틴의 진입점. 제네릭 impl 블록의 것이면 그 impl(…)
+      --  인자와 메서드 자신의 인자로 인스턴스를 청한다 (§9.1)
+      function Impl_Symbol (S : Symbol_Id; Args : Types.Type_Vectors.Vector)
+                            return String
+      is
+         Impl : constant Symbol_Id :=
+           Check.Impl_Method (S, Args.First_Element);
+         IA   : Types.Type_Vectors.Vector :=
+           Check.Impl_Args (S, Args.First_Element);
+      begin
+         if Types.Get (Type_Id (Symbols.Get (Impl).Ty)).Generics.Is_Empty then
+            return Link_Symbol (Impl);
+         end if;
+         for I in 2 .. Natural (Args.Length) loop
+            IA.Append (Args (I));
+         end loop;
+         return Asm_Symbol (Request (Impl, IA));
+      end Impl_Symbol;
+
       procedure Emit_Proto_Desc (R : Desc_Request) is
       begin
          if Check.Has_Consts (R.P) then
@@ -1701,7 +1754,7 @@ package body Emit is
             M.Move_To_Argument (I - 1, Temp (I));
          end loop;
          if Impl /= No_Symbol then
-            M.Call (Link_Symbol (Impl));
+            M.Call (Impl_Symbol (R.S, Types.Type_Vectors.To_Vector (R.T, 1)));
          else
             M.Call (Asm_Symbol
                       (Request (R.S, Types.Type_Vectors.To_Vector (R.T, 1))));
@@ -2099,8 +2152,7 @@ package body Emit is
                           /= No_Symbol
                then
                   --  impl 블록이 준 서브루틴 (§9.4)
-                  M.Call (Link_Symbol
-                            (Check.Impl_Method (Callee, Args.First_Element)));
+                  M.Call (Impl_Symbol (Callee, Args));
                else
                   --  제네릭 인스턴스, 또는 기본 protocol 서브루틴 (§9.3.2)
                   M.Call (Asm_Symbol (Request (Callee, Args)));
@@ -4178,15 +4230,27 @@ package body Emit is
                Next := Next + 1;
             end loop;
             while Next_P <= Proto_Descs.Last_Index loop
-               Emit_Proto_Desc (Proto_Descs (Next_P));
+               declare
+                  D : constant Desc_Request := Proto_Descs (Next_P);
+               begin
+                  Emit_Proto_Desc (D);
+               end;
                Next_P := Next_P + 1;
             end loop;
             while Next_T <= Type_Descs.Last_Index loop
-               Emit_Type_Desc (Type_Descs (Next_T));
+               declare
+                  D : constant Desc_Request := Type_Descs (Next_T);
+               begin
+                  Emit_Type_Desc (D);
+               end;
                Next_T := Next_T + 1;
             end loop;
             while Next_K <= Thunks.Last_Index loop
-               Emit_Thunk (Thunks (Next_K));
+               declare
+                  D : constant Desc_Request := Thunks (Next_K);
+               begin
+                  Emit_Thunk (D);
+               end;
                Next_K := Next_K + 1;
             end loop;
             while Next_D <= Destroy_Types.Last_Index loop

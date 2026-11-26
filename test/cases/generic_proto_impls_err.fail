@@ -1,0 +1,5 @@
+error - this implantation of 'sized' overlaps the one on 'box[ui1]' at test/cases/generic_proto_impls_err.kr on 5:1
+error - the impl(...) parameter list of a protocol impl block shall place no bound upon a parameter at test/cases/generic_proto_impls_err.kr on 6:6
+error - the parameter 'U' has no parameter anchor at test/cases/generic_proto_impls_err.kr on 7:1
+error - 'tag[T]' already implants 'sized' at test/cases/generic_proto_impls_err.kr on 8:1
+error - 'ui1' does not satisfy the bound of 'T' at test/cases/generic_proto_impls_err.kr on 9:9

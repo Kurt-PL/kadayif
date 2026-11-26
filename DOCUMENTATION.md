@@ -94,3 +94,6 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - 제네릭 inherent implantation(§9.1): `impl(T) T`, `impl(T: integer) T`, `impl(T) [T; 3]`처럼 대상이 틀의 인스턴스가 아닌 블록도 받습니다. 대상 타입에 맞춰 보아 매개변수를 정하고 그 bound를 만족할 때 그 타입 위에 있습니다. 두 inherent 블록이 같은 이름을 주면 모호하다고 알립니다. 매개변수마다 parameter anchor가 있어야 합니다.
 - 메서드의 제네릭 인자(§4.10): `c.conv[ui1](3)`처럼 메서드 자신의 매개변수를 줄 수 있고, 앞의 `impl(...)` 매개변수는 receiver에서 추론합니다.
 - bracketed self(§9.2): `&[self]`, `$mut [self]` 같은 self 매개변수는 `self: &[selftype]`입니다. slice 참조나 배열을 receiver로 부르면 원소 타입의 bracketed 메서드를 찾습니다(배열은 먼저 배열 타입 자신의 메서드를 찾습니다). protocol을 거쳐 닿는 bracketed 메서드는 미구현입니다.
+- 제네릭 protocol implantation(§9.1, §9.4): `impl(T) box[T] as P`, `impl(A, B) pair[A, B] as P`를 받습니다. `impl(...)` 매개변수의 bound는 대상 타입 안에서 그 매개변수가 인자로 선 자리의 선언이 거는 bound를 물려받습니다(inherent `impl`도 같습니다). protocol impl의 `impl(...)`에는 bound를 쓸 수 없고, 이미 있는 implantation과 겹치면 오류입니다. 그런 블록의 서브루틴은 인스턴스마다 만듭니다.
+- 제네릭 인스턴스의 타입 디스크립터(§9.5.1): field 3은 매개변수마다 type 디스크립터와 bound의 protocol 디스크립터를 담은 제네릭 인자 벡터를 가리킵니다. 내장 bound를 단 매개변수가 있으면 미구현입니다(산술 디스크립터).
+- protocol 이름은 복합 타입보다 먼저 들이므로 `struct box[T: sized]`가 뒤에 선언된 `sized`를 쓸 수 있습니다.

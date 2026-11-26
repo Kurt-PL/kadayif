@@ -63,6 +63,11 @@ package body Types is
 
    function Get (T : Type_Id) return Type_Rec is (Table (Positive (T)));
 
+   procedure Set_Param (T : Type_Id; R : Type_Rec) is
+   begin
+      Table (Positive (T)) := R;
+   end Set_Param;
+
    function Kind (T : Type_Id) return Type_Kind is
      (if T = No_Type then Ty_Error else Table (Positive (T)).Kind);
 

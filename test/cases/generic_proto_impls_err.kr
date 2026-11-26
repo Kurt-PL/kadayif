@@ -1,0 +1,9 @@
+protocol sized { fn size(&self) -> uaddr; }
+struct box[T] { v: T }
+struct tag[T: sized] { v: T }
+impl box[ui1] as sized { fn size(&self) -> uaddr { return 1; } }
+impl(T) box[T] as sized { fn size(&self) -> uaddr { return 2; } }
+impl(T: sized) tag[T] as sized { fn size(&self) -> uaddr { return 3; } }
+impl(T, U) box[T] as sized { fn size(&self) -> uaddr { return 4; } }
+impl(T) tag[T] as sized { fn size(&self) -> uaddr { return self.v.size(); } }
+fn f(x: tag[ui1]) -> uaddr { return x.size(); }
