@@ -1,0 +1,13 @@
+protocol scale {
+    fn apply[U: integer](&self, u: U) -> U;
+    fn plain(&self) -> uaddr;
+}
+impl ui1 as scale {
+    fn apply(&self, u: ui1) -> ui1 { return u; }
+    fn plain(&self) -> uaddr { return 0; }
+}
+impl ui2 as scale {
+    fn apply[U](&self, u: U) -> U { return u; }
+    fn plain(&self) -> uaddr { return 0; }
+}
+fn f(d: &dyn scale) -> ui1 { return d.apply(1~ui1); }

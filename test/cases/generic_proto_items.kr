@@ -1,0 +1,33 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct box[T] { v: T }
+
+protocol scale {
+    fn factor(&self) -> si8;
+    fn apply[U: integer](&self, u: U) -> U;
+    fn twice[U: integer](&self, u: U) -> U { return self.apply(self.apply(u)); }
+}
+
+impl si8 as scale {
+    fn factor(&self) -> si8 { return *self; }
+    fn apply[V: integer](&self, u: V) -> V { return u * (*self as V); }
+}
+
+impl(T) box[T] as scale {
+    fn factor(&self) -> si8 { return 10; }
+    fn apply[U: integer](&self, u: U) -> U { return u + u; }
+}
+
+fn use_it[T: scale](x: &T) -> si4 { return x.apply(3~si4) + x.twice[si4](1); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let k = 3~si8;
+    show(k.apply(5~si2) as saddr);                  // 15
+    show(k.twice(2~ui1) as saddr);                  // 18
+    let b = box.{ .v = 0~ui1 };
+    show(b.apply(7~si4) as saddr);                  // 14
+    show(use_it(&k) as saddr);                      // 9 + 9 = 18
+    show(use_it(&b) as saddr);                      // 6 + 4 = 10
+    return 0;
+}

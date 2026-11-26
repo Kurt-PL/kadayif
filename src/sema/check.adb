@@ -2215,9 +2215,7 @@ package body Check is
                   Sym : Symbol := Symbols.Get (S);
                   FT  : Type_Rec := Get (Type_Id (Sym.Ty));
                begin
-                  if not FT.Generics.Is_Empty then
-                     Unimplemented (F, "generic protocol items (§9.3)");
-                  end if;
+                  --  selftype이 항목 자신의 매개변수보다 앞선다 (§9.2)
                   FT.Generics.Prepend (Info.Self);
                   Sym.Ty := Natural (Make (FT));
                   Symbols.Table (Positive (S)) := Sym;
@@ -2391,13 +2389,60 @@ package body Check is
                      Img  : String := Image (T) & "_"
                        & Idents.Image (Symbols.Get (P).Name);
                   begin
-                     --  protocol의 선언에서 selftype을 대상 타입으로 바꾼 것과
-                     --  같아야 한다
-                     Decl := Get (Substitute (Make (Decl),
-                                              Type_Vectors.To_Vector
-                                                (PI.Self, 1),
-                                              Type_Vectors.To_Vector
-                                                (T, 1)));
+                     --  protocol의 선언에서 selftype을 대상 타입으로, 항목
+                     --  자신의 매개변수를 impl의 것으로 바꾼 것과 같아야
+                     --  한다 (§9.3 protocol congruence와 같은 비교)
+                     declare
+                        From : Type_Vectors.Vector :=
+                          Type_Vectors.To_Vector (PI.Self, 1);
+                        To   : Type_Vectors.Vector :=
+                          Type_Vectors.To_Vector (T, 1);
+                        Own  : constant Natural :=
+                          Natural (Decl.Generics.Length) - 1;
+                        Base : constant Integer :=
+                          Integer (Mine.Generics.Length) - Own;
+                     begin
+                        if Natural (Mine.Generics.Length)
+                             /= Natural (Gens.Length) + Own
+                        then
+                           Error (F, "'" & Idents.Image (FR.Name) & "' shall"
+                                  & " declare" & Own'Image
+                                  & " generic parameter"
+                                  & (if Own = 1 then "" else "s"));
+                        else
+                           for I in 1 .. Own loop
+                              declare
+                                 A : constant Type_Rec :=
+                                   Get (Decl.Generics (I + 1));
+                                 B : constant Type_Rec :=
+                                   Get (Mine.Generics (Base + I));
+                              begin
+                                 if A.Bound_Integer /= B.Bound_Integer
+                                   or else A.Bound_Numeric /= B.Bound_Numeric
+                                   or else A.Bound_Primitive
+                                             /= B.Bound_Primitive
+                                   or else A.Bound_Copyable
+                                             /= B.Bound_Copyable
+                                   or else A.Bound_Atomic /= B.Bound_Atomic
+                                   or else A.Bound_Transact
+                                             /= B.Bound_Transact
+                                   or else A.Bound_Variadic
+                                             /= B.Bound_Variadic
+                                   or else Type_Vectors."/="
+                                             (A.Protocols, B.Protocols)
+                                 then
+                                    Error (F, "the generic parameter '"
+                                           & Idents.Image (B.Param_Name)
+                                           & "' shall bear the bound the"
+                                           & " protocol declares");
+                                 end if;
+                              end;
+                              From.Append (Decl.Generics (I + 1));
+                              To.Append (Mine.Generics (Base + I));
+                           end loop;
+                        end if;
+                        Decl := Get (Substitute (Make (Decl), From, To));
+                     end;
                      if Type_Vectors."/=" (Mine.Params, Decl.Params)
                        or else Mine.Ret /= Decl.Ret
                        or else Mine.Variadic /= Decl.Variadic
@@ -3846,7 +3891,12 @@ package body Check is
            Protocols (Natural (First)).Methods (Key);
          FT    : constant Type_Rec := Get (Type_Id (Symbols.Get (S).Ty));
       begin
-         if Kind (Base) = Ty_Dyn
+         if Kind (Base) = Ty_Dyn and then Natural (FT.Generics.Length) > 1
+         then
+            Unimplemented (At_N, "invoking generic implanted subroutines"
+                           & " through a protocol type (§9.5.4)");
+            return No_Symbol;
+         elsif Kind (Base) = Ty_Dyn
            and then (FT.Params.Is_Empty
                      or else Kind (FT.Params (1)) /= Ty_Ref
                      or else (for some I in 2 .. Natural (FT.Params.Length) =>
@@ -4968,6 +5018,12 @@ package body Check is
    end Check_Assign_Rest;
 
    --  정수·참조·uaddr 사이의 캐스트
+   function Numeric_Like (T : Type_Id) return Boolean is
+     (Is_Int (T) or else Is_Float (T)
+      or else (Kind (T) = Ty_Param
+               and then (Get (T).Bound_Integer or else Get (T).Bound_Numeric
+                         or else Get (T).Bound_Primitive)));
+
    function Check_Plain_Cast (N : Node_Id; Source, Target : Type_Id)
                               return Type_Id is
    begin
@@ -4998,6 +5054,10 @@ package body Check is
         and then (Is_Int (Target) or else Is_Float (Target))
       then
          --  §6.9.3–§6.9.5
+         return Target;
+      elsif Numeric_Like (Source) and then Numeric_Like (Target) then
+         --  numeric·integer·primitive bound를 단 매개변수: 어느 해석에서도
+         --  수 사이의 cast다 (§6.9, §9.7)
          return Target;
       elsif Kind (Source) in Ty_Ref | Ty_Slice and then Target = Uaddr then
          return Target;

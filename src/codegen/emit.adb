@@ -1704,6 +1704,15 @@ package body Emit is
             Put_Pointer (Sections.Ptr_Data, Proto_Desc (R.T, Natural (Q)));
          end loop;
          for S of Check.Items_Of (R.P) loop
+            if Natural (Types.Get (Type_Id (Symbols.Get (Symbol_Id (S)).Ty))
+                          .Generics.Length) > 1
+            then
+               --  descriptor 참조를 받아 어느 인자로든 도는 진입점이어야
+               --  한다. 이 구현은 인스턴스마다 만들 뿐이다.
+               Unimplemented (No_Node, "protocol descriptors of protocols"
+                              & " with generic implanted subroutines"
+                              & " (§9.5.4)");
+            end if;
             Put_Pointer (Sections.Ptr_Data,
                          Asm_Symbol (Thunk (R.T, R.P, Symbol_Id (S))));
          end loop;
