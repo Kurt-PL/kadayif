@@ -236,6 +236,8 @@ package body Emit is
    --  문을 담은 구성을 값으로 평가할 때 살아 있는 임시값을 내려 둘 곳
    Spill_Slots  : Slot_Maps.Map;
    Destroy_Types : Types.Type_Vectors.Vector;
+   --  부동소수점 나머지 보조 루틴이 필요한 타입 (§6.5.4)
+   Frem_Types    : Types.Type_Vectors.Vector;
 
    function Allocate_Slot (Size, Align : Natural) return Natural is
    begin
@@ -893,6 +895,178 @@ package body Emit is
            when P_Slash_Pipe_Eq => P_Slash_Pipe,
            when others          => Op);
 
+      function Frem_Label (T : Type_Id) return String is
+        ("kfrem_" & Img (Types.Get (T).Exp_Bits) & "_"
+         & Img (Types.Get (T).Sig_Bits));
+
+      --  ISO/IEC 60559 remainder를 정수 가수로 정확히 (§6.5.4). x0, x1에
+      --  두 값의 비트를 받아 x0에 결과 비트를 돌려준다. Temp 0 .. 6을 쓴다.
+      procedure Emit_Frem (T : Type_Id) is
+         use Interfaces;
+         E     : constant Natural := Types.Get (T).Exp_Bits;
+         S     : constant Natural := Types.Get (T).Sig_Bits;
+         Sig   : constant Unsigned_64 := Shift_Left (1, S) - 1;
+         Hid   : constant Unsigned_64 := Shift_Left (1, S);
+         Emax  : constant Unsigned_64 := Shift_Left (1, E) - 1;
+         Sign  : constant Unsigned_64 := Shift_Left (1, E + S);
+         A     : constant Temp := 0;   --  a의 비트, 나중에는 결과의 부호
+         X     : constant Temp := 1;   --  잠깐 쓰는 값
+         EA    : constant Temp := 2;
+         EB    : constant Temp := 3;
+         MA    : constant Temp := 4;
+         MB    : constant Temp := 5;
+         Q     : constant Temp := 6;   --  b의 비트, 나중에는 몫의 홀짝
+         Nan, Ret_A, Done, Zero : constant Label := M.New_Label;
+
+         procedure Imm (R : Temp; V : Unsigned_64) is
+         begin
+            M.Load_Immediate (R, V);
+         end Imm;
+
+         --  M을 숨은 비트가 서도록 펴고 E를 맞춘다 (E = 0이면 subnormal)
+         procedure Unpack (Bits, Ex, Ma : Temp) is
+            Normal, Loop_L, Out_L : constant Label := M.New_Label;
+         begin
+            Imm (X, Unsigned_64 (S));
+            M.Arith (Shift_Right_Logical, Ex, Bits, X, Word);
+            Imm (X, Emax);
+            M.Arith (Bit_And, Ex, Ex, X, Word);
+            Imm (X, Sig);
+            M.Arith (Bit_And, Ma, Bits, X, Word);
+            M.Test_And_Branch (Ex, 0, False, Normal);
+            Imm (Ex, 1);
+            M.Place (Loop_L);
+            Imm (X, Hid);
+            M.Arith (Bit_And, X, Ma, X, Word);
+            M.Test_And_Branch (X, 0, False, Out_L);
+            Imm (X, 1);
+            M.Arith (Shift_Left, Ma, Ma, X, Word);
+            M.Arith (Sub, Ex, Ex, X, Word);
+            M.Jump (Loop_L);
+            M.Place (Normal);
+            Imm (X, Hid);
+            M.Arith (Bit_Or, Ma, Ma, X, Word);
+            M.Place (Out_L);
+         end Unpack;
+      begin
+         M.Begin_Function (Asm_Symbol (Frem_Label (T)), Global => False,
+                           Frame_Size => 0);
+         M.Move_From_Argument (A, 0);
+         M.Move_From_Argument (Q, 1);
+         --  a가 NaN이나 무한, b가 NaN이나 0이면 NaN (§5.4.4)
+         Imm (X, Sign - 1);
+         M.Arith (Bit_And, EA, A, X, Word);
+         M.Arith (Bit_And, EB, Q, X, Word);
+         Imm (X, Emax * Hid);
+         M.Compare_And_Branch (EA, X, Hs, Nan);
+         M.Compare_And_Branch (EB, X, Hi, Nan);
+         M.Test_And_Branch (EB, 0, True, Nan);
+         --  b가 무한이거나 a가 0이면 a
+         M.Compare_And_Branch (EB, X, Eq, Ret_A);
+         M.Test_And_Branch (EA, 0, True, Ret_A);
+         Unpack (Q, EB, MB);
+         Unpack (A, EA, MA);
+         --  |a| < |b|/2면 a, 지수가 하나 차이면 b를 한 칸 끌어 맞춘다
+         Imm (X, 1);
+         M.Arith (Add, X, EA, X, Word);
+         M.Compare_And_Branch (EB, X, Gt, Ret_A);
+         declare
+            Same : constant Label := M.New_Label;
+         begin
+            M.Compare_And_Branch (EB, X, Ne, Same);
+            Imm (X, 1);
+            M.Arith (Shift_Left, MB, MB, X, Word);
+            M.Move (EB, EA);
+            M.Place (Same);
+         end;
+         --  긴 나눗셈: 지수가 같아질 때까지 빼고 민다
+         declare
+            Loop_L, Out_L, No_Sub : constant Label := M.New_Label;
+         begin
+            M.Place (Loop_L);
+            M.Compare_And_Branch (EA, EB, Le, Out_L);
+            M.Compare_And_Branch (MA, MB, Lo, No_Sub);
+            M.Arith (Sub, MA, MA, MB, Word);
+            M.Place (No_Sub);
+            Imm (X, 1);
+            M.Arith (Shift_Left, MA, MA, X, Word);
+            M.Arith (Sub, EA, EA, X, Word);
+            M.Jump (Loop_L);
+            M.Place (Out_L);
+         end;
+         declare
+            No_Sub : constant Label := M.New_Label;
+         begin
+            Imm (Q, 0);
+            M.Compare_And_Branch (MA, MB, Lo, No_Sub);
+            M.Arith (Sub, MA, MA, MB, Word);
+            Imm (Q, 1);
+            M.Place (No_Sub);
+         end;
+         --  가장 가까운 정수 몫으로 (동률은 짝수): 2r > b 또는 2r = b이고
+         --  몫이 홀수면 r := b - r, 부호를 뒤집는다
+         Imm (X, Sign);
+         M.Arith (Bit_And, A, A, X, Word);
+         declare
+            Keep, Flip : constant Label := M.New_Label;
+         begin
+            Imm (X, 1);
+            M.Arith (Shift_Left, X, MA, X, Word);
+            M.Compare_And_Branch (X, MB, Hi, Flip);
+            M.Compare_And_Branch (X, MB, Ne, Keep);
+            M.Test_And_Branch (Q, 0, True, Keep);
+            M.Place (Flip);
+            M.Arith (Sub, MA, MB, MA, Word);
+            Imm (X, Sign);
+            M.Arith (Bit_Xor, A, A, X, Word);
+            M.Place (Keep);
+         end;
+         M.Test_And_Branch (MA, 0, True, Zero);
+         --  다시 펴서 싼다
+         declare
+            Loop_L, Out_L, Sub_L : constant Label := M.New_Label;
+         begin
+            M.Place (Loop_L);
+            Imm (X, Hid);
+            M.Arith (Bit_And, X, MA, X, Word);
+            M.Test_And_Branch (X, 0, False, Out_L);
+            Imm (X, 1);
+            M.Arith (Shift_Left, MA, MA, X, Word);
+            M.Arith (Sub, EB, EB, X, Word);
+            M.Jump (Loop_L);
+            M.Place (Out_L);
+            Imm (X, 1);
+            M.Compare_And_Branch (EB, X, Lt, Sub_L);
+            Imm (X, Unsigned_64 (S));
+            M.Arith (Shift_Left, EB, EB, X, Word);
+            M.Arith (Bit_Or, A, A, EB, Word);
+            Imm (X, Sig);
+            M.Arith (Bit_And, MA, MA, X, Word);
+            M.Arith (Bit_Or, A, A, MA, Word);
+            M.Jump (Zero);
+            --  subnormal: 1 - e만큼 내린다 (나머지는 정확하다)
+            M.Place (Sub_L);
+            M.Arith (Sub, X, X, EB, Word);
+            M.Arith (Shift_Right_Logical, MA, MA, X, Word);
+            M.Arith (Bit_Or, A, A, MA, Word);
+         end;
+         M.Place (Zero);
+         M.Move_To_Result (A);
+         M.Jump (Done);
+         M.Place (Ret_A);
+         M.Move_To_Result (A);
+         M.Jump (Done);
+         M.Place (Nan);
+         M.Arith (Bit_Xor, A, A, Q, Word);
+         Imm (X, Sign);
+         M.Arith (Bit_And, A, A, X, Word);
+         Imm (X, Emax * Hid + Shift_Left (1, S - 1));
+         M.Arith (Bit_Or, A, A, X, Word);
+         M.Move_To_Result (A);
+         M.Place (Done);
+         M.End_Function;
+      end Emit_Frem;
+
       --  R := R Op (R + 1). T는 스칼라 타입이다. R + 2, R + 3을 쓴다.
       procedure Binary_Op (Op0 : Token_Kind; T : Type_Id; R : Temp;
                            At_N : Node_Id)
@@ -905,9 +1079,22 @@ package body Emit is
       begin
          Check_Temp (At_N, Y);
          if Is_Float (T) then
-            if Op not in P_Plus | P_Minus | P_Star | P_Slash then
-               Unimplemented (At_N, "the remainder of floating radix point"
-                              & " numbers (§6.5.4)");
+            if Op = P_Percent then
+               --  보조 루틴을 부른다
+               if not Frem_Types.Contains (T) then
+                  Frem_Types.Append (T);
+               end if;
+               for K in 0 .. Integer (R) - 1 loop
+                  M.Save_Temp (Temp (K));
+               end loop;
+               M.Move_To_Argument (0, R);
+               M.Move_To_Argument (1, R + 1);
+               M.Call (Asm_Symbol (Frem_Label (T)));
+               M.Move_From_Result (R);
+               for K in reverse 0 .. Integer (R) - 1 loop
+                  M.Restore_Temp (Temp (K));
+               end loop;
+               return;
             end if;
             Float_Op (Arith_Of (Op), T, R, At_N);
             return;
@@ -4268,7 +4455,7 @@ package body Emit is
          end if;
       end loop;
       declare
-         Next, Next_T, Next_P, Next_K, Next_D : Positive := 1;
+         Next, Next_T, Next_P, Next_K, Next_D, Next_F : Positive := 1;
       begin
          loop
             while Next <= Instances.Last_Index loop
@@ -4332,7 +4519,12 @@ package body Emit is
                end;
                Next_D := Next_D + 1;
             end loop;
+            while Next_F <= Frem_Types.Last_Index loop
+               Emit_Frem (Frem_Types (Next_F));
+               Next_F := Next_F + 1;
+            end loop;
             exit when Next > Instances.Last_Index
+              and then Next_F > Frem_Types.Last_Index
               and then Next_P > Proto_Descs.Last_Index
               and then Next_T > Type_Descs.Last_Index
               and then Next_K > Thunks.Last_Index

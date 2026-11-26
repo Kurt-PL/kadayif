@@ -5060,12 +5060,9 @@ package body Check is
                       else No_Type);
             if (Is_Float (L) or else Numeric (L))
               and then R.Op in P_Plus | P_Minus | P_Star | P_Slash
+                             | P_Percent
             then
                return L;
-            elsif Is_Float (L) and then R.Op = P_Percent then
-               Unimplemented (N, "the remainder of floating radix point"
-                              & " numbers (§6.5.4)");
-               return Error_Type;
             elsif Kind (L) /= Ty_Error and then not Int_Like (L) then
                Error (N, "operands of '" & Spelling (R.Op)
                       & "' shall be integers");
