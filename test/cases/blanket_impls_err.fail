@@ -1,0 +1,6 @@
+error - the parameter 'U' has no parameter anchor at test/cases/blanket_impls_err.kr on 5:1
+error - the invocation of 'name' is ambiguous: two inherent impl blocks on 'cell' provide it at test/cases/blanket_impls_err.kr on 8:14
+error - 'cell' has no method 'twice' at test/cases/blanket_impls_err.kr on 9:14
+error - 'conv' takes 1 generic arguments, given 2 at test/cases/blanket_impls_err.kr on 10:29
+error - 'cell' does not satisfy the bound of 'U' at test/cases/blanket_impls_err.kr on 11:25
+error - 'name' is ambiguous: two inherent impl blocks on 'cell' provide it at test/cases/blanket_impls_err.kr on 12:13

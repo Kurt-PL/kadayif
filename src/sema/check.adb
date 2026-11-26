@@ -73,6 +73,17 @@ package body Check is
    Qual_Selves : Qual_Maps.Map;
    --  impl의 상수에 주석이 없을 때 protocol이 정한 타입
    Const_Expected : Qual_Maps.Map;
+
+   --  대상 타입이 인스턴스가 아닌 제네릭 inherent impl (impl(T) T,
+   --  impl(T) &T, …): 항목은 Impl_Items의 Item_Key (Target, 이름)에 (§9.1)
+   type Blanket is record
+      Target   : Type_Id;
+      Generics : Type_Vectors.Vector;
+   end record;
+   package Blanket_Vectors is new Ada.Containers.Vectors (Positive, Blanket);
+   Blankets : Blanket_Vectors.Vector;
+   --  T::item 경로에서 그 T (impl 매개변수를 정한다)
+   Path_Selves : Qual_Maps.Map;
    package Protocol_Maps is new Ada.Containers.Ordered_Maps
      (Natural, Protocol_Info);
    Protocols : Protocol_Maps.Map;
@@ -551,6 +562,40 @@ package body Check is
             null;
       end case;
    end Unify;
+
+   --  T 위에 있는 제네릭 inherent impl 중 Name을 주는 것 (§9.1): 없으면
+   --  No_Symbol, 둘 이상이면 Ambiguous
+   function Blanket_Item (T : Type_Id; Name : Idents.Ident;
+                          Ambiguous : out Boolean) return Symbol_Id
+   is
+      Found : Symbol_Id := No_Symbol;
+   begin
+      Ambiguous := False;
+      if Kind (T) = Ty_Error then
+         return No_Symbol;
+      end if;
+      for B of Blankets loop
+         if Impl_Items.Contains (Item_Key (B.Target, Name)) then
+            declare
+               Args : Type_Vectors.Vector;
+            begin
+               Args.Append (No_Type, B.Generics.Length);
+               Unify (B.Target, T, B.Generics, Args);
+               if (for all A of Args => A /= No_Type)
+                 and then Substitute (B.Target, B.Generics, Args) = T
+                 and then (for all I in 1 .. Natural (Args.Length) =>
+                             Satisfies (Args (I), B.Generics (I)))
+               then
+                  if Found /= No_Symbol then
+                     Ambiguous := True;
+                  end if;
+                  Found := Impl_Items (Item_Key (B.Target, Name));
+               end if;
+            end;
+         end if;
+      end loop;
+      return Found;
+   end Blanket_Item;
 
    --  제네릭 서브루틴을 부르는 호출의 인자 (emit이 인스턴스를 만든다)
    package Instance_Maps is new Ada.Containers.Ordered_Maps
@@ -2411,9 +2456,23 @@ package body Check is
                        and then (Kind (T0) /= Ty_Composite or else T = T0)
                        and then Kind (T0) /= Ty_Error
                      then
-                        Unimplemented (N, "generic implantations on types"
-                                       & " other than an instantiation"
-                                       & " (§9.1)");
+                        --  impl(T) T 같은 것: 맞춰 보아 그 타입 위에 있다
+                        declare
+                           Probe : Type_Vectors.Vector;
+                        begin
+                           Probe.Append (No_Type, Impl_Generics.Length);
+                           Unify (T0, T0, Impl_Generics, Probe);
+                           for I in 1 .. Natural (Impl_Generics.Length) loop
+                              if Probe (I) = No_Type then
+                                 Error (N, "the parameter '"
+                                        & Idents.Image
+                                            (Get (Impl_Generics (I))
+                                               .Param_Name)
+                                        & "' has no parameter anchor");
+                              end if;
+                           end loop;
+                        end;
+                        Blankets.Append (Blanket'(T0, Impl_Generics));
                      end if;
                      Nodes (Positive (N)).Ty := Natural (T0);
                      Current_Selftype := T0;
@@ -2952,6 +3011,30 @@ package body Check is
          return (others => <>);
       end Not_Found;
 
+      --  T::Name이 implanted item이면 그 심볼, 없으면 No_Symbol (§9.2.1).
+      --  inherent impl 둘이 주면 알리고 Ambiguous.
+      Ambiguous : Boolean := False;
+      function Implanted (T : Type_Id; Name : Idents.Ident) return Symbol_Id
+      is
+         B : constant Symbol_Id := Blanket_Item (T, Name, Ambiguous);
+      begin
+         if Ambiguous or else (B /= No_Symbol
+                               and then Impl_Items.Contains
+                                          (Item_Key (T, Name)))
+         then
+            Ambiguous := True;
+            Error (N, "'" & Idents.Image (Name) & "' is ambiguous: two"
+                   & " inherent impl blocks on " & Quote (T) & " provide it");
+            return No_Symbol;
+         elsif Impl_Items.Contains (Item_Key (T, Name)) then
+            return Impl_Items (Item_Key (T, Name));
+         elsif B /= No_Symbol then
+            Path_Selves.Include (N, T);
+            return B;
+         end if;
+         return No_Symbol;
+      end Implanted;
+
    begin
       if First.Kind = N_Qual_Segment then
          --  (T impl P)::item (§9.2.1): P만 선언한 것으로 찾는다
@@ -3042,10 +3125,13 @@ package body Check is
          begin
             if Count = 1 then
                return (V_Type, No_Symbol, T, 0);
-            elsif Impl_Items.Contains (Item_Key (T, Seg (2).Name)) then
-               S := Impl_Items (Item_Key (T, Seg (2).Name));
+            end if;
+            S := Implanted (T, Seg (2).Name);
+            if S /= No_Symbol then
                Nodes (Positive (N)).Sym := Natural (S);
                return (V_Symbol, S, No_Type, 0);
+            elsif Ambiguous then
+               return Result;
             elsif Is_Variant (T) and then Kind (T) = Ty_Composite then
                for V in Info (T).Variants.First_Index
                         .. Info (T).Variants.Last_Index
@@ -3080,14 +3166,15 @@ package body Check is
             return Result;
          elsif Builtin (Name) /= No_Type and then Count = 1 then
             return (V_Type, No_Symbol, Builtin (Name), 0);
-         elsif Builtin (Name) /= No_Type and then Count = 2
-           and then Impl_Items.Contains
-                      (Item_Key (Builtin (Name), Seg (2).Name))
-         then
+         elsif Builtin (Name) /= No_Type and then Count = 2 then
             --  Type::item (§9.2.1)
-            S := Impl_Items (Item_Key (Builtin (Name), Seg (2).Name));
-            Nodes (Positive (N)).Sym := Natural (S);
-            return (V_Symbol, S, No_Type, 0);
+            S := Implanted (Builtin (Name), Seg (2).Name);
+            if S /= No_Symbol then
+               Nodes (Positive (N)).Sym := Natural (S);
+               return (V_Symbol, S, No_Type, 0);
+            elsif Ambiguous then
+               return Result;
+            end if;
          end if;
          return Not_Found (First.Name);
       end if;
@@ -3105,10 +3192,22 @@ package body Check is
                begin
                   if I = Count
                     and then Impl_Items.Contains (Item_Key (T, Seg (I).Name))
+                    and then not (Seg (1).List.Count = 0
+                                  and then Blanket_Item
+                                    (T, Seg (I).Name, Ambiguous) /= No_Symbol)
                   then
                      S := Impl_Items (Item_Key (T, Seg (I).Name));
                      Nodes (Positive (N)).Sym := Natural (S);
                      return (V_Symbol, S, No_Type, 0);
+                  end if;
+                  if I = Count and then Seg (1).List.Count = 0 then
+                     S := Implanted (T, Seg (I).Name);
+                     if S /= No_Symbol then
+                        Nodes (Positive (N)).Sym := Natural (S);
+                        return (V_Symbol, S, No_Type, 0);
+                     elsif Ambiguous then
+                        return Result;
+                     end if;
                   end if;
                   if I = Count and then Is_Variant (T) then
                      for V in Info (T).Variants.First_Index
@@ -3290,6 +3389,11 @@ package body Check is
       Last   : constant Node :=
         (if Path = No_Node then (others => <>)
          else Get (Item (Get (Path).List, Get (Path).List.Count)));
+      --  e.m[T…](…): 메서드 자신의 매개변수만 준다, 앞의 impl 매개변수는
+      --  receiver에서 추론한다 (§4.10)
+      Given  : constant List_Id :=
+        (if Path = No_Node and then Kind (R.A) = N_Name
+         then Get (R.A).List else Last.List);
    begin
       if R.List.Count /= Params then
          Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
@@ -3298,7 +3402,35 @@ package body Check is
                 & R.List.Count'Image);
          return Error_Type;
       end if;
-      if Last.List.Count > 0 then
+      if Path = No_Node and then Given.Count > 0 then
+         if Given.Count > Natural (Ps.Length) then
+            Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+                   & Ps.Length'Image & " generic arguments, given"
+                   & Given.Count'Image);
+            return Error_Type;
+         end if;
+         Args.Append
+           (No_Type, Ps.Length - Ada.Containers.Count_Type (Given.Count));
+         for I in 1 .. Given.Count loop
+            Args.Append (Resolve_Type (Item (Given, I)));
+         end loop;
+         for I in 1 .. Params loop
+            if Is_Open (Fn.Params (I))
+              and then not Undetermined (Item (R.List, I))
+            then
+               Unify (Fn.Params (I), Check_Expr (Item (R.List, I), No_Type),
+                      Ps, Args);
+            end if;
+         end loop;
+         for I in 1 .. Natural (Ps.Length) loop
+            if Args (I) = No_Type then
+               Error (N, "the generic argument for '"
+                      & Idents.Image (Get (Ps (I)).Param_Name)
+                      & "' cannot be inferred here");
+               return Error_Type;
+            end if;
+         end loop;
+      elsif Last.List.Count > 0 then
          for I in 1 .. Last.List.Count loop
             Args.Append (Resolve_Type (Item (Last.List, I)));
          end loop;
@@ -3310,6 +3442,11 @@ package body Check is
          end if;
       else
          Args.Append (No_Type, Ps.Length);
+         if Path /= No_Node and then Path_Selves.Contains (R.A)
+           and then Impl_Targets.Contains (Natural (S))
+         then
+            Unify (Impl_Targets (Natural (S)), Path_Selves (R.A), Ps, Args);
+         end if;
          --  Type[args]::item: 타입의 인자에서 impl의 매개변수를 정한다
          if Path /= No_Node and then Get (Path).List.Count >= 2
            and then Impl_Targets.Contains (Natural (S))
@@ -3484,16 +3621,34 @@ package body Check is
         (if Impl_Items.Contains (Item_Key (Base, F.Name))
          then Item_Key (Base, F.Name)
          else Item_Key (Template_Of (Base), F.Name));
+      Blanket_S : Symbol_Id := No_Symbol;
    begin
       --  실패하면 피호출 식은 오류 타입으로 남긴다
       Set_Type (R.A, Error_Type);
       if Kind (RT) = Ty_Error then
          return Error_Type;
       end if;
+      if not Qual then
+         --  inherent impl이 둘 이상 주면 모호하다 (§9.2.1)
+         declare
+            Amb : Boolean;
+            B   : constant Symbol_Id := Blanket_Item (Base, F.Name, Amb);
+         begin
+            if Amb or else (B /= No_Symbol and then Impl_Items.Contains (Key))
+            then
+               Error (R.A, "the invocation of '" & Idents.Image (F.Name)
+                      & "' is ambiguous: two inherent impl blocks on "
+                      & Quote (Base) & " provide it");
+               return Error_Type;
+            end if;
+            Blanket_S := B;
+         end;
+      end if;
       declare
          S      : constant Symbol_Id :=
            (if Qual then Qualified_Method (F.A, F.Name)
             elsif Impl_Items.Contains (Key) then Impl_Items (Key)
+            elsif Blanket_S /= No_Symbol then Blanket_S
             else Protocol_Method (Base, F.Name, R.A));
       begin
          if S = No_Symbol then
@@ -3504,6 +3659,7 @@ package body Check is
          S      : constant Symbol_Id :=
            (if Qual then Qualified_Method (F.A, F.Name, Report => False)
             elsif Impl_Items.Contains (Key) then Impl_Items (Key)
+            elsif Blanket_S /= No_Symbol then Blanket_S
             else Protocol_Method (Base, F.Name, R.A));
          Decl   : constant Node := Get (Node_Id (Symbols.Get (S).Decl));
          FT     : constant Type_Id := Type_Id (Symbols.Get (S).Ty);

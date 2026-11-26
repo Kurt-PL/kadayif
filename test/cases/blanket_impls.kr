@@ -1,0 +1,38 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct cell { v: ui4 }
+
+impl(T) T {
+    fn same(&self) -> &selftype { return self; }
+    fn width() -> uaddr { return 1; }
+}
+
+impl(T: integer) T {
+    fn twice(self) -> selftype { return self + self; }
+}
+
+impl(T) [T; 3] {
+    fn count(&self) -> uaddr { return 3; }
+}
+
+impl cell {
+    fn conv[U: integer](&self, u: U) -> U { return u + u; }
+}
+
+fn via[U: integer](x: U) -> U { return x.twice(); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = 7~ui1;
+    show(*x.same() as saddr);                 // 7
+    let c = cell.{ .v = 5 };
+    show(c.same().v as saddr);                // 5
+    show(21~si4.twice() as saddr);            // 42
+    show(via(-4~si2) as saddr);               // -8
+    show(ui4::width() as saddr);              // 1
+    let a = [9~ui2, 8, 7];
+    show(a.count() as saddr);                 // 3
+    show(c.conv[ui1](3) as saddr);            // 6
+    show(c.conv(10~si8) as saddr);            // 20
+    return 0;
+}

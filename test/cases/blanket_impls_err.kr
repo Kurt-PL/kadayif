@@ -1,0 +1,13 @@
+struct cell { v: ui4 }
+impl(T) T { fn name(&self) -> uaddr { return 1; } }
+impl cell { fn name(&self) -> uaddr { return 2; } }
+impl(T: integer) T { fn twice(self) -> selftype { return self + self; } }
+impl(T, U) T { fn odd(&self) {} }
+impl cell { fn conv[U: integer](&self, u: U) -> U { return u; } }
+fn f(c: cell) {
+    let a = c.name();
+    let b = c.twice();
+    let d = c.conv[ui1, ui2](1);
+    let e = c.conv[cell](c);
+    let g = cell::name(&c);
+}

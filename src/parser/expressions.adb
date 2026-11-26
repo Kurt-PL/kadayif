@@ -377,7 +377,23 @@ package body Expressions is
                      N.Name := Take_Ident;
                   end if;
                   if Peek = P_LBracket then
-                     Unimplemented ("generic arguments on a method (§4.10)");
+                     --  e.m[T, …](args) (§6.3.3, §4.10): 타입 인자는 List
+                     declare
+                        Args : Id_Vectors.Vector;
+                     begin
+                        Advance;
+                        loop
+                           Args.Append (Declarations.Parse_Type);
+                           exit when not Skip (P_Comma)
+                             or else Peek = P_RBracket;
+                        end loop;
+                        Expect (P_RBracket);
+                        N.List := Make_List (Args);
+                        if Peek /= P_LParen then
+                           Fail ("expected '(' after the generic arguments"
+                                 & " of a method");
+                        end if;
+                     end;
                   end if;
                   --  e.m(args)는 메서드 호출 (§6.3.3): 뒤의 '('가 호출로
                   --  만든다
