@@ -165,7 +165,10 @@ package AST is
       F_Target,      --  express나 값 있는 break가 겨누는 구성 (§7.7, §7.8)
       F_Paren,       --  괄호로 감쌌다: (e.f)(x)는 메서드 호출이 아니다
       F_Const,       --  N_Static: const 선언 (§4.4)
-      F_Local);      --  블록 안에 나온 항목 (§4.1)
+      F_Local,       --  블록 안에 나온 항목 (§4.1)
+      F_Inline,      --  #inline (§4.15)
+      F_No_Inline,   --  #no_inline
+      F_Symbol);     --  #symbol: 외부 이름은 Name2_Text (§4.16)
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 
@@ -186,6 +189,8 @@ package AST is
       Ty    : Natural := 0;  --  Types.Type_Id
       Sym   : Natural := 0;  --  Symbols.Symbol_Id
       Index : Natural := 0;  --  N_Pat_Field: 필드 번호 (검사가 채운다)
+      --  #symbol의 외부 이름 (§4.16)
+      Symbol_Text : Ada.Strings.Unbounded.Unbounded_String;
    end record;
 
    package Node_Vectors is new Ada.Containers.Vectors (Positive, Node);

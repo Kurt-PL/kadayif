@@ -2,7 +2,9 @@ with Ada.Strings.Unbounded;
 with Expressions;
 with Idents;
 with Parser;
+with Diagnostics;
 with Scanner;
+with Source_Map;
 with Statements;
 with Tokens;
 
@@ -478,6 +480,90 @@ package body Declarations is
       return Add (N);
    end Parse_Subroutine;
 
+   --  item_decoration (§4.15–§4.17): 장식을 모아 뒤따르는 항목에 붙인다.
+   --  annotation은 뜻을 붙이지 않는다.
+   type Decorations is record
+      Inline, No_Inline, Has_Symbol : Boolean := False;
+      Symbol : Ada.Strings.Unbounded.Unbounded_String;
+      Pos    : Source_Map.Source_Pos;
+      Any    : Boolean := False;
+   end record;
+
+   function Parse_Decorations return Decorations is
+      D : Decorations;
+   begin
+      D.Pos := Fresh (N_None).Pos;
+      loop
+         case Peek is
+            when T_Annotation =>
+               Advance;
+            when D_Inline =>
+               if D.Inline then
+                  Fail ("'#inline' stands at most once upon an item");
+               end if;
+               D.Inline := True;
+               Advance;
+            when D_No_Inline =>
+               if D.No_Inline then
+                  Fail ("'#no_inline' stands at most once upon an item");
+               end if;
+               D.No_Inline := True;
+               Advance;
+            when D_Symbol =>
+               if D.Has_Symbol then
+                  Fail ("'#symbol' stands at most once upon an item");
+               end if;
+               Advance;
+               if Peek not in T_String | T_Raw_String then
+                  Fail ("expected the external name");
+               end if;
+               D.Has_Symbol := True;
+               D.Symbol := Ada.Strings.Unbounded.To_Unbounded_String
+                 (Scanner.Literal_Content (Source, Current));
+               Advance;
+            when others =>
+               exit;
+         end case;
+         D.Any := True;
+      end loop;
+      return D;
+   end Parse_Decorations;
+
+   --  장식을 항목에 붙이고 붙일 수 없는 곳이면 알린다 (§4.15, §4.16)
+   procedure Decorate (It : Node_Id; D : Decorations) is
+      N : Node := Nodes (Positive (It));
+   begin
+      if not D.Any then
+         return;
+      end if;
+      if (D.Inline or else D.No_Inline)
+        and then (N.Kind /= N_Fn or else N.B = No_Node)
+      then
+         Diagnostics.Error
+           (D.Pos, "'#inline' and '#no_inline' stand only upon a subroutine"
+            & " definition");
+      elsif D.Inline and then D.No_Inline then
+         Diagnostics.Error
+           (D.Pos, "'#inline' and '#no_inline' shall not both stand upon"
+            & " one subroutine");
+      end if;
+      if D.Has_Symbol and then N.Kind not in N_Fn | N_Static then
+         Diagnostics.Error
+           (D.Pos, "'#symbol' stands only upon a subroutine or a static"
+            & " declaration");
+      elsif D.Has_Symbol and then N.Kind = N_Static
+        and then N.Flags (F_Const)
+      then
+         Diagnostics.Error
+           (D.Pos, "'#symbol' shall not stand upon a constant");
+      end if;
+      N.Flags (F_Inline) := D.Inline;
+      N.Flags (F_No_Inline) := D.No_Inline;
+      N.Flags (F_Symbol) := D.Has_Symbol;
+      N.Symbol_Text := D.Symbol;
+      Nodes (Positive (It)) := N;
+   end Decorate;
+
    --  dyn_decl (§10.5)
    function Parse_Extern return Node_Id is
       N     : Node := Fresh (N_Extern);
@@ -494,16 +580,21 @@ package body Declarations is
       N.Name := Take_Ident;
       Expect (P_LBrace);
       while Peek /= P_RBrace loop
-         if Peek in D_Symbol | D_Inline | D_No_Inline | T_Annotation then
-            Unimplemented ("item decorations (§4.15, §4.16, §4.17)");
-         end if;
          declare
+            D   : constant Decorations := Parse_Decorations;
             Pub : constant Boolean := Skip (K_Pub);
          begin
             if Peek = K_Static then
                Unimplemented ("#extern static declarations (§10.5)");
             end if;
             Items.Append (Parse_Subroutine (Is_Proto => True, Pub => Pub));
+            if D.Inline or else D.No_Inline then
+               Diagnostics.Error
+                 (D.Pos, "'#inline' and '#no_inline' stand only upon a"
+                  & " subroutine definition");
+            end if;
+            Decorate (Items.Last_Element,
+                      (D with delta Inline => False, No_Inline => False));
          end;
       end loop;
       Expect (P_RBrace);
@@ -758,11 +849,19 @@ package body Declarations is
       return Add (N);
    end Parse_Variant_Type;
 
+   function Parse_Undecorated return Node_Id;
+
    function Parse_Item return Node_Id is
+      D : constant Decorations := Parse_Decorations;
+      N : constant Node_Id := Parse_Undecorated;
+   begin
+      Decorate (N, D);
+      return N;
+   end Parse_Item;
+
+   function Parse_Undecorated return Node_Id is
    begin
       case Peek is
-         when D_Symbol | D_Inline | D_No_Inline | T_Annotation =>
-            Unimplemented ("item decorations (§4.15, §4.16, §4.17)");
          when D_Extern =>
             return Parse_Extern;
          when D_Add =>
@@ -1141,6 +1240,6 @@ package body Declarations is
                Fail ("expected item");
          end case;
       end;
-   end Parse_Item;
+   end Parse_Undecorated;
 
 end Declarations;

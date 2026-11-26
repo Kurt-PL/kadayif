@@ -1,0 +1,2 @@
+error - the external name 'dup' is carried by another definition at test/cases/symbols_err.kr on 4:1
+error - the external name 'x' is carried by another definition at test/cases/symbols_err.kr on 7:1

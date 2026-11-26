@@ -1,0 +1,7 @@
+#inline
+struct s { x: si4 }
+#inline
+#no_inline
+fn both() {}
+#symbol "limit"
+const limit: si4 = 1~si4;

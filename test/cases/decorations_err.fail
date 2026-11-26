@@ -1,0 +1,3 @@
+error - '#inline' and '#no_inline' stand only upon a subroutine definition at test/cases/decorations_err.kr on 1:1
+error - '#inline' and '#no_inline' shall not both stand upon one subroutine at test/cases/decorations_err.kr on 3:1
+error - '#symbol' shall not stand upon a constant at test/cases/decorations_err.kr on 6:1

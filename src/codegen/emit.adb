@@ -296,8 +296,15 @@ package body Emit is
         (Get (N).Kind = N_Name and then Get (N).Sym /= 0
          and then Symbols.Get (Symbol_Id (Get (N).Sym)).Kind = Sym_Static);
 
+      --  외부 이름이 있으면 그것 (§4.2.2, §4.16)
       function Static_Label (Sym : Natural) return String is
-        (Data_Label ("kstatic" & Img (Sym)));
+        (if Length (Symbols.Get (Symbol_Id (Sym)).Link_Name) > 0
+         then Asm_Symbol (To_String (Symbols.Get (Symbol_Id (Sym)).Link_Name))
+         else Data_Label ("kstatic" & Img (Sym)));
+
+      function Static_Global (Sym : Natural) return Boolean is
+        (Sym /= 0
+         and then Length (Symbols.Get (Symbol_Id (Sym)).Link_Name) > 0);
 
       --  번역 시점 평가의 뿌리가 담기는 곳 (§6.11)
       function Root_Label (N : Node_Id) return String is
@@ -3807,7 +3814,8 @@ package body Emit is
              else Link_Symbol (Symbol_Id (Rec.Sym))),
             Global     => Label = ""
                           and then (Rec.Flags (F_Extern)
-                                    or else Rec.Flags (F_Pub)),
+                                    or else Rec.Flags (F_Pub)
+                                    or else Rec.Flags (F_Symbol)),
             Frame_Size => KSA.Round_Up (Frame_Top, 16));
          if Indirect then
             M.Store_Incoming (8, Result_Slot, Word);
@@ -3888,7 +3896,9 @@ package body Emit is
             Sections.Append (Obj, Where, 0);
          end loop;
          Sections.Define (Obj, Root_Label (N), Where,
-                          Sections.Size (Obj, Where), False);
+                          Sections.Size (Obj, Where),
+                          Kind (N) = N_Static and then not Helper
+                          and then Static_Global (Get (N).Sym));
          if Helper then
             for I in 1 .. Natural'Max (KSA.Size (T), 1) loop
                Sections.Append (Obj, Where, 0);
@@ -3933,7 +3943,7 @@ package body Emit is
             end loop;
             Start := Sections.Size (Obj, Where);
             Sections.Define (Obj, Static_Label (Rec.Sym), Where, Start,
-                             False);
+                             Static_Global (Rec.Sym));
             for B of Cells loop
                Sections.Append (Obj, Where, B);
             end loop;

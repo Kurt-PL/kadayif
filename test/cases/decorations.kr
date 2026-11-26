@@ -1,0 +1,34 @@
+#extern io {
+    variadic fn printf(%ui1) -> si4;
+    #symbol "puts"
+    fn say(%ui1) -> si4;
+}
+
+fn show(v: saddr) {
+    airside { io::printf("%ld\n\0".ptr, v); }
+}
+
+#[hot]#
+#inline
+fn fast_abs(x: si4) -> si4 { return if x < 0~si4 then -x else x; }
+
+#no_inline
+#symbol "kurt_cold"
+fn cold() -> si4 { return 42~si4; }
+
+#symbol "global_state"
+extern static mut state: si4 = 5~si4;
+
+extern static counter: si4 = 9~si4;
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(fast_abs(-3~si4) as saddr);                 // 3
+    show(cold() as saddr);                           // 42
+    airside {
+        state += 1~si4;
+        show(state as saddr);                        // 6
+        io::say("hi\0".ptr);                         // hi
+    }
+    show(counter as saddr);                          // 9
+    return 0;
+}

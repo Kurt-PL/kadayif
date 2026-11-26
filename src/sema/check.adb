@@ -1,4 +1,5 @@
 with Ada.Containers.Ordered_Maps;
+with Ada.Containers.Indefinite_Ordered_Sets;
 with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Vectors;
 with Ada.Containers;
@@ -1119,7 +1120,10 @@ package body Check is
       S.Pub := R.Flags (F_Pub);
       --  #extern 블록의 서브루틴은 airside fn이다 (§10.5)
       S.Ty := Natural (Fn_Type (N, R.Flags (F_Airside) or else Imported));
-      if Imported or else R.Flags (F_Extern) then
+      if R.Flags (F_Symbol) then
+         --  #symbol: 외부 이름은 그 문자열 (§4.16)
+         S.Link_Name := R.Symbol_Text;
+      elsif Imported or else R.Flags (F_Extern) then
          S.Link_Name := To_Unbounded_String (Idents.Image (R.Name));
       end if;
       return Add (S);
@@ -2269,6 +2273,7 @@ package body Check is
                      if (R.Flags (F_Local)
                          or else Namespace_Of (N) /= Root_Unit)
                        and then not R.Flags (F_Extern)
+                       and then not R.Flags (F_Symbol)
                      then
                         --  블록·이름공간마다 같은 이름이 있을 수 있다
                         declare
@@ -2332,6 +2337,38 @@ package body Check is
       end loop;
 
       Resolve_Uses (Unit, Final => True);
+
+      --  한 번역 단위에서 외부 이름은 겹치지 않는다 (§4.16)
+      declare
+         package Name_Sets is new Ada.Containers.Indefinite_Ordered_Sets
+           (String);
+         Seen : Name_Sets.Set;
+      begin
+         for I in 1 .. U.List.Count loop
+            declare
+               N : constant Node_Id := Item (U.List, I);
+               R : constant Node := Get (N);
+            begin
+               if R.Kind in N_Fn | N_Static and then R.Sym /= 0
+                 and then (R.Kind = N_Static or else R.B /= No_Node)
+                 and then Length (Symbols.Get (Symbol_Id (R.Sym)).Link_Name)
+                          > 0
+               then
+                  declare
+                     L : constant String :=
+                       To_String (Symbols.Get (Symbol_Id (R.Sym)).Link_Name);
+                  begin
+                     if Seen.Contains (L) then
+                        Error (N, "the external name '" & L & "' is carried"
+                               & " by another definition");
+                     else
+                        Seen.Include (L);
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+      end;
 
       --  protocol impl의 대상은 protocol의 bound도 만족해야 한다 (§9.4)
       for I in 1 .. U.List.Count loop
@@ -6533,8 +6570,9 @@ package body Check is
       R     : constant Node := Get (N);
       Sym   : Symbol;
    begin
-      if R.Flags (F_Extern) then
-         Unimplemented (N, "extern static declarations (§4.2.2, §4.5)");
+      if R.Flags (F_Extern) and then R.B = No_Node then
+         Unimplemented (N, "extern static declarations without an"
+                        & " initializer (§4.5)");
          return;
       elsif R.Name = Idents.No_Ident then
          return;   --  static ?, const ?: 이름을 들이지 않는다 (§4.4, §4.5)
@@ -6546,6 +6584,12 @@ package body Check is
       Sym.Decl := Natural (N);
       Sym.Mutable := R.Flags (F_Mut);
       Sym.Pub := R.Flags (F_Pub);
+      --  외부 이름 (§4.2.2, §4.16)
+      if R.Flags (F_Symbol) then
+         Sym.Link_Name := R.Symbol_Text;
+      elsif R.Flags (F_Extern) then
+         Sym.Link_Name := To_Unbounded_String (Idents.Image (R.Name));
+      end if;
       Nodes (Positive (N)).Sym := Natural (Add (Sym));
       Declare_Item_Name (N, R.Name, Symbol_Id (Get (N).Sym));
    end Declare_Static;
@@ -6565,7 +6609,7 @@ package body Check is
       Saved_Airside : constant Natural := Airside_Depth;
       Saved_Body    : constant Node_Id := Body_Block;
    begin
-      if R.Flags (F_Extern) or else R.Ty /= 0 then
+      if R.Ty /= 0 then
          return;
       elsif In_Check.Contains (N) then
          Error (N, "the initializer of this declaration reads its own value");

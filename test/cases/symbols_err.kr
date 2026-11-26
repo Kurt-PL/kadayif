@@ -1,0 +1,7 @@
+#symbol "dup"
+fn a() {}
+#symbol "dup"
+fn b() {}
+extern static x: si4 = 1~si4;
+#symbol "x"
+static y: si4 = 2~si4;
