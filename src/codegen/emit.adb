@@ -394,8 +394,8 @@ package body Emit is
                           (Sub (Type_Id (Symbols.Get
                                            (Symbol_Id (R.Sym)).Ty)))
                      then
-                        Unimplemented (N, "pattern bindings of values whose"
-                                       & " types have destructors (§8.8)");
+                        --  맞춤이 그 부분을 가져간다 (§8.7)
+                        Flag_Slots.Include (R.Sym, Allocate_Slot (8, 8));
                      end if;
                      Bind_Slot (R.Sym,
                                 Sub (Type_Id (Symbols.Get
@@ -3154,6 +3154,149 @@ package body Emit is
          end if;
       end Finish_Value;
 
+      --  맞춤이 가져가는 부분 (§8.7): 소멸자가 있는 타입의 값을 받는
+      --  바인딩들과, 가져가지 않아 곧 소멸할 나머지 (타입, scrutinee 안의
+      --  오프셋, 역순)
+      type Rest_Item is record
+         T      : Type_Id;
+         Offset : Natural;
+      end record;
+      package Rest_Vectors is new Ada.Containers.Vectors (Positive, Rest_Item);
+
+      function Takes (P : Node_Id) return Boolean is
+         R : constant Node := Get (P);
+         X : Boolean := False;
+      begin
+         case R.Kind is
+            when N_Pat_Ident | N_Pat_Bind =>
+               if R.Sym /= 0 and then Flag_Slots.Contains (R.Sym) then
+                  return True;
+               end if;
+               return R.Kind = N_Pat_Bind and then Takes (R.P);
+            when N_Pat_Field =>
+               if R.Flags (F_Bind) and then R.Sym /= 0
+                 and then Flag_Slots.Contains (R.Sym)
+               then
+                  return True;
+               end if;
+               return R.P /= No_Node and then Takes (R.P);
+            when N_Pat_Composite | N_Pat_Anon | N_Pat_Slice =>
+               for I in 1 .. R.List.Count loop
+                  X := X or else Takes (Item (R.List, I));
+               end loop;
+               return X;
+            when N_Pat_Or =>
+               return Takes (R.A) or else Takes (R.B);
+            when others =>
+               return False;
+         end case;
+      end Takes;
+
+      --  P가 T의 부분(오프셋 Off)에 맞을 때 가져가지 않는 소멸 대상을 Into에
+      procedure Rest_Of (P : Node_Id; T : Type_Id; Off : Natural;
+                         Into : in out Rest_Vectors.Vector) is
+         R : constant Node :=
+           (if P = No_Node then (others => <>) else Get (P));
+      begin
+         if not Needs_Destroy (T) then
+            return;
+         elsif P = No_Node or else not Takes (P) then
+            Into.Append (Rest_Item'(T, Off));
+            return;
+         elsif R.Flags (F_Transparent) then
+            Unimplemented (P, "pattern bindings that take values through a"
+                           & " reference (§8.7)");
+         end if;
+         case R.Kind is
+            when N_Pat_Ident | N_Pat_Bind =>
+               null;   --  통째로 가져간다
+            when N_Pat_Field =>
+               if not R.Flags (F_Bind) then
+                  Rest_Of (R.P, T, Off, Into);
+               end if;
+            when N_Pat_Composite | N_Pat_Anon =>
+               declare
+                  V : constant Natural :=
+                    (if R.Kind = N_Pat_Composite and then Is_Variant (T)
+                     then R.Sym else 0);
+                  Count : constant Natural :=
+                    (if Kind (T) = Ty_Anon
+                     then Natural (Types.Get (T).Params.Length)
+                     elsif V /= 0
+                     then Natural (Types.Variant (T, V).Fields.Length)
+                     else Natural (Info (T).Fields.Length));
+               begin
+                  for I in reverse 1 .. Count loop
+                     declare
+                        Sub_P : Node_Id := No_Node;
+                     begin
+                        if R.Flags (F_Named) then
+                           for J in 1 .. R.List.Count loop
+                              if Get (Item (R.List, J)).Index = I then
+                                 Sub_P := Item (R.List, J);
+                              end if;
+                           end loop;
+                        elsif I <= R.List.Count then
+                           Sub_P := Item (R.List, I);
+                        end if;
+                        Rest_Of (Sub_P, Field_Type (T, V, I),
+                                 Off + Field_Offset (T, V, I), Into);
+                     end;
+                  end loop;
+               end;
+            when others =>
+               Unimplemented (P, "this pattern that takes values whose types"
+                              & " have destructors (§8.7)");
+         end case;
+      end Rest_Of;
+
+      --  맞춤이 성공한 뒤: 가져간 바인딩의 플래그를 세우고 Live에, 원천의
+      --  나머지를 곧 소멸하고 원천을 무효로 (§8.7)
+      procedure Take (P : Node_Id; Scrut : Node_Id; ST : Type_Id;
+                      Slot : Natural; R : Temp) is
+         Rest : Rest_Vectors.Vector;
+
+         procedure Mark (X : Node_Id) is
+            XR : constant Node := Get (X);
+         begin
+            case XR.Kind is
+               when N_Pat_Ident | N_Pat_Bind | N_Pat_Field =>
+                  if XR.Sym /= 0 and then Flag_Slots.Contains (XR.Sym)
+                    and then (XR.Kind /= N_Pat_Field or else XR.Flags (F_Bind))
+                  then
+                     Set_Flag (XR.Sym, True, R);
+                     Live.Append (XR.Sym);
+                  end if;
+                  if XR.Kind in N_Pat_Bind | N_Pat_Field
+                    and then XR.P /= No_Node
+                  then
+                     Mark (XR.P);
+                  end if;
+               when N_Pat_Composite | N_Pat_Anon =>
+                  for I in 1 .. XR.List.Count loop
+                     Mark (Item (XR.List, I));
+                  end loop;
+               when others =>
+                  null;
+            end case;
+         end Mark;
+      begin
+         if not Owns_Flag (Scrut) then
+            Unimplemented (P, "pattern bindings that take values out of this"
+                           & " expression (§8.7)");
+         end if;
+         Rest_Of (P, ST, 0, Rest);
+         Mark (P);
+         Set_Flag (Get (Scrut).Sym, False, R);
+         for X of Rest loop
+            Load_Scrutinee (ST, Slot, R, P);
+            if X.Offset > 0 then
+               M.Add_Immediate (R, R, X.Offset);
+            end if;
+            Destroy_Object (X.T, R, R);
+         end loop;
+      end Take;
+
       procedure Gen_Match (N : Node_Id; R : Temp; Want : Boolean) is
          Rec    : constant Node := Get (N);
          ST     : constant Type_Id := Type_Of (Rec.A);
@@ -3169,9 +3312,26 @@ package body Emit is
                Load_Scrutinee (ST, Slot, R, N);
                Match_Pattern (Alt.P, ST, R, Is_Aggregate (ST), Next_L);
                if Alt.A /= No_Node then
+                  if Takes (Alt.P) then
+                     Unimplemented (Alt.A, "guards of alternatives whose"
+                                    & " patterns take values (§8.7)");
+                  end if;
                   Branch (Alt.A, Next_L, When_Pass => False, R => R);
                end if;
-               Arm_Value (N, Alt.B, R, Want);
+               if Takes (Alt.P) then
+                  declare
+                     Mark : constant Natural := Natural (Live.Length);
+                  begin
+                     Check_Temp (N, R + 2);
+                     Take (Alt.P, Rec.A, ST, Slot, R);
+                     Arm_Value (N, Alt.B, R, Want);
+                     --  갈래를 떠난다: 바인딩을 역순으로 (§2.2.6)
+                     Destroy_Down_To (Mark, R + 1);
+                     Live.Set_Length (Ada.Containers.Count_Type (Mark));
+                  end;
+               else
+                  Arm_Value (N, Alt.B, R, Want);
+               end if;
                M.Jump (Done_L);
                M.Place (Next_L);
             end;
@@ -3205,6 +3365,10 @@ package body Emit is
       begin
          Save_Scrutinee (Rec.A, Slot, R);
          Load_Scrutinee (ST, Slot, R, N);
+         if Rec.Flags (F_Let) and then Takes (Rec.P) then
+            Unimplemented (Rec.P, "if-let patterns that take values whose"
+                           & " types have destructors (§8.7)");
+         end if;
          if Rec.Flags (F_Let) then
             Match_Pattern (Rec.P, ST, R, Is_Aggregate (ST), Else_L);
          else
@@ -3244,6 +3408,10 @@ package body Emit is
          Save_Scrutinee (Rec.B, Slot, 0);
          Load_Scrutinee (T, Slot, 0, N);
          Match_Pattern (Rec.P, T, 0, Is_Aggregate (T), Else_L);
+         if Takes (Rec.P) then
+            --  바인딩은 블록의 끝까지 산다
+            Take (Rec.P, Rec.B, T, Slot, 0);
+         end if;
          M.Jump (Done_L);
          M.Place (Else_L);
          if Rec.C /= No_Node then

@@ -1,0 +1,30 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+struct holder { tag: si4 } with destruct { show(self.tag as saddr); };
+struct pair { a: holder, b: holder }
+enum opt { some { holder, holder }, none }
+fn h(t: si4) -> holder { return holder.{ .tag = t }; }
+
+// 맞춤이 부분을 가져가면 나머지는 곧 소멸한다 (§8.7)
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    {
+        let o = opt::some.{ h(1), h(2) };
+        match o {
+            let opt::some.{ x, ? } -> { show(10); };   // 2를 곧, 10, 갈래 끝에 1
+            ? -> { show(0); };
+        };
+        show(20);
+    }
+    {
+        let p = pair.{ .a = h(3), .b = h(4) };
+        let pair.{ .b, ... } = p;                     // 3을 곧
+        show(30);
+    }                                                 // b(4)
+    {
+        let o = opt::none;
+        let v = match o { let opt::some.{ x, y } -> 1; ? -> 2; };
+        show(v);
+    }
+    show(0);
+    return 0;
+}
