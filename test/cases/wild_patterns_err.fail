@@ -1,0 +1,4 @@
+error - the matched type of a wild pattern shall be a variant type, not 'ui4' at test/cases/wild_patterns_err.kr on 3:40
+error - this wild pattern matches no value: every discriminant value of 'any' is covered by a declared variant at test/cases/wild_patterns_err.kr on 4:40
+error - this match is not exhaustive at test/cases/wild_patterns_err.kr on 5:29
+error - this alternative matches no value that the preceding alternatives do not cover at test/cases/wild_patterns_err.kr on 6:47

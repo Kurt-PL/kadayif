@@ -1,0 +1,25 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+enum op { add = 1, sub = 2, mul = 5 }
+
+fn name(o: op) -> saddr {
+    return match o {
+        op::add -> 1;
+        op::sub -> 2;
+        op::mul -> 5;
+        wild -> -1;
+    };
+}
+
+fn known(o: &op) -> saddr {
+    return match o { wild -> 0; ? -> 1; };
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(name(op::sub));                // 2
+    show(name(op::wild));               // -1
+    show(known(&op::mul));              // 1
+    show(known(&op::wild));             // 0
+    return 0;
+}

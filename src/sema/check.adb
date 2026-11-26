@@ -6195,7 +6195,28 @@ package body Check is
             end if;
 
          when N_Pat_Wild =>
-            Unimplemented (P, "wild patterns (§4.11.1)");
+            --  선언한 어느 변형도 덮지 않는 값 (§4.11.1)
+            Transparent;
+            if R.Name /= Idents.No_Ident then
+               Unimplemented (P, "wild patterns that bind the cells of the"
+                              & " matched object (§4.11.1)");
+            elsif Kind (T) /= Ty_Error
+              and then not (Kind (T) = Ty_Composite and then Is_Variant (T))
+            then
+               Error (P, "the matched type of a wild pattern shall be a"
+                      & " variant type, not " & Quote (T));
+            elsif Kind (T) = Ty_Composite
+              and then ((for some V of Info (T).Variants => V.Wild)
+                        or else KSA.Disc_Type (T) = Void
+                        or else To_Big_Integer
+                                  (Natural (Info (T).Variants.Length))
+                                >= To_Big_Integer (2)
+                                     ** (8 * Get (KSA.Disc_Type (T)).Cells))
+            then
+               Error (P, "this wild pattern matches no value: every"
+                      & " discriminant value of " & Quote (T)
+                      & " is covered by a declared variant");
+            end if;
 
          when N_Pat_Slice | N_Pat_String =>
             --  slice 패턴과 문자열 리터럴 패턴 (§7.4.2): 배열, 또는 slice
@@ -6501,7 +6522,22 @@ package body Check is
       T : constant Type_Id := Type_Id (R.Ty);
    begin
       case R.Kind is
-         when N_Pat_Ident | N_Pat_Ignore | N_Pat_Wild =>
+         when N_Pat_Wild =>
+            --  implicit wild 변형: 선언한 변형 다음의 생성자. 선언한 wild
+            --  변형이 있으면 어느 생성자에도 없는 값이라 쓸모가 없다.
+            declare
+               BT : constant Type_Id :=
+                 (if Kind (T) = Ty_Ref then Get (T).Target else T);
+            begin
+               if Kind (BT) = Ty_Composite and then Is_Variant (BT) then
+                  return New_Pat ((Kind => Pk_Ctor,
+                                   Ctor => Natural (Info (BT).Variants.Length)
+                                           + 1,
+                                   others => <>));
+               end if;
+               return Any_Pat;
+            end;
+         when N_Pat_Ident | N_Pat_Ignore =>
             return Any_Pat;
          when N_Pat_Bind =>
             return To_Pat (R.P);

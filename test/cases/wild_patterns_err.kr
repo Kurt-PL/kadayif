@@ -1,0 +1,6 @@
+enum op { add, sub }
+enum any { a, b, other = wild }
+fn f(x: ui4) -> ui1 { return match x { wild -> 0; ? -> 1; }; }
+fn g(x: any) -> ui1 { return match x { wild -> 0; ? -> 1; }; }
+fn h(x: op) -> ui1 { return match x { op::add -> 0; op::sub -> 1; }; }
+fn k(x: op) -> ui1 { return match x { ? -> 0; wild -> 1; }; }

@@ -103,3 +103,4 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - subject bound(§9.4.2): `fn f[T](b: &box[T]) with impl box[T] as P`. 본문 안에서는 그 implantation(과 P가 entail하는 protocol의 것)이 witnessed이고, 호출할 때마다 인자를 대입한 implantation이 호출하는 쪽에서 witnessed여야 합니다. protocol 항목과 서브루틴 포인터 타입의 subject bound는 미구현입니다.
 - 제네릭 타입의 소멸자(§8.8): `struct box[T] { … } with destruct { … }`의 소멸 블록은 그 타입의 매개변수를 갖는 제네릭 서브루틴으로 검사하고 인스턴스마다 만듭니다.
 - 틀이 정의되기 전에 쓴 인스턴스(`struct a { x: box[ui4] }`가 `box`보다 앞에 올 때)도 틀을 정의한 뒤 그 필드로 다시 채웁니다. 전에는 빈 타입으로 남는 결함이 있었습니다.
+- `wild` 패턴(§4.11.1): 맨 `wild`는 선언한 어느 변형도 덮지 않는 값(implicit wild 변형)에 맞고, 망라성에서는 그 변형을 덮습니다. 모든 판별자 값을 선언한 변형이 덮으면 오류입니다. 객체의 셀을 묶는 `wild(이름)`은 미구현입니다.

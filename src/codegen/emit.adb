@@ -2593,6 +2593,28 @@ package body Emit is
          case Rec.Kind is
             when N_Pat_Ignore =>
                null;
+            when N_Pat_Wild =>
+               --  선언한 어느 변형의 값과도 같지 않은 판별자 (§4.11.1)
+               if (for some V of Info (MT).Variants => V.Wild) then
+                  M.Jump (Fail);
+               elsif KSA.Disc_Type (MT) /= Void then
+                  declare
+                     D : Temp := X;
+                  begin
+                     if A then
+                        Check_Temp (P, X + 2);
+                        M.Load_Field (X + 1, X, 0,
+                                      Shape (P, KSA.Disc_Type (MT)));
+                        D := X + 1;
+                     else
+                        Check_Temp (P, X + 1);
+                     end if;
+                     for W in 1 .. Natural (Info (MT).Variants.Length) loop
+                        M.Load_Immediate (D + 1, Bits (Variant_Value (MT, W)));
+                        M.Compare_And_Branch (D, D + 1, Eq, Fail);
+                     end loop;
+                  end;
+               end if;
             when N_Pat_Ident =>
                Bind_Portion (Rec.Sym, MT, X, A, P);
             when N_Pat_Bind =>
