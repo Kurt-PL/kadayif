@@ -326,3 +326,4 @@ fn kq_to_i128(x: ui16, signed: ui1) -> ui16 {
     return kq_to_int(x, 128, signed) as ui16;
 }
 fn kq_neg(x: ui16) -> ui16 { return x ^ kq_sign(); }
+fn kq_to_i256(x: ui16, signed: ui1) -> ui32 { return kq_to_int(x, 256, signed); }

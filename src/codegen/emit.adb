@@ -5116,11 +5116,14 @@ package body Emit is
 
       procedure Need_Quad (T : Type_Id; At_N : Node_Id) is
       begin
-         if Types.Get (T).Exp_Bits /= 15 then
-            Unimplemented (At_N, "floating radix point numbers wider than"
-                           & " 128 bits on aarch64 (§5.4)");
+         if Types.Get (T).Exp_Bits not in 15 | 19 then
+            Unimplemented (At_N, "this floating radix point format (§5.4)");
          end if;
       end Need_Quad;
+
+      --  런타임 서브루틴의 접두사: binary128은 kq_, binary256은 ko_
+      function Pfx (T : Type_Id) return String is
+        (if Types.Get (T).Exp_Bits = 15 then "kq_" else "ko_");
 
       procedure Call_Runtime (Name : String; At_N : Node_Id) is
          S : constant Symbol_Id := Check.Runtime_Fn (Name);
@@ -5150,6 +5153,38 @@ package body Emit is
          M.Store_Field (R + 1, R, 8, Word);
       end Take_16;
 
+      --  넓은 부동소수점 값(주소가 A에)을 인자로: 16셀은 레지스터 둘,
+      --  32셀은 주소 (16셀을 넘는 집합체, 받는 쪽이 복사한다)
+      procedure Put_Wide (T : Type_Id; A : Temp; K : in out Natural;
+                          Spare : Temp) is
+      begin
+         if KSA.Size (T) = 16 then
+            Put_16 (A, K, Spare);
+            K := K + 2;
+         else
+            M.Move_To_Argument (K, A);
+            K := K + 1;
+         end if;
+      end Put_Wide;
+
+      --  32셀 결과는 x8이 가리키는 자리로 (부르기 전에)
+      procedure Result_Wide (T : Type_Id; N : Node_Id; Spare : Temp) is
+      begin
+         if KSA.Size (T) > 16 then
+            Frame_Addr (Spare, Node_Temps (N));
+            M.Move_To_Argument (8, Spare);
+         end if;
+      end Result_Wide;
+
+      procedure Take_Wide (T : Type_Id; N : Node_Id; R : Temp) is
+      begin
+         if KSA.Size (T) = 16 then
+            Take_16 (Node_Temps (N), R);
+         else
+            Frame_Addr (R, Node_Temps (N));
+         end if;
+      end Take_Wide;
+
       procedure Save_Below (R : Temp) is
       begin
          for K in 0 .. Integer (R) - 1 loop
@@ -5167,24 +5202,27 @@ package body Emit is
       procedure Quad_Binary (N : Node_Id; R : Temp) is
          Rec : constant Node := Get (N);
          Op  : constant Token_Kind := Base_Op (Rec.Op);
+         T   : constant Type_Id := Type_Of (Rec.A);
+         K   : Natural := 0;
       begin
-         Need_Quad (Type_Of (Rec.A), N);
+         Need_Quad (T, N);
          Check_Temp (N, R + 2);
          Value (Rec.A, R);
          Value (Rec.B, R + 1);
          Save_Below (R);
-         Put_16 (R, 0, R + 2);
-         Put_16 (R + 1, 2, R + 2);
+         Put_Wide (T, R, K, R + 2);
+         Put_Wide (T, R + 1, K, R + 2);
          case Op is
             when P_Plus | P_Minus | P_Star | P_Slash =>
-               Call_Runtime ((case Op is
-                                when P_Plus  => "kq_add",
-                                when P_Minus => "kq_sub",
-                                when P_Star  => "kq_mul",
-                                when others  => "kq_div"), N);
-               Take_16 (Node_Temps (N), R);
+               Result_Wide (T, N, R);
+               Call_Runtime (Pfx (T) & (case Op is
+                                          when P_Plus  => "add",
+                                          when P_Minus => "sub",
+                                          when P_Star  => "mul",
+                                          when others  => "div"), N);
+               Take_Wide (T, N, R);
             when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
-               Call_Runtime ("kq_cmp", N);
+               Call_Runtime (Pfx (T) & "cmp", N);
                M.Move_From_Result (R);
                M.Normalize (R, (1, True));
                M.Load_Immediate (R + 1, 0);
@@ -5194,18 +5232,26 @@ package body Emit is
                                   when P_Lt => Lt, when P_Gt => Gt,
                                   when P_Le => Le, when others => Ge));
             when others =>
-               Unimplemented (N, "'" & Spelling (Rec.Op) & "' on fe15s112");
+               Unimplemented (N, "'" & Spelling (Rec.Op) & "' on "
+                              & Types.Image (T));
          end case;
          Restore_Below (R);
       end Quad_Binary;
 
-      --  cast의 한쪽이 binary128 (§6.9.3–§6.9.5)
+      --  cast의 한쪽이 넓은 부동소수점 (§6.9.3–§6.9.5)
       procedure Quad_Cast (N : Node_Id; R : Temp) is
          Rec : constant Node := Get (N);
          S   : constant Type_Id := Type_Of (Rec.A);
          T   : constant Type_Id := Type_Of (N);
+         K   : Natural := 0;
          function TE (X : Type_Id) return Natural is (Types.Get (X).Exp_Bits);
          function TS (X : Type_Id) return Natural is (Types.Get (X).Sig_Bits);
+         procedure Imm_Arg (V : Natural) is
+         begin
+            M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (V));
+            M.Move_To_Argument (K, R + 1);
+            K := K + 1;
+         end Imm_Arg;
       begin
          Check_Temp (N, R + 2);
          Value (Rec.A, R);
@@ -5216,8 +5262,12 @@ package body Emit is
             Need_Quad (T, N);
          end if;
          if Is_Wide_Float (S) and then Is_Wide_Float (T) then
+            if Types.Get (S).Cells /= Types.Get (T).Cells then
+               Unimplemented (N, "conversions between fe15s112 and"
+                              & " fe19s236");
+            end if;
             Frame_Addr (R + 1, Node_Temps (N));
-            M.Copy_Memory (R + 1, R, 16);
+            M.Copy_Memory (R + 1, R, KSA.Size (T));
             M.Move (R, R + 1);
             return;
          end if;
@@ -5225,51 +5275,53 @@ package body Emit is
          if Is_Wide_Float (T) then
             if Is_Float (S) then
                M.Move_To_Argument (0, R);
-               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TE (S)));
-               M.Move_To_Argument (1, R + 1);
-               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TS (S)));
-               M.Move_To_Argument (2, R + 1);
-               Call_Runtime ("kq_from_small", N);
-            elsif Is_Wide (S) and then Types.Get (S).Cells = 16 then
-               Put_16 (R, 0, R + 1);
-               Call_Runtime ((if Types.Get (S).Signed then "kq_from_s128"
-                              else "kq_from_u128"), N);
+               K := 1;
+               Imm_Arg (TE (S));
+               Imm_Arg (TS (S));
+               Result_Wide (T, N, R + 1);
+               Call_Runtime (Pfx (T) & "from_small", N);
             elsif Is_Wide (S) then
-               Unimplemented (N, "conversions of 256-bit integers to"
-                              & " fe15s112");
+               --  128비트는 레지스터 둘, 256비트는 주소
+               if Types.Get (S).Cells = 16 then
+                  Put_16 (R, 0, R + 1);
+               else
+                  M.Move_To_Argument (0, R);
+               end if;
+               Result_Wide (T, N, R + 1);
+               Call_Runtime (Pfx (T) & "from_"
+                             & (if Types.Get (S).Signed then "s" else "u")
+                             & (if Types.Get (S).Cells = 16 then "128"
+                                else "32"), N);
             else
                M.Move_To_Argument (0, R);
-               Call_Runtime ((if Types.Get (S).Signed then "kq_from_s64"
-                              else "kq_from_u64"), N);
+               Result_Wide (T, N, R + 1);
+               Call_Runtime (Pfx (T) & (if Types.Get (S).Signed
+                                        then "from_s64" else "from_u64"), N);
             end if;
-            Take_16 (Node_Temps (N), R);
+            Take_Wide (T, N, R);
          else
-            Put_16 (R, 0, R + 1);
+            Put_Wide (S, R, K, R + 1);
             if Is_Float (T) then
-               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TE (T)));
-               M.Move_To_Argument (2, R + 1);
-               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TS (T)));
-               M.Move_To_Argument (3, R + 1);
-               Call_Runtime ("kq_to_small", N);
+               Imm_Arg (TE (T));
+               Imm_Arg (TS (T));
+               Call_Runtime (Pfx (S) & "to_small", N);
                M.Move_From_Result (R);
                M.Normalize (R, (Types.Get (T).Cells, False));
-            elsif Is_Wide (T) and then Types.Get (T).Cells = 16 then
-               M.Load_Immediate
-                 (R + 1, (if Types.Get (T).Signed then 1 else 0));
-               M.Move_To_Argument (2, R + 1);
-               Call_Runtime ("kq_to_i128", N);
-               Take_16 (Node_Temps (N), R);
             elsif Is_Wide (T) then
-               Unimplemented (N, "conversions of fe15s112 to 256-bit"
-                              & " integers");
+               Imm_Arg ((if Types.Get (T).Signed then 1 else 0));
+               if Types.Get (T).Cells = 16 then
+                  Call_Runtime (Pfx (S) & "to_i128", N);
+                  Take_16 (Node_Temps (N), R);
+               else
+                  Frame_Addr (R + 1, Node_Temps (N));
+                  M.Move_To_Argument (8, R + 1);
+                  Call_Runtime (Pfx (S) & "to_i256", N);
+                  Frame_Addr (R, Node_Temps (N));
+               end if;
             else
-               M.Load_Immediate
-                 (R + 1, Interfaces.Unsigned_64 (8 * Types.Get (T).Cells));
-               M.Move_To_Argument (2, R + 1);
-               M.Load_Immediate
-                 (R + 1, (if Types.Get (T).Signed then 1 else 0));
-               M.Move_To_Argument (3, R + 1);
-               Call_Runtime ("kq_to_i64", N);
+               Imm_Arg (8 * Types.Get (T).Cells);
+               Imm_Arg ((if Types.Get (T).Signed then 1 else 0));
+               Call_Runtime (Pfx (S) & "to_i64", N);
                M.Move_From_Result (R);
                M.Normalize (R, Shape (N, T));
             end if;

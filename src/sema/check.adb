@@ -264,9 +264,9 @@ package body Check is
 
    function Runtime_Fn (Name : String) return Symbols.Symbol_Id is
    begin
-      if Runtime_Unit /= No_Node then
+      for U of Runtime_Units loop
          declare
-            L : constant List_Id := Nodes (Positive (Runtime_Unit)).List;
+            L : constant List_Id := Nodes (Positive (U)).List;
          begin
             for I in 1 .. L.Count loop
                if Nodes (Positive (Item (L, I))).Kind = N_Fn
@@ -277,7 +277,7 @@ package body Check is
                end if;
             end loop;
          end;
-      end if;
+      end loop;
       return No_Symbol;
    end Runtime_Fn;
 

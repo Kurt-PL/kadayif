@@ -36,7 +36,7 @@ package Check is
    function Bound_Elements (P : Types.Type_Id) return Bound_Codes;
 
    --  binary128 연산의 런타임 단위 (pipeline이 정한다)와 그 서브루틴
-   Runtime_Unit : AST.Node_Id := AST.No_Node;
+   Runtime_Units : AST.Id_Vectors.Vector;
    function Runtime_Fn (Name : String) return Symbols.Symbol_Id;
 
    --  서브루틴 선언 N에 subject bound가 있는가 (§9.4.2)

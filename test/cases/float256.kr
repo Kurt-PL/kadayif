@@ -1,0 +1,35 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn f8(x: fe11s52) { airside { io::printf("%.17g\n\0".ptr, x); } }
+fn o(x: fe19s236) { f8(x as fe11s52); }
+fn bits(x: fe19s236) {
+    let b = airside { express x as! ui32; };
+    let p = (b >> 192) as ui8;
+    let q = (b >> 128) as ui8;
+    let r = (b >> 64) as ui8;
+    let s = b as ui8;
+    airside { io::printf("%016lx%016lx%016lx%016lx\n\0".ptr, p, q, r, s); }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = 1.5~fe19s236;
+    let b: fe19s236 = 0.1;
+    o(a + b);                                   // 1.6000000000000001
+    o(a * b);                                   // 0.14999999999999999 (f64로 찍는다)
+    o(a / 3.0);                                 // 0.5
+    o(-a - 2.25);                               // -3.75
+    bits(b);
+    bits(1.0 / 3.0~fe19s236);
+    let c = (1.0e300~fe11s52 as fe19s236) * 1.0e300 * 1.0e300 * 1.0e300;
+    o(c / 1.0e300 / 1.0e300 / 1.0e300 / 1.0e290);   // 1e10
+    let i = (7.9~fe19s236) as si4;
+    let j = (-1.0e40~fe19s236) as si8;
+    airside { io::printf("%d %ld\n\0".ptr, i, j); }
+    let k = (-123456789012345678901234567890123456789~si32) as fe19s236;
+    o(k);
+    let w = (2.0e70~fe19s236) as ui32;          // 256비트 정수로
+    o(w as fe19s236);
+    let t = if a > b then 1~ui4 else 0;
+    let u = if -0.0~fe19s236 < 0.0 then 1~ui4 else 0;
+    airside { io::printf("%u %u\n\0".ptr, t, u); }
+    return 0;
+}
