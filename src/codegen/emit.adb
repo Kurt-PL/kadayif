@@ -507,6 +507,9 @@ package body Emit is
             return False;
          elsif Is_Dyn_Generic_Call (N) then
             return True;
+         elsif Direct_Call (N) and then Symbols.Get (Callee_Sym (N)).Imported
+         then
+            return True;   --  #extern의 제네릭: 그 lowered 진입점
          elsif not Direct_Call (N) then
             return True;   --  제네릭 서브루틴 포인터
          elsif Poly_Mode then
@@ -2996,6 +2999,13 @@ package body Emit is
                                  ("klp_" & San (Image (As.First_Element))
                                   & "_" & Img (Natural (Callee)))))),
                      Gens, As, Declared_Params (N), Ret);
+               elsif Symbols.Get (Callee).Imported then
+                  if Helper then
+                     M.Call (Asm_Symbol ("kxe_forbidden"));
+                  else
+                     Lowered_Invoke (N, R, Want_Result, Link_Symbol (Callee),
+                                     Gens, As, Declared_Params (N), Ret);
+                  end if;
                else
                   Lowered_Invoke (N, R, Want_Result,
                                   Asm_Symbol (Lowered_Entry (Callee)),
@@ -4422,8 +4432,14 @@ package body Emit is
                            .Generics.Is_Empty
                   then
                      --  제네릭 서브루틴: lowered 진입점 (§4.10.2)
-                     M.Data_Address
-                       (R, Asm_Symbol (Lowered_Entry (Symbol_Id (Rec.Sym))));
+                     if Symbols.Get (Symbol_Id (Rec.Sym)).Imported then
+                        M.Import_Address
+                          (R, Link_Symbol (Symbol_Id (Rec.Sym)));
+                     else
+                        M.Data_Address
+                          (R, Asm_Symbol
+                                (Lowered_Entry (Symbol_Id (Rec.Sym))));
+                     end if;
                   elsif Helper
                     and then Symbols.Get (Symbol_Id (Rec.Sym)).Imported
                   then
@@ -5623,7 +5639,8 @@ package body Emit is
                                 Types.Type_Vectors.Vector :=
                                   Types.Type_Vectors.Empty_Vector;
                               Self_Level : Boolean := False;
-                              Shape_Of   : Symbol_Id := No_Symbol) is
+                              Shape_Of   : Symbol_Id := No_Symbol;
+                              Global     : Boolean := False) is
          Rec   : constant Node := Get (N);
          Sym   : constant Symbol := Symbols.Get (Symbol_Id (Rec.Sym));
          FT    : constant Type_Rec := Types.Get (Type_Id (Sym.Ty));
@@ -5727,7 +5744,7 @@ package body Emit is
                           Float => False, Hfa => 0);
          end loop;
          Convention.Lay_Out (Infos, Locs, Stack);
-         M.Begin_Function (Asm_Symbol (Label), Global => False,
+         M.Begin_Function (Asm_Symbol (Label), Global => Global,
                            Frame_Size => KSA.Round_Up (Frame_Top, 16));
          --  들어온 값을 자리에 (모두 8셀 칸으로 받는다)
          declare
@@ -6047,7 +6064,18 @@ package body Emit is
                       (Symbol_Id (Get (Item (U.List, I)).Sym)).Ty))
                       .Generics.Is_Empty
          then
-            null;  --  제네릭 서브루틴은 인스턴스로만 만든다
+            --  제네릭 서브루틴은 인스턴스로 만든다. 밖으로 내보이는 것은
+            --  그 이름으로 lowered 진입점을 낸다 (§4.10.2, §10.5)
+            if (Get (Item (U.List, I)).Flags (F_Extern)
+                or else Get (Item (U.List, I)).Flags (F_Symbol))
+              and then not Helper
+            then
+               Lowered_Body
+                 (Item (U.List, I),
+                  To_String (Symbols.Get (Symbol_Id
+                    (Get (Item (U.List, I)).Sym)).Link_Name),
+                  Global => True);
+            end if;
          elsif Kind (Item (U.List, I)) = N_Fn
            and then Item (U.List, I) = Check.Trap_Handler
          then
