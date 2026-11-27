@@ -1,0 +1,35 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+// 128비트를 위·아래 64비트로 찍는다
+fn show(x: ui16) {
+    airside { io::printf("%016lx%016lx\n\0".ptr, (x >> 64) as ui8, x as ui8); }
+}
+fn shows(x: si16) { show(x as ui16); }
+fn show32(x: ui32) { show((x >> 128) as ui16); show(x as ui16); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = 0xFFFF_FFFF_FFFF_FFFF~ui16;
+    show(a + 1);                                     // 1 << 64
+    let b = 0x1234_5678_9ABC_DEF0_1122_3344_5566_7788~ui16;
+    show(b * 3);
+    show(b / 7);
+    show(b % 7);
+    show(b - a);
+    show(b & a);
+    show(b << 4);
+    show(b >> 100);
+    shows(-5~si16 * 7);                              // -35
+    shows(-35~si16 / 4);                             // -8
+    shows(-35~si16 % 4);                             // -3
+    shows(-1~si16 >> 70);                            // -1
+    shows(-(b as si16));
+    let c = b as ui32 * (b as ui32);
+    show32(c);
+    show32(!0~ui32 / 3);
+    let mut m = 5~ui16;
+    m += 3; m *= 10; m %= 7; m -= 1;
+    show(m);                                         // 2
+    let t = if b > a then 1~ui8 else 0;
+    let u = if -1~si16 < 0 then 1~ui8 else 0;
+    airside { io::printf("%u %u %u\n\0".ptr, t as ui4, u as ui4, (b == b) as ui4); }
+    return 0;
+}

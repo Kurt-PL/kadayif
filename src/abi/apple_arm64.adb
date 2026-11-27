@@ -44,7 +44,7 @@ package body Apple_Arm64 is
             if A.Aggregate and then A.Size > 16 then
                L.By_Reference := True;
                A := (Size => 8, Variadic => A.Variadic, Aggregate => False,
-                     Float => False, Hfa => 0);
+                     Float => False, Hfa => 0, Align16 => False);
             end if;
 
             if A.Variadic then
@@ -53,7 +53,9 @@ package body Apple_Arm64 is
                L.Offset := Offset;
                Offset := Offset + Round_Up (Natural'Max (A.Size, 1), 8);
             elsif A.Aggregate then
-               --  레지스터 n개, 모자라면 전부 스택으로 (AAPCS64 C.12–C.13)
+               --  레지스터 n개, 모자라면 전부 스택으로 (AAPCS64 C.12–C.13).
+               --  Apple은 16셀 정렬 값을 짝수 레지스터에 맞추지 않는다
+               --  (AAPCS64 C.10과 다르다; clang이 __int128을 x1:x2로 넘긴다)
                L.Count := (A.Size + 7) / 8;
                if Next_Reg + L.Count <= 8 then
                   L.Kind := In_Register;

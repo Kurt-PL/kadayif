@@ -95,7 +95,9 @@ package body Emit is
           Nothing,
         when Ty_Ref =>
           (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
-        when Ty_Int | Ty_Fn | Ty_Float => Scalar_Class,
+        when Ty_Int =>
+          (if Types.Get (T).Cells > 8 then Aggregate_Class else Scalar_Class),
+        when Ty_Fn | Ty_Float => Scalar_Class,
         when Ty_Verdict | Ty_Composite =>
           (if Scalar_Variant (T) then Scalar_Class else Aggregate_Class),
         when Ty_Anon | Ty_Array | Ty_Slice => Aggregate_Class);
@@ -560,6 +562,7 @@ package body Emit is
       --  lowered 본문 안에서 열린 타입 인자로 부르는 제네릭·protocol 호출
 
       Lowered_Slots : Slot_Maps.Map;   --  호출 → 결과와 인자 칸
+      Wide_Scratch  : Slot_Maps.Map;   --  넓은 정수 연산의 보조 자리
       Lowered_Args  : Slot_Maps.Map;   --  인자 → 그 값을 둘 자리
 
       --  zone 3의 값 열: 매개변수마다 (type 디스크립터, bound 원소마다
@@ -702,7 +705,12 @@ package body Emit is
                      end loop;
                   end if;
                when N_Cast =>
-                  if Poly_Mode and then not R.Flags (F_Reinterpret)
+                  if Kind (Type_Of (N)) = Ty_Int
+                    and then Types.Get (Type_Of (N)).Cells > 8
+                    and then not R.Flags (F_Reinterpret)
+                  then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  elsif Poly_Mode and then not R.Flags (F_Reinterpret)
                     and then (Types.Is_Open (Type_Of (N))
                               or else Types.Is_Open (Type_Of (R.A)))
                   then
@@ -716,7 +724,26 @@ package body Emit is
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
+               when N_Int_Lit | N_Char_Lit =>
+                  if Is_Aggregate (Type_Of (N)) then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  end if;
+               when N_Assign =>
+                  if Kind (Type_Of (R.A)) = Ty_Int
+                    and then Types.Get (Type_Of (R.A)).Cells > 8
+                    and then R.Op /= P_Eq
+                  then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (R.A)));
+                     Wide_Scratch.Include (N, Object_Slot (Type_Of (R.A)));
+                  end if;
                when N_Binary =>
+                  if R.A /= No_Node and then Kind (Type_Of (R.A)) = Ty_Int
+                    and then Types.Get (Type_Of (R.A)).Cells > 8
+                    and then R.Op in P_Slash | P_Percent | P_Shl | P_Shr
+                                   | P_Slash_Eq | P_Percent_Eq
+                  then
+                     Wide_Scratch.Include (N, Object_Slot (Type_Of (R.A)));
+                  end if;
                   if Dynamic_Size (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   elsif Is_Aggregate (Type_Of (N)) then
@@ -739,7 +766,11 @@ package body Emit is
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
                when N_Unary =>
-                  if R.Op = P_Bang and then Is_Aggregate (Type_Of (N)) then
+                  if R.Op = P_Minus and then Kind (Type_Of (N)) = Ty_Int
+                    and then Types.Get (Type_Of (N)).Cells > 8
+                  then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  elsif R.Op = P_Bang and then Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   elsif R.Op in P_Amp | P_Dollar | P_Percent
                     and then not Object_Expr (R.A)
@@ -2803,7 +2834,8 @@ package body Emit is
          --  자리를 정해 넣는다: 모두 고정 매개변수, 스칼라
          for I in 1 .. Total loop
             Infos (I) := (Size => 8, Variadic => False, Aggregate => False,
-                          Float => False, Hfa => 0);
+                          Float => False, Hfa => 0,
+                          Align16 => False);
          end loop;
          Convention.Lay_Out (Infos, Locs, Stack);
          M.Reserve_Outgoing (Stack);
@@ -3147,7 +3179,7 @@ package body Emit is
                          Aggregate => Is_Aggregate (Arg_Type (I)),
                          Float     => Is_Float (Arg_Type (I))
                                       and then Convention.Hard_Float,
-                         Hfa       => 0);
+                         Hfa       => 0, Align16 => False);
             if Args (I).Variadic and then Args (I).Aggregate then
                Unimplemented (Item (Rec.List, I),
                               "variadic arguments of composite types");
@@ -3158,6 +3190,9 @@ package body Emit is
             if not Args (I).Variadic then
                Args (I).Hfa := Hfa_Count (Arg_Type (I));
             end if;
+            Args (I).Align16 :=
+              Is_Aggregate (Arg_Type (I))
+              and then KSA.Align (Arg_Type (I)) >= 16;
          end loop;
          Convention.Lay_Out (Args, Locs, Stack);
          Ret_Hfa := Hfa_Count (Fn.Ret);
@@ -4218,6 +4253,807 @@ package body Emit is
          M.Place (Done_L);
       end Gen_Let_Pattern;
 
+      ------------------------------------------------------------------
+      --  64비트를 넘는 정수 (§5.3.2): 값은 limb(64비트) 열의 집합체다.
+      --  보조 루틴 kw_N: x0 결과 자리, x1·x2 피연산자의 자리, x3 limb 수,
+      --  x4 나머지 자리 (나눗셈). 비교는 x0에 -1, 0, 1.
+
+      type Wide_Op is (W_Add, W_Sub, W_Mul, W_And, W_Or, W_Xor, W_Not, W_Neg,
+                       W_Cmp_U, W_Cmp_S, W_Div_U, W_Div_S, W_Shl, W_Shr_U,
+                       W_Shr_S);
+      Wide_Wanted : array (Wide_Op) of Boolean := [others => False];
+
+      function Wide_Label (Op : Wide_Op) return String is
+        ("kw_" & Img (Wide_Op'Pos (Op)));
+
+      function Is_Wide (T : Type_Id) return Boolean is
+        (Kind (T) = Ty_Int and then Types.Get (T).Cells > 8);
+
+      procedure Emit_Wide (Op : Wide_Op) is
+         SO, SA, SB, SN, SR, SI, SJ, SC : Natural;
+         --  나눗셈: |a|, |b|, 몫, 나머지 (32셀씩)
+         BA, BB, BQ, BR : Natural;
+         Done : constant Label := M.New_Label;
+
+         procedure Ld (T : Temp; S : Natural) is
+         begin
+            M.Load_Frame (T, S, Word);
+         end Ld;
+
+         procedure St (T : Temp; S : Natural) is
+         begin
+            M.Store_Frame (T, S, Word);
+         end St;
+
+         --  Dst := limb I (Temp)의 주소 (Ptr 자리의 포인터 + 8I). X는 망가진다.
+         procedure Limb_Addr (Dst : Temp; Ptr_Slot : Natural; I, X : Temp) is
+         begin
+            M.Load_Immediate (X, 3);
+            M.Arith (Shift_Left, X, I, X, Word);
+            Ld (Dst, Ptr_Slot);
+            M.Arith (Add, Dst, Dst, X, Word);
+         end Limb_Addr;
+
+         procedure Buf_Addr (Dst : Temp; Buf : Natural; I, X : Temp) is
+         begin
+            M.Load_Immediate (X, 3);
+            M.Arith (Shift_Left, X, I, X, Word);
+            Frame_Addr (Dst, Buf);
+            M.Arith (Add, Dst, Dst, X, Word);
+         end Buf_Addr;
+
+         --  for I in 0 .. n - 1 (Temp 0이 I): Body
+         procedure Each (Body_Of : access procedure) is
+            Again, Out_L : constant Label := M.New_Label;
+         begin
+            M.Load_Immediate (0, 0);
+            St (0, SI);
+            M.Place (Again);
+            Ld (0, SI);
+            Ld (1, SN);
+            M.Compare_And_Branch (0, 1, Hs, Out_L);
+            Body_Of.all;
+            Ld (0, SI);
+            M.Add_Immediate (0, 0, 1);
+            St (0, SI);
+            M.Jump (Again);
+            M.Place (Out_L);
+         end Each;
+
+         --  버퍼 Dst := 버퍼 Src (n limb), 또는 값이 0
+         procedure Clear_Buf (Buf : Natural) is
+            procedure B is
+            begin
+               Buf_Addr (2, Buf, 0, 3);
+               M.Load_Immediate (4, 0);
+               M.Store_Field (4, 2, 0, Word);
+            end B;
+         begin
+            Each (B'Access);
+         end Clear_Buf;
+
+         --  Dst := Src의 2의 보수 부정 (버퍼끼리, 같아도 된다)
+         procedure Neg_Buf (Buf : Natural) is
+            procedure B is
+            begin
+               Buf_Addr (2, Buf, 0, 3);
+               M.Load_Field (4, 2, 0, Word);
+               M.Unary (Bit_Not, 4, 4);
+               Ld (5, SC);
+               M.Arith (Add, 4, 4, 5, Word);
+               M.Compare_And_Set (5, 4, 5, Lo);
+               St (5, SC);
+               M.Store_Field (4, 2, 0, Word);
+            end B;
+         begin
+            M.Load_Immediate (0, 1);
+            St (0, SC);
+            Each (B'Access);
+         end Neg_Buf;
+
+         --  버퍼 Buf := 포인터 자리 P의 값 (n limb)
+         procedure Load_Buf (Buf : Natural; P : Natural) is
+            procedure B is
+            begin
+               Limb_Addr (2, P, 0, 3);
+               M.Load_Field (4, 2, 0, Word);
+               Buf_Addr (2, Buf, 0, 3);
+               M.Store_Field (4, 2, 0, Word);
+            end B;
+         begin
+            Each (B'Access);
+         end Load_Buf;
+
+         procedure Store_Buf (P : Natural; Buf : Natural) is
+            procedure B is
+            begin
+               Buf_Addr (2, Buf, 0, 3);
+               M.Load_Field (4, 2, 0, Word);
+               Limb_Addr (2, P, 0, 3);
+               M.Store_Field (4, 2, 0, Word);
+            end B;
+         begin
+            Each (B'Access);
+         end Store_Buf;
+
+         --  맨 위 limb의 부호를 R에 (음수면 1)
+         procedure Sign_Of (Buf : Natural; R : Temp) is
+         begin
+            Ld (0, SN);
+            M.Load_Immediate (1, 1);
+            M.Arith (Sub, 0, 0, 1, Word);
+            Buf_Addr (2, Buf, 0, 3);
+            M.Load_Field (R, 2, 0, Word);
+            M.Load_Immediate (1, 63);
+            M.Arith (Shift_Right_Logical, R, R, 1, Word);
+         end Sign_Of;
+
+         procedure Unsigned_Divide is
+            --  BA / BB → BQ, BR (부호 없이): 비트마다 나머지를 밀고 뺀다
+            Bits_L, Bit_Done, No_Sub : constant Label := M.New_Label;
+         begin
+            Clear_Buf (BQ);
+            Clear_Buf (BR);
+            --  SJ := 비트 수 (64n)
+            Ld (0, SN);
+            M.Load_Immediate (1, 6);
+            M.Arith (Shift_Left, 0, 0, 1, Word);
+            St (0, SJ);
+            M.Place (Bits_L);
+            Ld (0, SJ);
+            M.Test_And_Branch (0, 0, True, Bit_Done);
+            M.Load_Immediate (1, 1);
+            M.Arith (Sub, 0, 0, 1, Word);
+            St (0, SJ);
+            --  BR := BR << 1 | (BA의 비트 SJ), BQ := BQ << 1
+            declare
+               procedure Shift_One (Buf : Natural; In_Bit : Boolean) is
+                  procedure B is
+                  begin
+                     Buf_Addr (2, Buf, 0, 3);
+                     M.Load_Field (4, 2, 0, Word);
+                     M.Load_Immediate (5, 63);
+                     M.Arith (Shift_Right_Logical, 6, 4, 5, Word);
+                     M.Load_Immediate (5, 1);
+                     M.Arith (Shift_Left, 4, 4, 5, Word);
+                     Ld (5, SC);
+                     M.Arith (Bit_Or, 4, 4, 5, Word);
+                     St (6, SC);
+                     M.Store_Field (4, 2, 0, Word);
+                  end B;
+               begin
+                  if In_Bit then
+                     --  BA의 비트 SJ
+                     Ld (0, SJ);
+                     M.Load_Immediate (1, 6);
+                     M.Arith (Shift_Right_Logical, 0, 0, 1, Word);
+                     Buf_Addr (2, BA, 0, 3);
+                     M.Load_Field (4, 2, 0, Word);
+                     Ld (0, SJ);
+                     M.Load_Immediate (1, 63);
+                     M.Arith (Bit_And, 0, 0, 1, Word);
+                     M.Arith (Shift_Right_Logical, 4, 4, 0, Word);
+                     M.Load_Immediate (1, 1);
+                     M.Arith (Bit_And, 4, 4, 1, Word);
+                     St (4, SC);
+                  else
+                     M.Load_Immediate (4, 0);
+                     St (4, SC);
+                  end if;
+                  Each (B'Access);
+               end Shift_One;
+            begin
+               Shift_One (BR, True);
+               Shift_One (BQ, False);
+            end;
+            --  BR >= BB 이면 BR -= BB, BQ |= 1
+            declare
+               Down, Cmp_Done, Ge_L : constant Label := M.New_Label;
+            begin
+               Ld (0, SN);
+               St (0, SI);
+               M.Place (Down);
+               Ld (0, SI);
+               M.Test_And_Branch (0, 0, True, Ge_L);   --  모두 같다
+               M.Load_Immediate (1, 1);
+               M.Arith (Sub, 0, 0, 1, Word);
+               St (0, SI);
+               Buf_Addr (2, BR, 0, 3);
+               M.Load_Field (4, 2, 0, Word);
+               Buf_Addr (2, BB, 0, 3);
+               M.Load_Field (5, 2, 0, Word);
+               M.Compare_And_Branch (4, 5, Hi, Ge_L);
+               M.Compare_And_Branch (4, 5, Lo, No_Sub);
+               M.Jump (Down);
+               M.Place (Ge_L);
+               --  뺄셈
+               M.Load_Immediate (0, 0);
+               St (0, SC);
+               declare
+                  procedure B is
+                  begin
+                     Buf_Addr (2, BR, 0, 3);
+                     M.Load_Field (4, 2, 0, Word);
+                     Buf_Addr (2, BB, 0, 3);
+                     M.Load_Field (5, 2, 0, Word);
+                     M.Compare_And_Set (6, 4, 5, Lo);
+                     M.Arith (Sub, 4, 4, 5, Word);
+                     Ld (5, SC);
+                     M.Compare_And_Set (3, 4, 5, Lo);
+                     M.Arith (Sub, 4, 4, 5, Word);
+                     M.Arith (Bit_Or, 6, 6, 3, Word);
+                     St (6, SC);
+                     Buf_Addr (2, BR, 0, 3);
+                     M.Store_Field (4, 2, 0, Word);
+                  end B;
+               begin
+                  Each (B'Access);
+               end;
+               M.Load_Immediate (0, 0);
+               Buf_Addr (2, BQ, 0, 3);
+               M.Load_Field (4, 2, 0, Word);
+               M.Load_Immediate (5, 1);
+               M.Arith (Bit_Or, 4, 4, 5, Word);
+               M.Store_Field (4, 2, 0, Word);
+               M.Jump (Cmp_Done);
+               M.Place (No_Sub);
+               M.Place (Cmp_Done);
+            end;
+            M.Jump (Bits_L);
+            M.Place (Bit_Done);
+         end Unsigned_Divide;
+      begin
+         Frame_Top := 0;
+         SO := Allocate_Slot (8, 8);
+         SA := Allocate_Slot (8, 8);
+         SB := Allocate_Slot (8, 8);
+         SN := Allocate_Slot (8, 8);
+         SR := Allocate_Slot (8, 8);
+         SI := Allocate_Slot (8, 8);
+         SJ := Allocate_Slot (8, 8);
+         SC := Allocate_Slot (8, 8);
+         BA := Allocate_Slot (32, 8);
+         BB := Allocate_Slot (32, 8);
+         BQ := Allocate_Slot (32, 8);
+         BR := Allocate_Slot (32, 8);
+         Open_Slots.Clear;
+         M.Begin_Function (Asm_Symbol (Wide_Label (Op)), Global => False,
+                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
+         M.Store_Incoming (0, SO, Word);
+         M.Store_Incoming (1, SA, Word);
+         M.Store_Incoming (2, SB, Word);
+         M.Store_Incoming (3, SN, Word);
+         M.Store_Incoming (4, SR, Word);
+         case Op is
+            when W_Add | W_Sub =>
+               M.Load_Immediate (0, 0);
+               St (0, SC);
+               declare
+                  procedure B is
+                  begin
+                     Limb_Addr (2, SA, 0, 3);
+                     M.Load_Field (4, 2, 0, Word);
+                     Limb_Addr (2, SB, 0, 3);
+                     M.Load_Field (5, 2, 0, Word);
+                     if Op = W_Add then
+                        M.Arith (Add, 4, 4, 5, Word);
+                        M.Compare_And_Set (6, 4, 5, Lo);
+                        Ld (5, SC);
+                        M.Arith (Add, 4, 4, 5, Word);
+                        M.Compare_And_Set (3, 4, 5, Lo);
+                     else
+                        M.Compare_And_Set (6, 4, 5, Lo);
+                        M.Arith (Sub, 4, 4, 5, Word);
+                        Ld (5, SC);
+                        M.Compare_And_Set (3, 4, 5, Lo);
+                        M.Arith (Sub, 4, 4, 5, Word);
+                     end if;
+                     M.Arith (Bit_Or, 6, 6, 3, Word);
+                     St (6, SC);
+                     Limb_Addr (2, SO, 0, 3);
+                     M.Store_Field (4, 2, 0, Word);
+                  end B;
+               begin
+                  Each (B'Access);
+               end;
+            when W_And | W_Or | W_Xor | W_Not =>
+               declare
+                  procedure B is
+                  begin
+                     Limb_Addr (2, SA, 0, 3);
+                     M.Load_Field (4, 2, 0, Word);
+                     if Op = W_Not then
+                        M.Unary (Bit_Not, 4, 4);
+                     else
+                        Limb_Addr (2, SB, 0, 3);
+                        M.Load_Field (5, 2, 0, Word);
+                        M.Arith ((case Op is
+                                    when W_And => Bit_And,
+                                    when W_Or  => Bit_Or,
+                                    when others => Bit_Xor), 4, 4, 5, Word);
+                     end if;
+                     Limb_Addr (2, SO, 0, 3);
+                     M.Store_Field (4, 2, 0, Word);
+                  end B;
+               begin
+                  Each (B'Access);
+               end;
+            when W_Neg =>
+               Load_Buf (BA, SA);
+               Neg_Buf (BA);
+               Store_Buf (SO, BA);
+            when W_Mul =>
+               --  BQ := 0; i마다 j < n - i: BQ[i+j] += a[i]·b[j] (자리올림)
+               Clear_Buf (BQ);
+               declare
+                  Outer, Outer_Done : constant Label := M.New_Label;
+               begin
+                  M.Load_Immediate (0, 0);
+                  St (0, SJ);   --  SJ = i
+                  M.Place (Outer);
+                  Ld (0, SJ);
+                  Ld (1, SN);
+                  M.Compare_And_Branch (0, 1, Hs, Outer_Done);
+                  M.Load_Immediate (0, 0);
+                  St (0, SC);
+                  declare
+                     Inner, Inner_Done : constant Label := M.New_Label;
+                  begin
+                     M.Load_Immediate (0, 0);
+                     St (0, SI);   --  SI = j
+                     M.Place (Inner);
+                     Ld (0, SI);
+                     Ld (1, SJ);
+                     M.Arith (Add, 1, 0, 1, Word);   --  k = i + j
+                     Ld (2, SN);
+                     M.Compare_And_Branch (1, 2, Hs, Inner_Done);
+                     --  a[i] · b[j]
+                     Ld (1, SJ);
+                     Limb_Addr (2, SA, 1, 3);
+                     M.Load_Field (4, 2, 0, Word);
+                     Limb_Addr (2, SB, 0, 3);
+                     M.Load_Field (5, 2, 0, Word);
+                     M.Arith (Mul_High, 6, 4, 5, (8, False));
+                     M.Arith (Mul, 4, 4, 5, Word);
+                     --  t = BQ[k] + lo + carry
+                     Ld (0, SI);
+                     Ld (1, SJ);
+                     M.Arith (Add, 1, 0, 1, Word);
+                     Buf_Addr (2, BQ, 1, 3);
+                     M.Load_Field (5, 2, 0, Word);
+                     M.Arith (Add, 5, 5, 4, Word);
+                     M.Compare_And_Set (3, 5, 4, Lo);
+                     M.Arith (Add, 6, 6, 3, Word);
+                     Ld (4, SC);
+                     M.Arith (Add, 5, 5, 4, Word);
+                     M.Compare_And_Set (3, 5, 4, Lo);
+                     M.Arith (Add, 6, 6, 3, Word);
+                     St (6, SC);
+                     M.Store_Field (5, 2, 0, Word);
+                     Ld (0, SI);
+                     M.Add_Immediate (0, 0, 1);
+                     St (0, SI);
+                     M.Jump (Inner);
+                     M.Place (Inner_Done);
+                  end;
+                  Ld (0, SJ);
+                  M.Add_Immediate (0, 0, 1);
+                  St (0, SJ);
+                  M.Jump (Outer);
+                  M.Place (Outer_Done);
+               end;
+               Store_Buf (SO, BQ);
+            when W_Cmp_U | W_Cmp_S =>
+               declare
+                  Down, Less, More : constant Label := M.New_Label;
+                  First : constant Natural := SJ;  --  맨 위 limb인가
+               begin
+                  M.Load_Immediate (0, 1);
+                  St (0, First);
+                  Ld (0, SN);
+                  St (0, SI);
+                  M.Place (Down);
+                  Ld (0, SI);
+                  M.Load_Immediate (4, 0);
+                  M.Test_And_Branch (0, 0, True, Done);
+                  M.Load_Immediate (1, 1);
+                  M.Arith (Sub, 0, 0, 1, Word);
+                  St (0, SI);
+                  Limb_Addr (2, SA, 0, 3);
+                  M.Load_Field (4, 2, 0, Word);
+                  Limb_Addr (2, SB, 0, 3);
+                  M.Load_Field (5, 2, 0, Word);
+                  if Op = W_Cmp_S then
+                     declare
+                        Unsigned_L : constant Label := M.New_Label;
+                     begin
+                        Ld (6, First);
+                        M.Test_And_Branch (6, 0, True, Unsigned_L);
+                        M.Load_Immediate (6, 0);
+                        St (6, First);
+                        M.Compare_And_Branch (4, 5, Lt, Less);
+                        M.Compare_And_Branch (4, 5, Gt, More);
+                        M.Jump (Down);
+                        M.Place (Unsigned_L);
+                     end;
+                  end if;
+                  M.Compare_And_Branch (4, 5, Lo, Less);
+                  M.Compare_And_Branch (4, 5, Hi, More);
+                  M.Jump (Down);
+                  M.Place (Less);
+                  M.Load_Immediate (4, Interfaces.Unsigned_64'Last);
+                  M.Jump (Done);
+                  M.Place (More);
+                  M.Load_Immediate (4, 1);
+               end;
+            when W_Div_U | W_Div_S =>
+               --  0으로 나누면 몫 0, 나머지는 피제수 (64비트와 같다)
+               declare
+                  Nonzero : constant Label := M.New_Label;
+                  Neg_A, Neg_B : Natural;
+               begin
+                  Neg_A := SR;   --  다시 쓰지 않도록 나머지 자리 포인터는
+                  pragma Unreferenced (Neg_A);
+                  Load_Buf (BA, SA);
+                  Load_Buf (BB, SB);
+                  declare
+                     procedure B is
+                     begin
+                        Buf_Addr (2, BB, 0, 3);
+                        M.Load_Field (4, 2, 0, Word);
+                        Ld (5, SC);
+                        M.Arith (Bit_Or, 5, 5, 4, Word);
+                        St (5, SC);
+                     end B;
+                  begin
+                     M.Load_Immediate (0, 0);
+                     St (0, SC);
+                     Each (B'Access);
+                  end;
+                  Ld (5, SC);
+                  M.Test_And_Branch (5, 0, False, Nonzero);
+                  Clear_Buf (BQ);
+                  Store_Buf (SO, BQ);
+                  Store_Buf (SR, BA);
+                  M.Jump (Done);
+                  M.Place (Nonzero);
+                  if Op = W_Div_S then
+                     --  부호를 SJ (a)와 BQ 위치 밖의 자리에 둔다: SI는 Each가 쓴다
+                     Neg_B := 0;
+                     pragma Unreferenced (Neg_B);
+                     Sign_Of (BA, 6);
+                     M.Store_Frame (6, SB, Word);   --  SB: a의 부호 (b는 BB에)
+                     Sign_Of (BB, 6);
+                     M.Store_Frame (6, SA, Word);   --  SA: b의 부호
+                     declare
+                        Pos_A, Pos_B : constant Label := M.New_Label;
+                     begin
+                        Ld (6, SB);
+                        M.Test_And_Branch (6, 0, True, Pos_A);
+                        Neg_Buf (BA);
+                        M.Place (Pos_A);
+                        Ld (6, SA);
+                        M.Test_And_Branch (6, 0, True, Pos_B);
+                        Neg_Buf (BB);
+                        M.Place (Pos_B);
+                     end;
+                  end if;
+                  Unsigned_Divide;
+                  if Op = W_Div_S then
+                     declare
+                        Q_Pos, R_Pos : constant Label := M.New_Label;
+                     begin
+                        Ld (6, SB);
+                        Ld (5, SA);
+                        M.Arith (Bit_Xor, 6, 6, 5, Word);
+                        M.Test_And_Branch (6, 0, True, Q_Pos);
+                        Neg_Buf (BQ);
+                        M.Place (Q_Pos);
+                        Ld (6, SB);
+                        M.Test_And_Branch (6, 0, True, R_Pos);
+                        Neg_Buf (BR);
+                        M.Place (R_Pos);
+                     end;
+                  end if;
+                  Store_Buf (SO, BQ);
+                  Store_Buf (SR, BR);
+               end;
+            when W_Shl | W_Shr_U | W_Shr_S =>
+               --  x2는 셀 수가 아니라 횟수 (0 .. 64n, 64n이면 모두 밀려난다)
+               declare
+                  procedure B is
+                     --  limb I의 새 값: 왼쪽이면 a[I-q] << r | a[I-q-1] >> (64-r)
+                     Zero_L, Have : constant Label := M.New_Label;
+
+                     --  limb (I + D)를 R에, 범위 밖이면 채움 값
+                     procedure Get (R : Temp; D : Integer) is
+                        Inside, Got : constant Label := M.New_Label;
+                     begin
+                        Ld (0, SI);
+                        Ld (1, SB);
+                        M.Load_Immediate (3, 6);
+                        M.Arith (Shift_Right_Logical, 1, 1, 3, Word);   --  q
+                        if Op = W_Shl then
+                           M.Arith (Sub, 0, 0, 1, Word);
+                           if D /= 0 then
+                              M.Load_Immediate (3, 1);
+                              M.Arith (Sub, 0, 0, 3, Word);
+                           end if;
+                        else
+                           M.Arith (Add, 0, 0, 1, Word);
+                           if D /= 0 then
+                              M.Add_Immediate (0, 0, 1);
+                           end if;
+                        end if;
+                        Ld (1, SN);
+                        M.Compare_And_Branch (0, 1, Lo, Inside);
+                        --  범위 밖 (음수는 부호 없이 크다)
+                        if Op = W_Shr_S then
+                           Ld (R, SC);   --  부호로 채운 limb
+                        else
+                           M.Load_Immediate (R, 0);
+                        end if;
+                        M.Jump (Got);
+                        M.Place (Inside);
+                        Limb_Addr (2, SA, 0, 3);
+                        M.Load_Field (R, 2, 0, Word);
+                        M.Place (Got);
+                     end Get;
+                  begin
+                     Ld (4, SB);
+                     Ld (5, SN);
+                     M.Load_Immediate (6, 6);
+                     M.Arith (Shift_Left, 5, 5, 6, Word);
+                     M.Compare_And_Branch (4, 5, Hs, Zero_L);
+                     Get (4, 0);
+                     Ld (5, SB);
+                     M.Load_Immediate (6, 63);
+                     M.Arith (Bit_And, 5, 5, 6, Word);   --  r
+                     M.Arith ((if Op = W_Shl then Shift_Left
+                               else Shift_Right_Logical), 4, 4, 5, Word);
+                     M.Test_And_Branch (5, 0, True, Have);
+                     M.Store_Frame (4, SJ, Word);
+                     Get (6, 1);
+                     Ld (5, SB);
+                     M.Load_Immediate (3, 63);
+                     M.Arith (Bit_And, 5, 5, 3, Word);
+                     M.Load_Immediate (3, 64);
+                     M.Arith (Sub, 5, 3, 5, Word);
+                     M.Arith ((if Op = W_Shl then Shift_Right_Logical
+                               else Shift_Left), 6, 6, 5, Word);
+                     Ld (4, SJ);
+                     M.Arith (Bit_Or, 4, 4, 6, Word);
+                     M.Jump (Have);
+                     M.Place (Zero_L);
+                     if Op = W_Shr_S then
+                        Ld (4, SC);
+                     else
+                        M.Load_Immediate (4, 0);
+                     end if;
+                     M.Place (Have);
+                     Ld (0, SI);
+                     Limb_Addr (2, SO, 0, 3);
+                     M.Store_Field (4, 2, 0, Word);
+                  end B;
+               begin
+                  --  SC: 부호로 채운 limb (오른쪽 산술 시프트)
+                  Ld (0, SN);
+                  M.Load_Immediate (1, 1);
+                  M.Arith (Sub, 0, 0, 1, Word);
+                  Limb_Addr (2, SA, 0, 3);
+                  M.Load_Field (4, 2, 0, Word);
+                  M.Load_Immediate (5, 63);
+                  M.Arith (Shift_Right_Arith, 4, 4, 5, Word);
+                  St (4, SC);
+                  --  결과를 새 자리에 쓰면 원본을 덮지 않는다: 왼쪽은 위에서,
+                  --  오른쪽은 아래에서부터 쓰면 겹쳐도 된다. 여기서는 결과
+                  --  자리가 따로라 차례는 상관없다.
+                  Each (B'Access);
+               end;
+         end case;
+         M.Place (Done);
+         if Op in W_Cmp_U | W_Cmp_S then
+            M.Move_To_Result (4);
+         end if;
+         M.End_Function;
+      end Emit_Wide;
+
+      --  R := 넓은 정수의 Op. A·B의 주소는 R, R + 1 (B가 없으면 R + 1은
+      --  쓰지 않는다). 결과는 Node_Temps (N)에, 비교는 0/1을 R에.
+      procedure Wide_Call (Op : Wide_Op; T : Type_Id; R : Temp;
+                           Out_Slot_Of : Natural; Rem_Slot : Natural := 0) is
+      begin
+         Wide_Wanted (Op) := True;
+         for K in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (K));
+         end loop;
+         M.Move_To_Argument (1, R);
+         M.Move_To_Argument (2, R + 1);
+         if Out_Slot_Of /= 0 then
+            Frame_Addr (R + 2, Out_Slot_Of);
+         else
+            M.Load_Immediate (R + 2, 0);
+         end if;
+         M.Move_To_Argument (0, R + 2);
+         M.Load_Immediate (R + 2, Interfaces.Unsigned_64
+                                    (Types.Get (T).Cells / 8));
+         M.Move_To_Argument (3, R + 2);
+         if Rem_Slot /= 0 then
+            Frame_Addr (R + 2, Rem_Slot);
+            M.Move_To_Argument (4, R + 2);
+         end if;
+         M.Call (Asm_Symbol (Wide_Label (Op)));
+         if Out_Slot_Of = 0 then
+            M.Move_From_Result (R);
+         end if;
+         for K in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (K));
+         end loop;
+      end Wide_Call;
+
+      --  넓은 정수의 이항 연산 (§6.5, §6.6, §6.7)
+      procedure Wide_Binary (N : Node_Id; R : Temp) is
+         Rec : constant Node := Get (N);
+         T   : constant Type_Id := Type_Of (Rec.A);
+         Sg  : constant Boolean := Types.Get (T).Signed;
+         Op  : constant Token_Kind := Base_Op (Rec.Op);
+         W   : constant Natural := 8 * Types.Get (T).Cells;
+      begin
+         Check_Temp (N, R + 3);
+         Value (Rec.A, R);
+         Value (Rec.B, R + 1);
+         case Op is
+            when P_Plus | P_Minus | P_Star | P_Amp | P_Pipe | P_Caret =>
+               Wide_Call ((case Op is
+                             when P_Plus  => W_Add,
+                             when P_Minus => W_Sub,
+                             when P_Star  => W_Mul,
+                             when P_Amp   => W_And,
+                             when P_Pipe  => W_Or,
+                             when others  => W_Xor), T, R, Node_Temps (N));
+               Frame_Addr (R, Node_Temps (N));
+            when P_Slash =>
+               Wide_Call ((if Sg then W_Div_S else W_Div_U), T, R,
+                          Node_Temps (N), Wide_Scratch (N));
+               Frame_Addr (R, Node_Temps (N));
+            when P_Percent =>
+               Wide_Call ((if Sg then W_Div_S else W_Div_U), T, R,
+                          Wide_Scratch (N), Node_Temps (N));
+               Frame_Addr (R, Node_Temps (N));
+            when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
+               Wide_Call ((if Sg then W_Cmp_S else W_Cmp_U), T, R, 0);
+               M.Load_Immediate (R + 1, 0);
+               M.Compare_And_Set
+                 (R, R, R + 1, (case Op is
+                                  when P_Eq_Eq => Eq, when P_Ne => Ne,
+                                  when P_Lt => Lt, when P_Gt => Gt,
+                                  when P_Le => Le, when others => Ge));
+            when P_Shl | P_Shr =>
+               --  횟수: 음수면 반대 방향, W 이상이면 W (§6.6.2)
+               declare
+                  Left    : constant Boolean := Op = P_Shl;
+                  Rev, Go : constant Label := M.New_Label;
+                  Cells   : constant Natural := Types.Get (T).Cells;
+                  procedure Clamp_Count is
+                     Small : constant Label := M.New_Label;
+                  begin
+                     --  R + 1: 횟수의 주소 → 값 (0 .. W)
+                     M.Load_Immediate (R + 3, 0);
+                     for K in 1 .. Cells / 8 - 1 loop
+                        M.Load_Field (R + 2, R + 1, 8 * K, Word);
+                        M.Arith (Bit_Or, R + 3, R + 3, R + 2, Word);
+                     end loop;
+                     M.Load_Field (R + 1, R + 1, 0, Word);
+                     M.Load_Immediate (R + 2, Interfaces.Unsigned_64 (W));
+                     M.Test_And_Branch (R + 3, 0, True, Small);
+                     M.Move (R + 1, R + 2);
+                     M.Place (Small);
+                     declare
+                        Fit : constant Label := M.New_Label;
+                     begin
+                        M.Compare_And_Branch (R + 1, R + 2, Ls, Fit);
+                        M.Move (R + 1, R + 2);
+                        M.Place (Fit);
+                     end;
+                  end Clamp_Count;
+                  function Dir (L : Boolean) return Wide_Op is
+                    (if L then W_Shl elsif Sg then W_Shr_S else W_Shr_U);
+               begin
+                  if Sg then
+                     M.Load_Field (R + 2, R + 1, Cells - 8, Word);
+                     M.Load_Immediate (R + 3, 0);
+                     M.Compare_And_Branch (R + 2, R + 3, Lt, Rev);
+                  end if;
+                  Clamp_Count;
+                  Wide_Call (Dir (Left), T, R, Node_Temps (N));
+                  M.Jump (Go);
+                  M.Place (Rev);
+                  if Sg then
+                     --  |횟수|: 부정을 따로 둔 자리에
+                     M.Save_Temp (R);
+                     M.Move (R, R + 1);
+                     Wide_Call (W_Neg, T, R, Wide_Scratch (N));
+                     M.Restore_Temp (R);
+                     Frame_Addr (R + 1, Wide_Scratch (N));
+                     Clamp_Count;
+                     Wide_Call (Dir (not Left), T, R, Node_Temps (N));
+                  end if;
+                  M.Place (Go);
+                  Frame_Addr (R, Node_Temps (N));
+               end;
+            when others =>
+               Unimplemented (N, "'" & Spelling (Rec.Op) & "' on integers"
+                              & " wider than 64 bits (§5.3.2)");
+         end case;
+      end Wide_Binary;
+
+      --  넓은 정수 리터럴: limb를 제자리에 (2의 보수)
+      procedure Wide_Literal (N : Node_Id; R : Temp) is
+         use Ada.Numerics.Big_Numbers.Big_Integers;
+         T     : constant Type_Id := Type_Of (N);
+         Cells : constant Natural := Types.Get (T).Cells;
+         V     : Big_Integer := Check.Int_Value (N);
+      begin
+         Check_Temp (N, R + 1);
+         if V < 0 then
+            V := V + To_Big_Integer (2) ** (8 * Cells);
+         end if;
+         Frame_Addr (R, Node_Temps (N));
+         for K in 0 .. Cells / 8 - 1 loop
+            M.Load_Immediate
+              (R + 1, Interfaces.Unsigned_64'Value
+                        (To_String (V mod To_Big_Integer (2) ** 64)));
+            M.Store_Field (R + 1, R, 8 * K, Word);
+            V := V / To_Big_Integer (2) ** 64;
+         end loop;
+      end Wide_Literal;
+
+      --  정수 사이의 cast에서 한쪽이 넓다 (§6.9.2): 낮은 쪽을 옮기고 위는
+      --  부호나 0으로 채운다. R은 원천 값(넓으면 주소).
+      procedure Wide_Cast (N : Node_Id; R : Temp) is
+         Rec : constant Node := Get (N);
+         S   : constant Type_Id := Type_Of (Rec.A);
+         T   : constant Type_Id := Type_Of (N);
+      begin
+         Check_Temp (N, R + 3);
+         Value (Rec.A, R);
+         if not Is_Wide (T) then
+            --  넓은 것에서 좁은 것으로: 낮은 limb을 감싼다
+            M.Load_Field (R, R, 0, Word);
+            M.Normalize (R, Shape (N, T));
+            return;
+         end if;
+         declare
+            SC : constant Natural :=
+              (if Is_Wide (S) then Types.Get (S).Cells / 8 else 1);
+            TC : constant Natural := Types.Get (T).Cells / 8;
+            Signed_Src : constant Boolean := Types.Get (S).Signed;
+         begin
+            Frame_Addr (R + 1, Node_Temps (N));
+            if Is_Wide (S) then
+               for K in 0 .. Natural'Min (SC, TC) - 1 loop
+                  M.Load_Field (R + 2, R, 8 * K, Word);
+                  M.Store_Field (R + 2, R + 1, 8 * K, Word);
+               end loop;
+               M.Load_Field (R + 2, R, 8 * (SC - 1), Word);
+            else
+               M.Store_Field (R, R + 1, 0, Word);
+               M.Move (R + 2, R);
+            end if;
+            --  채움: 부호 있는 원천이면 맨 위 limb의 부호
+            if Signed_Src then
+               M.Load_Immediate (R + 3, 63);
+               M.Arith (Shift_Right_Arith, R + 2, R + 2, R + 3, Word);
+            else
+               M.Load_Immediate (R + 2, 0);
+            end if;
+            for K in SC .. TC - 1 loop
+               M.Store_Field (R + 2, R + 1, 8 * K, Word);
+            end loop;
+            M.Move (R, R + 1);
+         end;
+      end Wide_Cast;
+
       --  다형 본문의 수 연산 (§9.5.2): 산술 디스크립터로 수 타입을 가려 그
       --  타입의 연산을 하는 보조 루틴 kpoly_N을 부른다. (x0 결과 자리,
       --  x1·x2 피연산자의 자리, x3 산술 디스크립터). 비교는 x0에 0/1.
@@ -4476,6 +5312,26 @@ package body Emit is
          T   : constant Type_Id := Type_Of (N);
       begin
          Check_Temp (N, R);
+         if Rec.Kind = N_Unary and then Is_Wide (T)
+           and then Rec.Op in P_Minus | P_Bang
+         then
+            --  넓은 정수의 부정과 비트 반전
+            Check_Temp (N, R + 2);
+            Value (Rec.A, R);
+            Wide_Call ((if Rec.Op = P_Minus then W_Neg else W_Not), T, R,
+                       Node_Temps (N));
+            Frame_Addr (R, Node_Temps (N));
+            return;
+         elsif Rec.Kind = N_Cast and then not Rec.Flags (F_Reinterpret)
+           and then (Is_Wide (T) or else Is_Wide (Type_Of (Rec.A)))
+         then
+            if Is_Float (T) or else Is_Float (Type_Of (Rec.A)) then
+               Unimplemented (N, "conversions between floating radix point"
+                              & " numbers and integers wider than 64 bits");
+            end if;
+            Wide_Cast (N, R);
+            return;
+         end if;
          if Rec.Kind = N_Unary and then Rec.Op = P_Star
            and then Kind (Type_Of (Rec.A)) = Ty_Ref
            and then Types.Get (Type_Of (Rec.A)).Mods.Atomic
@@ -4553,7 +5409,11 @@ package body Emit is
          end if;
          case Rec.Kind is
             when N_Int_Lit | N_Char_Lit | N_Float_Lit =>
-               Literal (N, R);
+               if Is_Wide (T) then
+                  Wide_Literal (N, R);
+               else
+                  Literal (N, R);
+               end if;
 
             when N_String_Lit =>
                String_Literal (N, R);
@@ -4812,6 +5672,11 @@ package body Emit is
                then
                   Poly_Arith (N, R);
                   return;
+               elsif Is_Wide (Type_Of (Rec.A))
+                 and then Rec.Op not in K_And | K_Or | K_Xor
+               then
+                  Wide_Binary (N, R);
+                  return;
                end if;
                case Rec.Op is
                   when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
@@ -4995,10 +5860,11 @@ package body Emit is
       begin
          if Rec.Kind = N_Binary
            and then Rec.Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge
-           and then Dynamic_Size (Type_Of (Rec.A))
+           and then (Dynamic_Size (Type_Of (Rec.A))
+                     or else Is_Wide (Type_Of (Rec.A)))
          then
-            --  다형 비교: 0/1을 얻어 가른다
-            Poly_Arith (N, R);
+            --  다형·넓은 정수 비교: 0/1을 얻어 가른다
+            Value (N, R);
             M.Test_And_Branch (R, 0, not When_Pass, Target);
          elsif Rec.Kind = N_Binary
            and then Rec.Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge
@@ -5048,6 +5914,44 @@ package body Emit is
          Place : constant Node := Get (Rec.A);
          T     : constant Type_Id := Type_Of (Rec.A);
       begin
+         if Is_Wide (T) and then Rec.Op /= P_Eq then
+            --  넓은 정수의 복합 대입: 따로 둔 자리에 계산해 옮긴다
+            declare
+               Op : constant Token_Kind := Base_Op (Rec.Op);
+               Sg : constant Boolean := Types.Get (T).Signed;
+            begin
+               if Op not in P_Plus | P_Minus | P_Star | P_Slash | P_Percent
+                            | P_Amp | P_Pipe | P_Caret
+               then
+                  Unimplemented (N, "'" & Spelling (Rec.Op) & "' on"
+                                 & " integers wider than 64 bits (§5.3.2)");
+               end if;
+               Check_Temp (N, 4);
+               Address (Rec.A, 0);
+               M.Move (1, 0);
+               Value (Rec.B, 2);
+               case Op is
+                  when P_Slash =>
+                     Wide_Call ((if Sg then W_Div_S else W_Div_U), T, 1,
+                                Node_Temps (N), Wide_Scratch (N));
+                  when P_Percent =>
+                     Wide_Call ((if Sg then W_Div_S else W_Div_U), T, 1,
+                                Wide_Scratch (N), Node_Temps (N));
+                  when others =>
+                     Wide_Call ((case Op is
+                                   when P_Plus  => W_Add,
+                                   when P_Minus => W_Sub,
+                                   when P_Star  => W_Mul,
+                                   when P_Amp   => W_And,
+                                   when P_Pipe  => W_Or,
+                                   when others  => W_Xor), T, 1,
+                                Node_Temps (N));
+               end case;
+               Frame_Addr (1, Node_Temps (N));
+               M.Copy_Memory (0, 1, KSA.Size (T));
+            end;
+            return;
+         end if;
          if Place.Kind = N_Unary and then Place.Op = P_Star
            and then Kind (Type_Of (Place.A)) = Ty_Ref
            and then Types.Get (Type_Of (Place.A)).Mods.Atomic
@@ -5562,6 +6466,7 @@ package body Emit is
          Open_Slots.Clear;
          Lowered_Slots.Clear;
          Lowered_Args.Clear;
+         Wide_Scratch.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
@@ -5589,7 +6494,7 @@ package body Emit is
                             Aggregate => Is_Aggregate (T),
                             Float     => Is_Float (T)
                                          and then Convention.Hard_Float,
-                            Hfa       => 0);
+                            Hfa       => 0, Align16 => False);
                if Class_Of (T) = Scalar_Class then
                   Args (I).Size := Shape (P, T).Size;
                end if;
@@ -5607,6 +6512,9 @@ package body Emit is
          end if;
          for I in 1 .. Count loop
             Args (I).Hfa := Hfa_Count (Type_Of (Item (Rec.List, I)));
+            Args (I).Align16 :=
+              Is_Aggregate (Type_Of (Item (Rec.List, I)))
+              and then KSA.Align (Type_Of (Item (Rec.List, I))) >= 16;
          end loop;
          Convention.Lay_Out (Args, Locs, Stack);
 
@@ -5945,6 +6853,7 @@ package body Emit is
          Open_Slots.Clear;
          Lowered_Slots.Clear;
          Lowered_Args.Clear;
+         Wide_Scratch.Clear;
          Env_Tyd.Clear;
          Env_Dep.Clear;
          Env_Bound.Clear;
@@ -6016,7 +6925,8 @@ package body Emit is
          end if;
          for I in 1 .. Total loop
             Infos (I) := (Size => 8, Variadic => False, Aggregate => False,
-                          Float => False, Hfa => 0);
+                          Float => False, Hfa => 0,
+                          Align16 => False);
          end loop;
          Convention.Lay_Out (Infos, Locs, Stack);
          M.Begin_Function (Asm_Symbol (Label), Global => Global,
@@ -6232,6 +7142,7 @@ package body Emit is
          Open_Slots.Clear;
          Lowered_Slots.Clear;
          Lowered_Args.Clear;
+         Wide_Scratch.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
@@ -6381,6 +7292,7 @@ package body Emit is
          Next, Next_T, Next_P, Next_K, Next_D, Next_F : Positive := 1;
          Next_L, Next_A, Next_O : Positive := 1;
          Poly_Cast_Done : Boolean := False;
+         Wide_Done : array (Wide_Op) of Boolean := [others => False];
       begin
          loop
             while Next <= Instances.Last_Index loop
@@ -6500,6 +7412,12 @@ package body Emit is
                end;
                Next_L := Next_L + 1;
             end loop;
+            for Op in Wide_Op loop
+               if Wide_Wanted (Op) and then not Wide_Done (Op) then
+                  Wide_Done (Op) := True;
+                  Emit_Wide (Op);
+               end if;
+            end loop;
             if Poly_Cast_Needed and then not Poly_Cast_Done then
                Poly_Cast_Done := True;
                Emit_Poly_Cast;
@@ -6526,6 +7444,8 @@ package body Emit is
               and then Next_A > Arith_Descs.Last_Index
               and then Next_O > Poly_Ops.Last_Index
               and then (not Poly_Cast_Needed or else Poly_Cast_Done)
+              and then (for all Op in Wide_Op =>
+                          not Wide_Wanted (Op) or else Wide_Done (Op))
               and then Next_P > Proto_Descs.Last_Index
               and then Next_T > Type_Descs.Last_Index
               and then Next_K > Thunks.Last_Index
