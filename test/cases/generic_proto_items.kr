@@ -29,5 +29,12 @@ extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     show(b.apply(7~si4) as saddr);                  // 14
     show(use_it(&k) as saddr);                      // 9 + 9 = 18
     show(use_it(&b) as saddr);                      // 6 + 4 = 10
+    let d: &dyn scale = &k;
+    show(d.factor() as saddr);                      // 3
+    show(d.apply(5~si2) as saddr);                  // 15
+    show(d.twice[ui4](2) as saddr);                 // 18
+    let e: &dyn scale = &b;
+    show(e.apply(9~si8) as saddr);                  // 18
+    show(e.twice(1~ui1) as saddr);                  // 4
     return 0;
 }

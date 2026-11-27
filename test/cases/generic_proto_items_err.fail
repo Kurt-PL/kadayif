@@ -1,4 +1,3 @@
 error - 'apply' shall declare 1 generic parameter at test/cases/generic_proto_items_err.kr on 6:5
 error - 'apply' does not state the signature the protocol declares at test/cases/generic_proto_items_err.kr on 6:5
 error - the generic parameter 'U' shall bear the bound the protocol declares at test/cases/generic_proto_items_err.kr on 10:5
-error - unimplemented: invoking generic implanted subroutines through a protocol type (§9.5.4) at test/cases/generic_proto_items_err.kr on 13:38

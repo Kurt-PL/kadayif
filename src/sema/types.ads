@@ -263,6 +263,10 @@ package Types is
                       return Type_Id;
    function Is_Dep (T : Type_Id) return Boolean;
 
+   --  Own에 없는 타입 매개변수가 나오는가
+   function Is_Open_Except (T : Type_Id; Own : Type_Vectors.Vector)
+                            return Boolean;
+
    --  ui1, si4, uaddr, void 같은 내장 타입 이름. 아니면 No_Type.
    function Builtin (Name : String) return Type_Id;
 

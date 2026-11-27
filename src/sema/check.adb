@@ -4689,6 +4689,16 @@ package body Check is
 
    --  §9.2.1: 2단계, protocol을 찾는다. 타입 매개변수면 그 bound의
    --  protocol을, 아니면 그 타입에 witnessed된 implantation의 protocol을.
+   --  protocol 항목의 제네릭 가운데 selftype이 아닌 것 (§9.2.1)
+   function Own_Of (FT : Type_Rec) return Type_Vectors.Vector is
+      R : Type_Vectors.Vector := FT.Generics;
+   begin
+      if not R.Is_Empty then
+         R.Delete_First;
+      end if;
+      return R;
+   end Own_Of;
+
    function Protocol_Method (Base : Type_Id; Name : Idents.Ident;
                              At_N : Node_Id) return Symbol_Id
    is
@@ -4755,17 +4765,12 @@ package body Check is
            Protocols (Natural (First)).Methods (Key);
          FT    : constant Type_Rec := Get (Type_Id (Symbols.Get (S).Ty));
       begin
-         if Kind (Base) = Ty_Dyn and then Natural (FT.Generics.Length) > 1
-         then
-            Unimplemented (At_N, "invoking generic implanted subroutines"
-                           & " through a protocol type (§9.5.4)");
-            return No_Symbol;
-         elsif Kind (Base) = Ty_Dyn
+         if Kind (Base) = Ty_Dyn
            and then (FT.Params.Is_Empty
                      or else Kind (FT.Params (1)) /= Ty_Ref
                      or else (for some I in 2 .. Natural (FT.Params.Length) =>
-                                Is_Open (FT.Params (I)))
-                     or else Is_Open (FT.Ret))
+                                Is_Open_Except (FT.Params (I), Own_Of (FT)))
+                     or else Is_Open_Except (FT.Ret, Own_Of (FT)))
          then
             --  §9.2.1: selftype을 self의 referent 말고도 쓰는 메서드
             Error (At_N, "'" & Idents.Image (Name) & "' cannot be invoked"

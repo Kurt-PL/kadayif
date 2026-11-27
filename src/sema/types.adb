@@ -567,9 +567,6 @@ package body Types is
      (T /= No_Type and then Kind (T) = Ty_Ref
       and then Kind (Get (T).Target) = Ty_Dyn);
 
-   function Is_Open_Except (T : Type_Id; Own : Type_Vectors.Vector)
-                            return Boolean;
-
    function Is_Open (T : Type_Id) return Boolean is
      (Is_Open_Except (T, Type_Vectors.Empty_Vector));
 
