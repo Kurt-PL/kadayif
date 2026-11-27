@@ -1,0 +1,23 @@
+// lowered signature (§4.10.2): 닫힌 부동소수점·합성 매개변수와 결과, 많은 인자
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct v2 { x: fe11s52, y: fe11s52 }
+struct big { a: si8, b: si8, c: si8, d: si8 }
+struct sm { a: si4, b: ui2 }
+fn mix[T](t: T, f: fe11s52, g: fe8s23, p: v2, q: big, s: sm, h: fe11s52) -> fe11s52 {
+    return f + (g as fe11s52) + p.x * p.y + (q.a + q.d) as fe11s52 + (s.a as fe11s52) + (s.b as fe11s52) + h;
+}
+fn half[T](t: T, f: fe8s23) -> fe8s23 { return f / 2.0; }
+fn mk[T](t: T, k: si8) -> big { return big.{ .a = k, .b = k + 1, .c = k + 2, .d = k + 3 }; }
+fn many[T](t: T, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: si8, h: si8, i: fe11s52) -> fe11s52 {
+    return (a + b + c + d + e + f + g + h) as fe11s52 + i;
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let m: fn[T](t: T, f: fe11s52, g: fe8s23, p: v2, q: big, s: sm, h: fe11s52) -> fe11s52 = mix;
+    let r = m(1~ui1, 1.5, 2.5, v2.{ .x = 2.0, .y = 3.0 }, big.{ .a = 10, .b = 0, .c = 0, .d = 20 }, sm.{ .a = -4, .b = 7 }, 0.25);
+    let hf: fn[T](t: T, f: fe8s23) -> fe8s23 = half;
+    let k: fn[T](t: T, k: si8) -> big = mk;
+    let b = k(0~ui1, 40);
+    let mm: fn[T](t: T, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: si8, h: si8, i: fe11s52) -> fe11s52 = many;
+    airside { io::printf("%g %g %ld %ld %g\n\0".ptr, r, hf(2~ui4, 5.0) as fe11s52, b.a, b.d, mm(1~ui1, 1, 2, 3, 4, 5, 6, 7, 8, 0.5)); }
+    return 0;
+}

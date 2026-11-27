@@ -1,0 +1,28 @@
+// dyn 디스패치 (§9.5.4): 부동소수점·합성 인자와 결과, 많은 인자
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct v2 { x: fe11s52, y: fe11s52 }
+struct big { a: si8, b: si8, c: si8, d: si8 }
+protocol shape {
+    fn area(&self) -> fe11s52;
+    fn scale(&self, k: fe8s23) -> v2;
+    fn ext(&self, p: v2, q: big, r: fe11s52) -> big;
+    fn many(&self, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: si8) -> si8;
+    fn twice(&self) -> fe11s52 { return self.area() * 2.0; }
+}
+struct sq { s: fe11s52 }
+impl sq as shape {
+    fn area(&self) -> fe11s52 { return self.s * self.s; }
+    fn scale(&self, k: fe8s23) -> v2 { return v2.{ .x = self.s * (k as fe11s52), .y = self.s }; }
+    fn ext(&self, p: v2, q: big, r: fe11s52) -> big {
+        return big.{ .a = (p.x + r) as si8, .b = q.b, .c = (p.y * self.s) as si8, .d = q.a + q.d };
+    }
+    fn many(&self, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: si8) -> si8 { return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7; }
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let s = sq.{ .s = 3.0 };
+    let d: &dyn shape = &s;
+    let v = d.scale(0.5);
+    let b = d.ext(v2.{ .x = 1.5, .y = 2.0 }, big.{ .a = 1, .b = 2, .c = 3, .d = 4 }, 2.5);
+    airside { io::printf("%g %g %g %g %ld %ld %ld %ld %ld\n\0".ptr, d.area(), d.twice(), v.x, v.y, b.a, b.b, b.c, b.d, d.many(1, 2, 3, 4, 5, 6, 7)); }
+    return 0;
+}

@@ -538,7 +538,9 @@ package body Emit is
          begin
             return not A.Is_Empty
               and then Kind (Sub (A.First_Element)) = Ty_Dyn
-              and then Natural (A.Length) = 1;   --  제네릭은 lowered로
+              and then Natural (A.Length) = 1   --  제네릭은 lowered로
+              and then not Check.Proto_Gens
+                             (Symbol_Id (Get (Rec.A).Sym)).Is_Empty;
          end;
       end Is_Dyn_Call;
 
@@ -556,8 +558,12 @@ package body Emit is
             A : constant Types.Type_Vectors.Vector :=
               Check.Instance_Args (N);
          begin
-            return Natural (A.Length) > 1
-              and then Kind (Sub (A.First_Element)) = Ty_Dyn;
+            --  제네릭 protocol의 비제네릭 메서드만 thunk로 (Is_Dyn_Call)
+            return not A.Is_Empty
+              and then Kind (Sub (A.First_Element)) = Ty_Dyn
+              and then (Natural (A.Length) > 1
+                        or else Check.Proto_Gens
+                                  (Symbol_Id (Get (Rec.A).Sym)).Is_Empty);
          end;
       end Is_Dyn_Generic_Call;
 
@@ -702,7 +708,10 @@ package body Emit is
                                 + Zone3_Count (Types.Get (Raw_Type (R.A))
                                                  .Generics)), 8));
                      for I in 1 .. R.List.Count loop
-                        if Lowered_By_Reference (N, I) then
+                        if Lowered_By_Reference (N, I)
+                          or else Is_Aggregate (Type_Of (Item (R.List, I)))
+                        then
+                           --  열린 매개변수의 값, 닫힌 집합체 인자의 복사본
                            Lowered_Args.Include
                              (Item (R.List, I),
                               Object_Slot (Type_Of (Item (R.List, I))));
@@ -995,6 +1004,72 @@ package body Emit is
       function Hfa_Count (T : Type_Id) return Natural is
         (if Convention.Hard_Float and then Is_HFA (T)
          then KSA.Size (T) / KSA.Size (Hfa_Elem (T)) else 0);
+
+      --  고정 매개변수 하나의 ABI 꼴: lowered signature의 %void와 디스크립터는
+      --  Word, 닫힌 타입은 그 타입 그대로 (§4.10.2 zone 2)
+      Word_Arg : constant Calling.Arg_Info :=
+        (Size => 8, Variadic => False, Aggregate => False, Float => False,
+         Hfa => 0, Align16 => False);
+
+      function Abi_Of (T : Type_Id) return Calling.Arg_Info is
+        (if Class_Of (T) = Nothing then Word_Arg
+         else (Size      => (if Class_Of (T) = Scalar_Class
+                             then Shape (No_Node, T).Size else KSA.Size (T)),
+               Variadic  => False,
+               Aggregate => Is_Aggregate (T),
+               Float     => Is_Float (T) and then not Is_Aggregate (T)
+                            and then Convention.Hard_Float,
+               Hfa       => Hfa_Count (T),
+               Align16   => Is_Aggregate (T) and then KSA.Align (T) >= 16));
+
+      --  닫힌 타입 T의 값(스칼라면 Src의 값, 집합체면 Src가 가리키는 곳)을
+      --  고정 인자 자리 L에 (Spare는 쓰는 Temp)
+      procedure Put_Fixed_Arg (L : Calling.Location; T : Type_Id;
+                               Src, Spare : Temp) is
+      begin
+         if Is_Aggregate (T) and then L.By_Reference then
+            --  Src는 이미 복사본이다
+            case L.Kind is
+               when Calling.In_Register => M.Move_To_Argument (L.Index, Src);
+               when Calling.On_Stack => M.Store_Outgoing (Src, L.Offset, Word);
+            end case;
+         elsif Is_Aggregate (T) and then L.Fp then
+            for K in 0 .. L.Count - 1 loop
+               M.Load_Field (Spare, Src, K * KSA.Size (Hfa_Elem (T)),
+                             Shape (No_Node, Hfa_Elem (T)));
+               M.Move_To_Fp_Argument
+                 (L.Index + K, Spare, Reg_Bits (Hfa_Elem (T)));
+            end loop;
+         elsif Is_Aggregate (T) then
+            case L.Kind is
+               when Calling.In_Register =>
+                  for K in 0 .. L.Count - 1 loop
+                     M.Load_Bytes (Spare, Src, 8 * K,
+                                   Natural'Min (8, KSA.Size (T) - 8 * K));
+                     M.Move_To_Argument (L.Index + K, Spare);
+                  end loop;
+               when Calling.On_Stack =>
+                  M.Stack_Address (Spare, L.Offset);
+                  M.Copy_Memory (Spare, Src, KSA.Size (T));
+            end case;
+         elsif Class_Of (T) = Scalar_Class then
+            case L.Kind is
+               when Calling.On_Stack =>
+                  M.Store_Outgoing (Src, L.Offset, Shape (No_Node, T));
+               when Calling.In_Register =>
+                  if L.Fp then
+                     M.Move_To_Fp_Argument (L.Index, Src, Reg_Bits (T));
+                  else
+                     M.Move_To_Argument (L.Index, Src);
+                  end if;
+            end case;
+         else
+            case L.Kind is
+               when Calling.In_Register => M.Move_To_Argument (L.Index, Src);
+               when Calling.On_Stack => M.Store_Outgoing (Src, L.Offset, Word);
+            end case;
+         end if;
+      end Put_Fixed_Arg;
 
       function Sign_Mask (T : Type_Id) return Interfaces.Unsigned_64 is
         (Interfaces.Shift_Left (1, 8 * Types.Get (T).Cells - 1));
@@ -2453,8 +2528,10 @@ package body Emit is
          for S of Check.Items_Of (R.P) loop
             if Natural (Types.Get (Type_Id (Symbols.Get (Symbol_Id (S)).Ty))
                           .Generics.Length) > 1
+              or else Check.Proto_Gens (Symbol_Id (S)).Is_Empty
             then
-               --  제네릭 서브루틴: 자기 매개변수로 도는 lowered 진입점
+               --  selftype을 R.T로 고정한 lowered 진입점 (§9.5.4). 제네릭
+               --  protocol의 비제네릭 메서드는 아래의 thunk
                Put_Pointer
                  (Sections.Ptr_Data,
                   Asm_Symbol
@@ -2481,22 +2558,27 @@ package body Emit is
       begin
          for I in 2 .. N loop
             if Class_Of (FT.Params (I)) = Aggregate_Class then
-               Unimplemented (No_Node, "dispatch through a protocol type with"
+               Unimplemented (No_Node, "dispatch through a generic"
+                                       & " protocol type with"
                               & " composite arguments (§9.5.4)");
             elsif Is_Float (FT.Params (I)) then
-               Unimplemented (No_Node, "dispatch through a protocol type with"
+               Unimplemented (No_Node, "dispatch through a generic"
+                                       & " protocol type with"
                               & " floating-point arguments (§9.5.4)");
             end if;
          end loop;
          if Is_Float (FT.Ret) then
-            Unimplemented (No_Node, "dispatch through a protocol type with a"
+            Unimplemented (No_Node, "dispatch through a generic"
+                                    & " protocol type with a"
                            & " floating-point result (§9.5.4)");
          end if;
          if Class_Of (FT.Ret) = Aggregate_Class then
-            Unimplemented (No_Node, "dispatch through a protocol type with a"
+            Unimplemented (No_Node, "dispatch through a generic"
+                                    & " protocol type with a"
                            & " composite result (§9.5.4)");
          elsif N > 6 then
-            Unimplemented (No_Node, "dispatch through a protocol type with"
+            Unimplemented (No_Node, "dispatch through a generic"
+                                    & " protocol type with"
                            & " more than five arguments (§9.5.4)");
          end if;
          Frame_Top := 0;
@@ -2589,7 +2671,8 @@ package body Emit is
             end loop;
          end;
          if Count + 2 > 8 then
-            Unimplemented (N, "dispatch through a protocol type with more"
+            Unimplemented (N, "dispatch through a generic"
+                              & " protocol type with more"
                            & " than five arguments (§9.5.4)");
          end if;
          for T in 0 .. Integer (R) - 1 loop
@@ -2606,7 +2689,8 @@ package body Emit is
                if Class_Of (Type_Of (A)) = Aggregate_Class
                  or else Is_Float (Type_Of (A))
                then
-                  Unimplemented (A, "dispatch through a protocol type with"
+                  Unimplemented (A, "dispatch through a generic"
+                                    & " protocol type with"
                                  & " composite or floating-point arguments"
                                  & " (§9.5.4)");
                elsif Class_Of (Type_Of (A)) = Scalar_Class then
@@ -2791,6 +2875,7 @@ package body Emit is
          Locs  : Calling.Location_Array (1 .. Total);
          Stack : Natural;
          Vals  : Nat_Vectors.Vector;   --  zone 3 값을 둔 칸 (프레임)
+         Closed : array (1 .. Count) of Boolean := [others => False];
          RT    : constant Type_Id := Ret;
 
          function Arg_Slot (I : Positive) return Natural is
@@ -2840,16 +2925,16 @@ package body Emit is
                   Release (A, 0);
                   M.Store_Frame (1, Arg_Slot (I), Word);
                elsif Class_Of (T) = Scalar_Class then
-                  if Is_Float (T) then
-                     Unimplemented (A, "floating-point arguments of lowered"
-                                    & " invocations (§4.10.2)");
-                  end if;
                   Value (A, 0);
                   Release (A, 0);
                   M.Store_Frame (0, Arg_Slot (I), Word);
                elsif Class_Of (T) = Aggregate_Class then
-                  Unimplemented (A, "composite arguments of closed types in"
-                                 & " lowered invocations (§4.10.2)");
+                  --  닫힌 집합체: 평가한 때의 값을 복사본에 두고 그 주소를
+                  Value (A, 0);
+                  Frame_Addr (1, Lowered_Args (A));
+                  Copy_Of (1, 0, T);
+                  Release (A, 0);
+                  M.Store_Frame (1, Arg_Slot (I), Word);
                else
                   Effect (A);
                   M.Load_Immediate (0, 0);
@@ -2916,17 +3001,30 @@ package body Emit is
                end;
             end loop;
          end;
-         --  자리를 정해 넣는다: 모두 고정 매개변수, 스칼라
+         --  자리를 정해 넣는다: 모두 고정 매개변수. %void와 디스크립터는
+         --  Word, 닫힌 zone 2 매개변수는 그 타입대로 (§4.10.2)
          for I in 1 .. Total loop
-            Infos (I) := (Size => 8, Variadic => False, Aggregate => False,
-                          Float => False, Hfa => 0,
-                          Align16 => False);
+            Infos (I) := Word_Arg;
+         end loop;
+         for I in 1 .. Count loop
+            Closed (I) :=
+              not (I = 1 and then Dyn_W_Slot /= 0)
+              and then not (I <= Natural (Params.Length)
+                            and then Types.Is_Open (Params (I)));
+            if Closed (I) then
+               Infos (1 + I) := Abi_Of (Type_Of (Item (Rec.List, I)));
+            end if;
          end loop;
          Convention.Lay_Out (Infos, Locs, Stack);
          M.Reserve_Outgoing (Stack);
          declare
             procedure Place (I : Positive; Src : Temp) is
             begin
+               if I in 2 .. 1 + Count and then Closed (I - 1) then
+                  Put_Fixed_Arg (Locs (I), Type_Of (Item (Rec.List, I - 1)),
+                                 Src, 1);
+                  return;
+               end if;
                case Locs (I).Kind is
                   when Calling.In_Register =>
                      M.Move_To_Argument (Locs (I).Index, Src);
@@ -7487,6 +7585,58 @@ package body Emit is
       --  Fixed_Params는 인자 Fixed_Args로 단형 대입하고 (protocol 디스크립터의
       --  칸: 대상 타입과 impl 매개변수), 나머지만 다형이다. Self_Level이면
       --  zone 3 맨 앞에 selftype 단계(type, protocol 디스크립터)가 온다.
+      --  닫힌 타입 T의 고정 매개변수 P를 자리 L에서 받아 Slot에 둔다
+      procedure Take_Fixed (P : Node_Id; T : Type_Id; L : Calling.Location;
+                            Slot : Natural) is
+      begin
+         if Is_Aggregate (T) and then L.Fp then
+            --  HFA: 원소 K는 부동소수점 레지스터 Index + K에서
+            declare
+               E : constant Type_Id := Hfa_Elem (T);
+            begin
+               for K in 0 .. L.Count - 1 loop
+                  M.Move_From_Fp_Argument (0, L.Index + K, Reg_Bits (E));
+                  M.Store_Frame (0, Slot - K * KSA.Size (E), Shape (P, E));
+               end loop;
+            end;
+         elsif Is_Aggregate (T) and then not L.By_Reference then
+            case L.Kind is
+               when Calling.In_Register =>
+                  --  워드 K는 객체의 8K번째 셀부터
+                  for K in 0 .. L.Count - 1 loop
+                     M.Store_Incoming (L.Index + K, Slot - 8 * K, Word);
+                  end loop;
+               when Calling.On_Stack =>
+                  M.Incoming_Address (0, L.Offset);
+                  Frame_Addr (1, Slot);
+                  Copy_Of (1, 0, T);
+            end case;
+         elsif Is_Aggregate (T) then
+            --  복사본의 주소가 왔다
+            case L.Kind is
+               when Calling.In_Register =>
+                  M.Move_From_Argument (0, L.Index);
+               when Calling.On_Stack =>
+                  M.Load_Incoming (0, L.Offset, Word);
+            end case;
+            Frame_Addr (1, Slot);
+            Copy_Of (1, 0, T);
+         elsif Class_Of (T) = Scalar_Class then
+            case L.Kind is
+               when Calling.In_Register =>
+                  if L.Fp then
+                     M.Move_From_Fp_Argument (0, L.Index, Reg_Bits (T));
+                     M.Store_Frame (0, Slot, Shape (P, T));
+                  else
+                     M.Store_Incoming (L.Index, Slot, Shape (P, T));
+                  end if;
+               when Calling.On_Stack =>
+                  M.Load_Incoming (0, L.Offset, Shape (P, T));
+                  M.Store_Frame (0, Slot, Shape (P, T));
+            end case;
+         end if;
+      end Take_Fixed;
+
       procedure Lowered_Body (N : Node_Id; Label : String;
                               Fixed_Params, Fixed_Args :
                                 Types.Type_Vectors.Vector :=
@@ -7580,14 +7730,7 @@ package body Emit is
                   Flag_Slots.Include (Get (P).Sym, Allocate_Slot (8, 8));
                   Params_Live.Append (Get (P).Sym);
                end if;
-               if Class_Of (T) = Aggregate_Class and then not Param_Open (I)
-               then
-                  Unimplemented (P, "composite parameters of closed types in"
-                                 & " lowered entries (§4.10.2)");
-               elsif Is_Float (T) then
-                  Unimplemented (P, "floating-point parameters in lowered"
-                                 & " entries (§4.10.2)");
-               end if;
+
             end;
          end loop;
          if Rec.D /= No_Node then
@@ -7598,9 +7741,12 @@ package body Emit is
             Ret_Slot := Allocate_Slot (16, 8);
          end if;
          for I in 1 .. Total loop
-            Infos (I) := (Size => 8, Variadic => False, Aggregate => False,
-                          Float => False, Hfa => 0,
-                          Align16 => False);
+            Infos (I) := Word_Arg;
+         end loop;
+         for I in 1 .. Count loop
+            if not Param_Open (I) then
+               Infos (1 + I) := Abi_Of (Type_Of (Item (Rec.List, I)));
+            end if;
          end loop;
          Convention.Lay_Out (Infos, Locs, Stack);
          M.Begin_Function (Asm_Symbol (Label), Global => Global,
@@ -7645,8 +7791,8 @@ package body Emit is
                            M.Store_Frame (0, Slot_Of (P), Shape (P, T));
                         end if;
                      end;
-                  elsif Class_Of (Type_Of (P)) = Scalar_Class then
-                     Take (1 + I, Slot_Of (P), Shape (P, Type_Of (P)));
+                  else
+                     Take_Fixed (P, Type_Of (P), Locs (1 + I), Slot_Of (P));
                   end if;
                end;
             end loop;
