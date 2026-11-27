@@ -1,0 +1,36 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct holder { tag: si4 } with destruct { show(self.tag as saddr); };
+struct box[T] { n: ui1, v: T, m: ui4 }
+
+fn mk[T](x: T) -> box[T] { return box.{ .n = 1, .v = x, .m = 7 }; }
+fn get[T](b: box[T]) -> T { return b.v; }
+fn m_of[T](b: &box[T]) -> ui4 { return b.m + (b.n as ui4); }
+fn pair[A, B](a: A, b: B) -> .{ B, A } { return .{ b, a }; }
+fn two[T](a: T, b: T) -> [T; 2] { return [a, b]; }
+fn drop_box[T](b: box[T]) -> ui4 { return 0; }          // b(소멸) 
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let f: fn[T](x: T) -> box[T] = mk;
+    let b = f(9~ui8);
+    show(b.v as saddr);                                 // 9
+    show(b.m as saddr);                                 // 7
+    let g: fn[T](b: box[T]) -> T = get;
+    show(g(f(-4~si2)) as saddr);                        // -4
+    let h: fn[T](b: &box[T]) -> ui4 = m_of;
+    show(h(&b) as saddr);                               // 8
+    let p: fn[A, B](a: A, b: B) -> .{ B, A } = pair;
+    let q = p(3~ui1, 1000~si8);
+    show(q.0 as saddr);                                 // 1000
+    show(q.1 as saddr);                                 // 3
+    let t: fn[T](a: T, b: T) -> [T; 2] = two;
+    let arr = t(5~si4, 6);
+    let s: &[si4] = &arr;
+    show(s.len as saddr);                               // 2
+    let d: fn[T](b: box[T]) -> ui4 = drop_box;
+    show(d(f(holder.{ .tag = 77 })) as saddr);          // 77, 0
+    let k = g(f(holder.{ .tag = 55 }));
+    show(k.tag as saddr);                               // 55
+    return 0;
+}

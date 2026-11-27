@@ -350,6 +350,86 @@ package body Emit is
       function Bound_Key (P : Type_Id; K : Positive) return Long_Long_Integer
       is (Long_Long_Integer (P) * 1024 + Long_Long_Integer (K));
 
+      --  lowered 본문의 열린 복합 타입: 진입 때 실행 중에 배치한 결과를 둔
+      --  자리 (크기, 정렬, 필드 오프셋들). 차례는 안쪽 타입부터.
+      Layout_Slots : Env_Maps.Map;
+      Layout_Order : Types.Type_Vectors.Vector;
+
+      function Layout_Fields (T : Type_Id) return Types.Type_Vectors.Vector is
+         R : Types.Type_Vectors.Vector;
+      begin
+         case Kind (T) is
+            when Ty_Anon =>
+               return Types.Get (T).Params;
+            when Ty_Composite =>
+               for F of Info (T).Fields loop
+                  R.Append (F.Ty);
+               end loop;
+               return R;
+            when Ty_Array =>
+               R.Append (Types.Get (T).Target);
+               return R;
+            when others =>
+               return R;
+         end case;
+      end Layout_Fields;
+
+      procedure Need_Layout (T : Type_Id; At_N : Node_Id) is
+      begin
+         if not Dynamic_Size (T) or else Kind (T) = Ty_Param
+           or else Layout_Slots.Contains (T)
+         then
+            return;
+         elsif not (Kind (T) in Ty_Anon | Ty_Array
+                    or else (Kind (T) = Ty_Composite
+                             and then not Is_Variant (T)
+                             and then Info (T).Pack = 0
+                             and then Info (T).Min_Align = 0))
+         then
+            Unimplemented (At_N, "values of " & Types.Image (T)
+                           & " in a lowered body (§4.10.2)");
+         elsif Kind (T) = Ty_Composite and then Info (T).Destruct /= 0 then
+            Unimplemented (At_N, "values of " & Types.Image (T)
+                           & ", which declares with destruct, in a lowered"
+                           & " body");
+         end if;
+         for F of Layout_Fields (T) loop
+            Need_Layout (F, At_N);
+         end loop;
+         Layout_Slots.Include
+           (T, Allocate_Slot
+                 (8 * (3 + (if Kind (T) = Ty_Array then 0
+                            else Natural (Layout_Fields (T).Length))), 8));
+         Layout_Order.Append (T);
+      end Need_Layout;
+
+      procedure Align_Into (T : Type_Id; R : Temp; At_N : Node_Id) is
+      begin
+         if not Dynamic_Size (T) then
+            M.Load_Immediate
+              (R, Interfaces.Unsigned_64 (Natural'Max (1, KSA.Align (T))));
+         elsif Kind (T) = Ty_Param and then Env_Tyd.Contains (T) then
+            M.Load_Frame (R, Env_Tyd (T), Word);
+            M.Load_Field (R, R, 8, Word);
+         elsif Layout_Slots.Contains (T) then
+            M.Load_Frame (R, Layout_Slots (T) - 8, Word);
+         else
+            Unimplemented (At_N, "the alignment of " & Types.Image (T)
+                           & " in a lowered body (§4.10.2)");
+         end if;
+      end Align_Into;
+
+      --  열린 복합 타입 T의 필드 I의 오프셋을 R에
+      procedure Field_Off_Into (T : Type_Id; I : Positive; R : Temp) is
+      begin
+         if Layout_Slots.Contains (T) then
+            M.Load_Frame (R, Layout_Slots (T) - 8 * (1 + I), Word);
+         else
+            M.Load_Immediate
+              (R, Interfaces.Unsigned_64 (KSA.Field_Offset (T, I)));
+         end if;
+      end Field_Off_Into;
+
       --  T의 크기를 R에 (열린 타입이면 디스크립터에서)
       procedure Size_Into (T : Type_Id; R : Temp; At_N : Node_Id) is
       begin
@@ -358,6 +438,8 @@ package body Emit is
          elsif Kind (T) = Ty_Param and then Env_Tyd.Contains (T) then
             M.Load_Frame (R, Env_Tyd (T), Word);
             M.Load_Field (R, R, 0, Word);
+         elsif Layout_Slots.Contains (T) then
+            M.Load_Frame (R, Layout_Slots (T), Word);
          else
             Unimplemented (At_N, "the size of " & Types.Image (T)
                            & " in a lowered body (§4.10.2)");
@@ -1629,6 +1711,25 @@ package body Emit is
             M.Move_To_Argument (1, Addr);
             M.Load_Field (Addr, Addr, 16, Word);
             M.Call_Register (Addr);
+         elsif Poly_Mode and then Layout_Slots.Contains (T) then
+            --  구성 객체를 정한 순서의 역순으로 (§8.8.1)
+            declare
+               Fs : constant Types.Type_Vectors.Vector := Layout_Fields (T);
+            begin
+               if Kind (T) = Ty_Array then
+                  Unimplemented (No_Node, "destroying arrays of open types"
+                                 & " in a lowered body");
+               end if;
+               for I in reverse 1 .. Natural (Fs.Length) loop
+                  if Needs_Destroy (Fs (I)) then
+                     M.Save_Temp (Addr);
+                     Field_Off_Into (T, I, Addr + 1);
+                     M.Arith (Add, Addr, Addr, Addr + 1, Word);
+                     Destroy_Object (Fs (I), Addr, 0);
+                     M.Restore_Temp (Addr);
+                  end if;
+               end loop;
+            end;
          elsif Poly_Mode and then Types.Is_Open (T) then
             Unimplemented (No_Node, "destroying values of "
                            & Types.Image (T) & " in a lowered body");
@@ -1884,7 +1985,8 @@ package body Emit is
                     (if Kind (Base_T) = Ty_Ref then Types.Get (Base_T).Target
                      else Base_T);
                   Offset : constant Natural :=
-                    KSA.Field_Offset (Target, Rec.Sym);
+                    (if Layout_Slots.Contains (Target) then 0
+                     else KSA.Field_Offset (Target, Rec.Sym));
                begin
                   if Kind (Base_T) = Ty_Ref then
                      --  참조 투명성: 참조의 값이 곧 객체의 주소
@@ -1892,7 +1994,11 @@ package body Emit is
                   else
                      Address (Rec.A, R);
                   end if;
-                  if Offset > 0 then
+                  if Layout_Slots.Contains (Target) then
+                     Check_Temp (N, R + 1);
+                     Field_Off_Into (Target, Rec.Sym, R + 1);
+                     M.Arith (Add, R, R, R + 1, Word);
+                  elsif Offset > 0 then
                      M.Add_Immediate (R, R, Offset);
                   end if;
                end;
@@ -3281,6 +3387,33 @@ package body Emit is
             return;
          end if;
 
+         if Layout_Slots.Contains (T) then
+            --  열린 struct: 실행 중의 오프셋에 (§5.2)
+            Check_Temp (N, R + 3);
+            Frame_Addr (R, Node_Temps (N));
+            for I in 1 .. Rec.List.Count loop
+               declare
+                  It    : constant Node_Id := Item (Rec.List, I);
+                  Index : constant Positive :=
+                    (if Kind (It) = N_Field_Init then Get (It).Sym else I);
+                  E     : constant Node_Id :=
+                    (if Kind (It) = N_Field_Init then Get (It).A else It);
+               begin
+                  Done (Index) := True;
+                  Field_Off_Into (T, Index, R + 1);
+                  M.Arith (Add, R + 1, R, R + 1, Word);
+                  Store_Value (E, R + 1, 0, R + 2);
+               end;
+            end loop;
+            for I in 1 .. Field_Count loop
+               if not Done (I) and then Default_Of (I) /= 0 then
+                  Field_Off_Into (T, I, R + 1);
+                  M.Arith (Add, R + 1, R, R + 1, Word);
+                  Store_Value (Node_Id (Default_Of (I)), R + 1, 0, R + 2);
+               end if;
+            end loop;
+            return;
+         end if;
          Check_Temp (N, R + 1);
          Frame_Addr (R, Node_Temps (N));
          if Has_Unwritten_Item (N) then
@@ -3318,6 +3451,16 @@ package body Emit is
          Rec : constant Node := Get (N);
          T   : constant Type_Id := Type_Of (N);
       begin
+         if Layout_Slots.Contains (T) then
+            Check_Temp (N, R + 3);
+            Frame_Addr (R, Node_Temps (N));
+            for I in 1 .. Rec.List.Count loop
+               Field_Off_Into (T, I, R + 1);
+               M.Arith (Add, R + 1, R, R + 1, Word);
+               Store_Value (Item (Rec.List, I), R + 1, 0, R + 2);
+            end loop;
+            return;
+         end if;
          Check_Temp (N, R + 1);
          Frame_Addr (R, Node_Temps (N));
          if Has_Unwritten_Item (N) then
@@ -4523,43 +4666,60 @@ package body Emit is
                end;
 
             when N_Array_Con | N_Repeat =>
-               --  원소는 위치 × 원소 크기에 (§5.7, §6.2.5)
-               declare
-                  E_T  : constant Type_Id := Types.Get (T).Target;
-                  Size : constant Natural := KSA.Size (E_T);
-               begin
-                  Check_Temp (N, R + 3);
-                  Frame_Addr (R, Node_Temps (N));
-                  if Rec.Kind = N_Array_Con then
+               if Rec.Kind = N_Array_Con and then Dynamic_Size (T) then
+                  --  열린 원소 타입: 실행 중의 원소 크기로
+                  declare
+                     E_T : constant Type_Id := Types.Get (T).Target;
+                  begin
+                     Check_Temp (N, R + 4);
+                     Frame_Addr (R, Node_Temps (N));
                      for I in 1 .. Rec.List.Count loop
-                        Store_Value (Item (Rec.List, I), R, (I - 1) * Size,
-                                     R + 1);
-                     end loop;
-                  elsif Types.Get (T).Length = 0 or else Size = 0 then
-                     Effect (Rec.A);
-                  else
-                     --  초기식을 한 번 평가해 모든 원소에 복사한다
-                     declare
-                        Again : constant Label := M.New_Label;
-                     begin
-                        Value (Rec.A, R + 1);
-                        M.Move (R + 2, R);
+                        Size_Into (E_T, R + 2, N);
                         M.Load_Immediate
-                          (R + 3, Interfaces.Unsigned_64
-                                    (Size * Types.Get (T).Length));
-                        M.Arith (Add, R + 3, R + 2, R + 3, Word);
-                        M.Place (Again);
-                        if Is_Aggregate (E_T) then
-                           M.Copy_Memory (R + 2, R + 1, Size);
-                        else
-                           M.Store_Field (R + 1, R + 2, 0, Shape (N, E_T));
-                        end if;
-                        M.Add_Immediate (R + 2, R + 2, Size);
-                        M.Compare_And_Branch (R + 2, R + 3, Lo, Again);
-                     end;
-                  end if;
-               end;
-
+                          (R + 1, Interfaces.Unsigned_64 (I - 1));
+                        M.Arith (Mul, R + 1, R + 1, R + 2, Word);
+                        M.Arith (Add, R + 1, R, R + 1, Word);
+                        Store_Value (Item (Rec.List, I), R + 1, 0, R + 2);
+                     end loop;
+                  end;
+               else
+                  --  원소는 위치 × 원소 크기에 (§5.7, §6.2.5)
+                  declare
+                     E_T  : constant Type_Id := Types.Get (T).Target;
+                     Size : constant Natural := KSA.Size (E_T);
+                  begin
+                     Check_Temp (N, R + 3);
+                     Frame_Addr (R, Node_Temps (N));
+                     if Rec.Kind = N_Array_Con then
+                        for I in 1 .. Rec.List.Count loop
+                           Store_Value (Item (Rec.List, I), R, (I - 1) * Size,
+                                        R + 1);
+                        end loop;
+                     elsif Types.Get (T).Length = 0 or else Size = 0 then
+                        Effect (Rec.A);
+                     else
+                        --  초기식을 한 번 평가해 모든 원소에 복사한다
+                        declare
+                           Again : constant Label := M.New_Label;
+                        begin
+                           Value (Rec.A, R + 1);
+                           M.Move (R + 2, R);
+                           M.Load_Immediate
+                             (R + 3, Interfaces.Unsigned_64
+                                       (Size * Types.Get (T).Length));
+                           M.Arith (Add, R + 3, R + 2, R + 3, Word);
+                           M.Place (Again);
+                           if Is_Aggregate (E_T) then
+                              M.Copy_Memory (R + 2, R + 1, Size);
+                           else
+                              M.Store_Field (R + 1, R + 2, 0, Shape (N, E_T));
+                           end if;
+                           M.Add_Immediate (R + 2, R + 2, Size);
+                           M.Compare_And_Branch (R + 2, R + 3, Lo, Again);
+                        end;
+                     end if;
+                  end;
+               end if;
             when N_Unwritten =>
                if Is_Aggregate (T) then
                   Frame_Addr (R, Node_Temps (N));
@@ -5531,6 +5691,76 @@ package body Emit is
          M.End_Function;
       end Function_Body;
 
+      --  진입 때: 열린 복합 타입을 KSA 규칙대로 실행 중에 배치한다 (§5.2)
+      --  Temp 0 .. 4를 쓴다
+      procedure Compute_Layouts (At_N : Node_Id) is
+         Off : constant Temp := 0;
+         Al  : constant Temp := 1;
+         Sz  : constant Temp := 2;
+         Fa  : constant Temp := 3;
+         X   : constant Temp := 4;
+
+         --  Off를 Fa의 배수로 올린다
+         procedure Round (V, A : Temp) is
+         begin
+            M.Load_Immediate (X, 1);
+            M.Arith (Sub, X, A, X, Word);
+            M.Arith (Add, V, V, X, Word);
+            M.Unary (Bit_Not, X, X);
+            M.Arith (Bit_And, V, V, X, Word);
+         end Round;
+      begin
+         for T of Layout_Order loop
+            declare
+               Base : constant Natural := Layout_Slots (T);
+            begin
+               if Kind (T) = Ty_Array then
+                  declare
+                     E : constant Type_Id := Types.Get (T).Target;
+                     L : constant Type_Id := Types.Get (T).Length_Param;
+                  begin
+                     Size_Into (E, Sz, At_N);
+                     if L /= No_Type then
+                        M.Load_Frame (X, Env_Dep (L), Word);
+                     else
+                        M.Load_Immediate
+                          (X, Interfaces.Unsigned_64 (Types.Get (T).Length));
+                     end if;
+                     M.Arith (Mul, Sz, Sz, X, Word);
+                     M.Store_Frame (Sz, Base, Word);
+                     Align_Into (E, Fa, At_N);
+                     M.Store_Frame (Fa, Base - 8, Word);
+                  end;
+               else
+                  M.Load_Immediate (Off, 0);
+                  M.Load_Immediate (Al, 1);
+                  declare
+                     Fs : constant Types.Type_Vectors.Vector :=
+                       Layout_Fields (T);
+                  begin
+                     for I in 1 .. Natural (Fs.Length) loop
+                        declare
+                           Keep : constant Label := M.New_Label;
+                        begin
+                           Size_Into (Fs (I), Sz, At_N);
+                           Align_Into (Fs (I), Fa, At_N);
+                           Round (Off, Fa);
+                           M.Store_Frame (Off, Base - 8 * (1 + I), Word);
+                           M.Arith (Add, Off, Off, Sz, Word);
+                           M.Compare_And_Branch (Fa, Al, Ls, Keep);
+                           M.Move (Al, Fa);
+                           M.Place (Keep);
+                        end;
+                     end loop;
+                  end;
+                  Round (Off, Al);
+                  M.Store_Frame (Off, Base, Word);
+                  M.Store_Frame (Al, Base - 8, Word);
+               end if;
+            end;
+         end loop;
+      end Compute_Layouts;
+
       --  다형 모드가 아직 모르는 구성이 열린 값을 다루면 멈춘다
       procedure Poly_Guard (N : Node_Id) is
          procedure Stop_At (X : Node_Id; What : String) is
@@ -5576,11 +5806,36 @@ package body Emit is
                      Stop_At (N, "this assignment to an object of an open"
                               & " type");
                   end if;
-               when N_Field | N_Construct | N_Anon | N_Array_Con | N_Repeat
-                  | N_Match | N_Cas | N_Extract | N_Propagate
+               when N_Field | N_Construct | N_Anon | N_Array_Con =>
+                  --  struct·익명 struct·배열: 실행 중 배치로 (§5.2)
+                  if Open then
+                     Need_Layout (T, N);
+                  end if;
+                  if R.Kind = N_Field and then Types.Is_Open (Type_Of (R.A))
+                  then
+                     declare
+                        B : constant Type_Id :=
+                          (if Kind (Type_Of (R.A)) = Ty_Ref
+                           then Types.Get (Type_Of (R.A)).Target
+                           else Type_Of (R.A));
+                     begin
+                        if Kind (B) = Ty_Array and then Dynamic_Size (B)
+                          and then Idents.Image (R.Name) /= "len"
+                        then
+                           Stop_At (N, "projections of arrays of open types");
+                        end if;
+                        Need_Layout (B, N);
+                     end;
+                  end if;
+                  if R.Kind = N_Construct and then Open
+                    and then Kind (T) = Ty_Composite and then Is_Variant (T)
+                  then
+                     Stop_At (N, "constructions of variant types");
+                  end if;
+               when N_Repeat | N_Match | N_Cas | N_Extract | N_Propagate
                   | N_Wild_Construct =>
                   if Open or else (R.A /= No_Node
-                                   and then R.Kind in N_Field | N_Match
+                                   and then R.Kind = N_Match
                                    and then Types.Is_Open (Type_Of (R.A))
                                    and then Kind (Type_Of (R.A))
                                               /= Ty_Param)
@@ -5605,6 +5860,9 @@ package body Emit is
                      Stop_At (N, "values of " & Types.Image (T));
                   end if;
             end case;
+            if Open then
+               Need_Layout (T, N);
+            end if;
             Poly_Guard (R.A);
             Poly_Guard (R.B);
             Poly_Guard (R.C);
@@ -5667,7 +5925,6 @@ package body Emit is
          Lowered_Body_Mode := True;
          Cur_Params := Fixed_Params;
          Cur_Args := Fixed_Args;
-         Poly_Guard (Rec.B);
          Frame_Top := 0;
          Node_Temps.Clear;
          Arg_Copies.Clear;
@@ -5689,6 +5946,8 @@ package body Emit is
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;
+         Layout_Slots.Clear;
+         Layout_Order.Clear;
          --  zone 3의 자리 (본문보다 먼저: 열린 객체의 크기를 거기서 읽는다)
          for K in 1 .. Lead loop
             Z3_Slots.Append (Allocate_Slot (8, 8));   --  고정한 selftype
@@ -5707,11 +5966,13 @@ package body Emit is
             end if;
          end loop;
          Out_Slot := Allocate_Slot (8, 8);
+         Poly_Guard (Rec.B);
          for I in 1 .. Count loop
             declare
                P : constant Node_Id := Item (Rec.List, I);
                T : constant Type_Id := Type_Of (P);
             begin
+               Need_Layout (T, P);
                Bind_Slot (Get (P).Sym, T);
                --  zone 2의 꼴은 선언한 시그니처가 정한다 (§9.5.4)
                Param_Open (I) :=
@@ -5795,6 +6056,7 @@ package body Emit is
                Take (1 + Count + K, Z3_Slots (K), Word);
             end loop;
          end;
+         Compute_Layouts (N);
          --  매개변수 밖의 열린 객체에 저장소를 잡는다
          declare
             Params : Nat_Vectors.Vector;
