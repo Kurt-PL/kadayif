@@ -1,0 +1,3 @@
+#extern(xlat) host { fn abs(x: si4) -> si4; fn getenv(n: %ui1) -> %ui1; }
+fn f(v: si4) -> si4 { return airside { express host::abs(v); }; }
+fn g() -> %ui1 { return airside { express host::getenv("HOME\0".ptr); }; }

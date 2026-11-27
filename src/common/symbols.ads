@@ -32,6 +32,7 @@ package Symbols is
       Mutable  : Boolean := False;
       Deferred : Boolean := False;  --  초기식 없이 선언한 let (§4.3)
       Imported : Boolean := False;  --  #extern 블록의 선언
+      Xlat     : Boolean := False;  --  #extern(xlat): 번역 기계의 것 (§10.5)
       Pub      : Boolean := False;
       Index    : Natural := 0;   --  매개변수 위치(1부터)
       Slot     : Natural := 0;   --  자동 객체의 프레임 오프셋(코드 생성)

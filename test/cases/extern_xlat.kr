@@ -1,0 +1,20 @@
+#extern(xlat) host {
+    fn strlen(s: %ui1) -> uaddr;
+    fn abs(x: si4) -> si4;
+}
+#extern io { variadic fn printf(%ui1) -> si4; }
+
+const n: uaddr = airside { express host::strlen("translation\0".ptr); };
+
+fn twice() -> si4 {
+    let a = airside { express host::abs(-21); };      // 번역 시점에 abs
+    return a * 2;
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside {
+        io::printf("%lu %d\n\0".ptr, n, twice());       // 11 42
+        io::printf("%lu\n\0".ptr, host::strlen("abc\0".ptr));   // 3
+    }
+    return 0;
+}

@@ -2793,8 +2793,51 @@ package body Check is
 
    function Is_Root (N : Node_Id) return Boolean is (Root_Set.Contains (N));
 
+   --  #extern(xlat) 서브루틴의 호출: 인자도 번역 시점에 평가하므로 실행
+   --  중의 바인딩을 쓸 수 없다 (§10.5, §6.11)
+   procedure Xlat_Call (N : Node_Id; T : Type_Id) is
+      procedure Walk (X : Node_Id) is
+      begin
+         if X = No_Node or else Kind (X) in Type_Node then
+            return;
+         end if;
+         declare
+            XR : constant Node := Get (X);
+         begin
+            if XR.Kind = N_Name and then XR.Sym /= 0
+              and then Symbols.Get (Symbol_Id (XR.Sym)).Kind
+                         in Sym_Local | Sym_Param | Sym_Dep
+            then
+               Error (X, "the operands of an invocation of a subroutine"
+                      & " declared in an #extern(xlat) namespace are"
+                      & " evaluated at translation time and shall not name"
+                      & " '" & Idents.Image (Symbols.Get
+                                              (Symbol_Id (XR.Sym)).Name)
+                      & "'");
+            end if;
+            Walk (XR.A);
+            Walk (XR.B);
+            Walk (XR.C);
+            for I in 1 .. XR.List.Count loop
+               Walk (Item (XR.List, I));
+            end loop;
+         end;
+      end Walk;
+   begin
+      for I in 1 .. Get (N).List.Count loop
+         Walk (Item (Get (N).List, I));
+      end loop;
+      if Kind (T) in Ty_Ref | Ty_Slice | Ty_Fn then
+         Unimplemented (N, "results of #extern(xlat) subroutines that hold"
+                        & " addresses of the translation machine (§10.5)");
+      elsif Kind (T) not in Ty_Error | Ty_Never then
+         Add_Root (N, T);
+      end if;
+   end Xlat_Call;
+
    function Root_Expr (N : Node_Id) return Node_Id is
-     (if Kind (N) = N_Const_Block then Get (N).A else Get (N).B);
+     (if Kind (N) = N_Const_Block then Get (N).A
+      elsif Kind (N) = N_Call then N else Get (N).B);
 
    function Root_Type (N : Node_Id) return Type_Id is (Type_Of (N));
 
@@ -3695,9 +3738,6 @@ package body Check is
                      end if;
                   end;
                when N_Extern =>
-                  if R.Flags (F_Xlat) then
-                     Unimplemented (N, "#extern(xlat) (§10.5)");
-                  end if;
                   declare
                      NS_Rec : Symbol;
                      NS     : Symbol_Id;
@@ -3750,6 +3790,19 @@ package body Check is
                               end;
                            else
                               S := New_Fn_Symbol (M, True);
+                           end if;
+                           if R.Flags (F_Xlat) then
+                              if MR.Kind = N_Static then
+                                 Unimplemented (M, "permanent objects of an"
+                                                & " #extern(xlat) namespace"
+                                                & " (§10.5)");
+                              end if;
+                              declare
+                                 X : Symbol := Symbols.Get (S);
+                              begin
+                                 X.Xlat := True;
+                                 Symbols.Table (Positive (S)) := X;
+                              end;
                            end if;
                            Nodes (Positive (M)).Sym := Natural (S);
                            Names.Declare_Member (NS, MR.Name, S);
@@ -5077,6 +5130,10 @@ package body Check is
 
       if Fn.Airside then
          Require_Airside (N, "invoking an airside subroutine");
+      end if;
+      if S /= No_Symbol and then Symbols.Get (S).Xlat then
+         --  번역 기계의 서브루틴: 그 호출은 번역 시점에 평가한다 (§10.5)
+         Xlat_Call (N, Fn.Ret);
       end if;
       return Fn.Ret;
    end Check_Call;

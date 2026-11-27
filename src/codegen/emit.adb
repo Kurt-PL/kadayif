@@ -2960,6 +2960,9 @@ package body Emit is
 
       procedure Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
          Rec    : constant Node := Get (N);
+         Xlat   : constant Boolean :=
+           Kind (Rec.A) = N_Name and then Get (Rec.A).Sym /= 0
+           and then Symbols.Get (Symbol_Id (Get (Rec.A).Sym)).Xlat;
          Callee : constant Symbol_Id :=
            (if Kind (Rec.A) = N_Name and then Get (Rec.A).Sym /= 0
               and then Check.Is_Protocol_Method (Symbol_Id (Get (Rec.A).Sym))
@@ -3049,7 +3052,16 @@ package body Emit is
          end Place_Argument;
 
       begin
-         if Is_Dyn_Call (N) then
+         if Xlat and then not Helper then
+            --  번역 시점에 평가한 값 (§10.5)
+            if Want_Result and then Class_Of (Fn.Ret) /= Nothing then
+               M.Data_Address (R, Root_Label (N));
+               if Class_Of (Fn.Ret) = Scalar_Class then
+                  M.Load_Field (R, R, 0, Shape (N, Fn.Ret));
+               end if;
+            end if;
+            return;
+         elsif Is_Dyn_Call (N) then
             Dyn_Invoke (N, R, Want_Result);
             return;
          elsif Lowered_Slots.Contains (N) then
@@ -3197,7 +3209,9 @@ package body Emit is
                M.Load_Frame (X, Callee_Slots (N), Word);
                M.Call_Register (X);
             end;
-         elsif Helper and then Symbols.Get (Callee).Imported then
+         elsif Helper and then Symbols.Get (Callee).Imported
+           and then not Symbols.Get (Callee).Xlat
+         then
             M.Call (Asm_Symbol ("kxe_forbidden"));
          elsif Types.Get (Type_Id (Symbols.Get (Callee).Ty)).Generics.Is_Empty
          then
@@ -6296,7 +6310,7 @@ package body Emit is
          end if;
       end loop;
       for N of Check.Roots loop
-         if Kind (N) = N_Const_Block then
+         if Kind (N) in N_Const_Block | N_Call then
             Root_Data (N);
          end if;
       end loop;

@@ -1,0 +1,2 @@
+error - the operands of an invocation of a subroutine declared in an #extern(xlat) namespace are evaluated at translation time and shall not name 'v' at test/cases/extern_xlat_err.kr on 2:58
+error - unimplemented: results of #extern(xlat) subroutines that hold addresses of the translation machine (§10.5) at test/cases/extern_xlat_err.kr on 3:55
