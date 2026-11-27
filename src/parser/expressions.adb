@@ -256,16 +256,13 @@ package body Expressions is
             end;
          when K_Cellbits =>
             --  cellbits (§5.3.1): 이 구현의 프로그램 기계와 번역 기계의
-            --  셀 폭은 모두 8이다
+            --  셀 폭은 모두 8이고, 중재 기계는 그 큰 쪽이다 (§6.11.2)
             declare
                N : Node := Fresh (N_Int_Lit);
             begin
                Advance;
                if Skip (P_Colon_Colon) then
-                  if Peek = K_Arbit then
-                     Unimplemented ("the cell width of the arbiter machine"
-                                    & " (§5.3.1)");
-                  elsif Peek = K_Xlat
+                  if Peek in K_Xlat | K_Arbit
                     or else (Peek = T_Ident and then Current_Text = "prog")
                   then
                      Advance;
@@ -417,9 +414,119 @@ package body Expressions is
       end loop;
    end Parse_Postfix;
 
+   function Is_Intrinsic_Token (Ahead : Natural) return Boolean is
+     (Peek (Ahead) = T_Operand
+      and then Text_Ahead (Ahead) in "'size" | "'align" | "'offset"
+                                     | "'bound");
+
+   --  type_intrinsic (§6.13): 타입 뒤에 'size 등. 문장 안에서 그런 토큰이
+   --  보일 때만 타입으로 시험 삼아 읽어 본다.
+   function Try_Intrinsic return Node_Id is
+      Depth : Integer := 0;
+      K     : Natural := 0;
+   begin
+      loop
+         case Peek (K) is
+            when T_EOF => return No_Node;
+            when P_LParen | P_LBracket | P_LBrace => Depth := Depth + 1;
+            when P_RParen | P_RBracket | P_RBrace =>
+               Depth := Depth - 1;
+               exit when Depth < 0;
+            when P_Semi => exit when Depth <= 0;
+            when others => null;
+         end case;
+         exit when Is_Intrinsic_Token (K);
+         K := K + 1;
+      end loop;
+      if not Is_Intrinsic_Token (K) then
+         return No_Node;
+      end if;
+      declare
+         At_Start : constant Positive := Mark;
+         T        : Node_Id := No_Node;
+      begin
+         Quiet := True;
+         begin
+            T := Declarations.Parse_Type;
+         exception
+            when Syntax_Error =>
+               T := No_Node;
+         end;
+         Quiet := False;
+         if T = No_Node or else not Is_Intrinsic_Token (0) then
+            Rewind (At_Start);
+            return No_Node;
+         end if;
+         declare
+            N    : Node := Fresh (N_Intrinsic);
+            Word : constant String := Current_Text;
+         begin
+            N.A := T;
+            N.Name := Idents.Intern (Word (Word'First + 1 .. Word'Last));
+            Advance;
+            if Word = "'offset" then
+               Expect (P_LParen);
+               if Peek = T_Ident then
+                  N.Name2 := Take_Ident;
+               end if;
+               Expect (P_Dot);
+               if Peek = T_Int then
+                  N.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                    (Current_Text);
+                  N.Flags (F_Index) := True;
+                  Advance;
+               else
+                  N.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                    (Idents.Image (Take_Ident));
+               end if;
+               Expect (P_RParen);
+            elsif Word = "'bound" then
+               Expect (P_LParen);
+               if Peek in K_Numeric | K_Integer | K_Primitive | K_Copyable
+                        | K_Variadic | K_Atomic | K_Transact | K_Type
+               then
+                  N.Name2 := Idents.Intern (Current_Text);
+                  Advance;
+               else
+                  N.B := Declarations.Parse_Path (In_Type => True);
+               end if;
+               Expect (P_RParen);
+            end if;
+            N.Op := T_EOF;
+            if Skip (P_Colon_Colon) then
+               if Peek in K_Xlat | K_Arbit
+                 or else (Peek = T_Ident and then Current_Text = "prog")
+               then
+                  N.Op := Peek;
+                  Advance;
+               else
+                  Fail ("expected prog, xlat, or arbit");
+               end if;
+            end if;
+            return Add (N);
+         end;
+      end;
+   exception
+      when Syntax_Error =>
+         Quiet := False;
+         raise;
+   end Try_Intrinsic;
+
    --  전위 연산자 (§6.4)
    function Parse_Unary return Node_Id is
    begin
+      if Peek in T_Ident | K_Selftype | K_Super | K_Srcroot | P_Amp
+               | P_Dollar | P_Percent | P_LBracket | P_Dot | K_Fn | K_Dyn
+               | K_Extern | K_Variadic | K_Airside | P_Question
+      then
+         declare
+            I : constant Node_Id := Try_Intrinsic;
+         begin
+            if I /= No_Node then
+               return I;
+            end if;
+         end;
+      end if;
       case Peek is
          when P_Minus | P_Plus | P_Bang | P_Star =>
             declare

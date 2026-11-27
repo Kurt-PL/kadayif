@@ -1,0 +1,35 @@
+// 타입 질의 (§6.13.1): 크기·정렬·오프셋, 세 기계의 한정, 제네릭과 lowered 본문
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct pt { x: ui1, y: ui8, z: ui2 }
+struct un { ui1, ui4 }
+enum sh { circle { r: fe8s23 }, rect { ui1, ui8 }, none }
+struct box[T] { tag: ui1, v: T }
+const sz: uaddr = pt'size;
+fn gsize[T](x: T) -> uaddr { return T'size + box[T]'offset(.v) * 100; }
+fn ga[T](x: T) -> uaddr { return T'align; }
+fn p(v: uaddr) { airside { io::printf("%lu\n\0".ptr, v); } }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    p(ui4'size);                 // 4
+    p(si16'align::prog);         // 16
+    p(pt'size::arbit);            // 24
+    p(cellbits::arbit as uaddr);  // 8
+    p(sz);                       // 24
+    p(pt'align);                 // 8
+    p(pt'offset(.y));            // 8
+    p(pt'offset(.z)::xlat);      // 16
+    p(un'offset(.1));            // 4
+    p(sh'offset(rect.1));
+    p(%ui1'size);                // 8
+    p([ui2; 5]'size);            // 10
+    p(.{ui1, ui4}'offset(.1));   // 4
+    p(-ui4'size as si8 as uaddr);
+    p(gsize(3~ui2));             // 2 + 200
+    p(gsize(3~ui8));             // 8 + 800
+    let g: fn[T](x: T) -> uaddr = gsize;
+    p(g(3~ui2));                 // 202, lowered
+    p(g(.{1~ui1, 2~ui4}));       // 8 + 400
+    p(ga(1~ui2));                // 2
+    let a: [ui1; ui8'size] = [0; 8];
+    p(a.len);                    // 8
+    return 0;
+}

@@ -1,0 +1,61 @@
+// T'bound(X) (§6.13.2): 판정, 타입·산술·protocol 디스크립터, 번역 시점 평가
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn p(v: uaddr) { airside { io::printf("%lu\n\0".ptr, v); } }
+protocol ord { fn key(&self) -> si8; }
+impl si4 as ord { fn key(&self) -> si8 { return *self as si8; } }
+const si4_ord: %void = contract si4'bound(ord)::prog else trap();
+const si4_num: verdict[%void, void] = si4'bound(numeric)::prog;
+protocol shape { fn area(&self) -> si4; }
+protocol solid: shape { fn vol(&self) -> si4; }
+struct square { side: si4 }
+struct blob { v: si8 }
+impl square as shape { fn area(&self) -> si4 { return self.side * self.side; } }
+impl square as solid { fn vol(&self) -> si4 { return 0; } }
+
+fn ok(v: verdict[%void, void]) -> uaddr {
+    let d = contract v else { return 0; };
+    return airside { express d as! uaddr; };
+}
+fn yes(v: verdict[%void, void]) -> uaddr { return if ok(v) != 0 then 1 else 0; }
+fn sz(v: verdict[%void, void]) -> uaddr {
+    let d = contract v else { return 99; };
+    return airside { express *(d as! %uaddr); };
+}
+fn al(v: verdict[%void, void]) -> uaddr {
+    let d = contract v else { return 99; };
+    return airside { express *(((d as! uaddr) + 8) as! %uaddr); };
+}
+fn cls(v: verdict[%void, void]) -> uaddr {
+    let d = contract v else { return 99; };
+    let a = airside { express *(d as! %ui2); };
+    let e = airside { express *(((d as! uaddr) + 2) as! %ui1); };
+    let s = airside { express *(((d as! uaddr) + 3) as! %ui1); };
+    return (a as uaddr) * 10000 + (e as uaddr) * 100 + s as uaddr;
+}
+fn gq[T: shape](x: T) -> uaddr { return yes(T'bound(shape)) * 10 + yes(T'bound(solid)); }
+fn gn[T: integer](x: T) -> uaddr { return cls(T'bound(numeric)); }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    p(yes(square'bound(shape)));          // 1
+    p(yes(blob'bound(shape)));            // 0
+    p(yes(square'bound(solid)::prog));    // 1
+    p(yes(ui4'bound(numeric)));           // 1
+    p(yes(fe8s23'bound(integer)));        // 0
+    p(yes(blob'bound(copyable)));         // 0
+    p(yes(ui4'bound(copyable)));
+    p(sz(blob'bound(type)));              // 8
+    p(al(.{ui1, ui2}'bound(type)));       // 2
+    p(cls(si4'bound(integer)));           // 1*10000 + 0 + 32 = 10032
+    p(cls(fe11s52'bound(numeric)));       // 3*10000 + 11*100 + 52 = 31152
+    p(if ok(square'bound(shape)) == ok(square'bound(shape)) then 1 else 0); // 1
+    p(gq(square.{ .side = 2 }));          // 10: solid은 bound에서 witnessed 아님
+    p(gn(5~si2));                         // 10016
+    let g: fn[T: shape](x: T) -> uaddr = gq;
+    p(g(square.{ .side = 2 }));           // 10, lowered
+    let h: fn[T: integer](x: T) -> uaddr = gn;
+    p(h(5~ui8));                          // 64
+    let b = contract si4'bound(ord) else { return 1; };
+    p(if airside { express si4_ord as! uaddr; } == airside { express b as! uaddr; } then 1 else 0); // 1: 같은 디스크립터
+    p(cls(si4_num));                      // 10032
+    return 0;
+}

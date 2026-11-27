@@ -1,0 +1,18 @@
+protocol ord { fn key(&self) -> si8; }
+struct pt { a: ui1 }
+struct blob { v: si8 }
+struct box[T] { v: T }
+fn q[T]() -> uaddr { return T'size::prog; }
+fn r[T]() -> uaddr { return yes(box[T]'bound(ord)); }
+fn yes(v: verdict[%void, void]) -> uaddr { return 0; }
+const b_ord: %void = contract blob'bound(ord) else trap();
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = 1~ui4;
+    let a = x'size;
+    let b = ui4'offset(.a);
+    let c = pt'offset(.0);
+    let d = pt'offset(.q);
+    let e = pt'offset(none.0);
+    let f = ui4'bound(pt);
+    return 0;
+}

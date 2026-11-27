@@ -911,7 +911,7 @@ package body Derivation is
             Lower_Assign (N);
             return 0;
 
-         when N_Fence | N_Trap =>
+         when N_Fence | N_Trap | N_Intrinsic =>
             return 0;
 
          when N_Instruct =>

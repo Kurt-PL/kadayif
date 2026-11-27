@@ -1,0 +1,9 @@
+error - translation failure: this translation-time evaluation invokes trap (§7.10.2) at test/cases/type_intrinsics_err.kr on 8:1
+error - a qualified type intrinsic shall query a closed type at test/cases/type_intrinsics_err.kr on 5:30
+error - the type of a 'bound expression shall be a closed type or a type parameter at test/cases/type_intrinsics_err.kr on 6:39
+error - 'x' is not a type at test/cases/type_intrinsics_err.kr on 11:13
+error - 'offset shall name a field of a struct or of a variant, and 'ui4' places no fields at test/cases/type_intrinsics_err.kr on 12:16
+error - a field position in 'offset needs a type or variant in unnamed-field form at test/cases/type_intrinsics_err.kr on 13:15
+error - no field 'q' in 'pt' at test/cases/type_intrinsics_err.kr on 14:15
+error - 'pt' is not a variant type at test/cases/type_intrinsics_err.kr on 15:15
+error - the path of a bound element shall denote a protocol at test/cases/type_intrinsics_err.kr on 16:23

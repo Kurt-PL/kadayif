@@ -23,6 +23,12 @@ package Parser is
    function Mark return Positive;
    procedure Rewind (To : Positive);
 
+   --  시험 삼아 읽는 동안: 구문 오류를 알리지 않고 Syntax_Error만 던진다
+   Quiet : Boolean := False;
+
+   --  Ahead번째 뒤 토큰의 철자
+   function Text_Ahead (Ahead : Natural) return String;
+
    --  현재 토큰이 K면 넘기고 True
    function Skip (K : Tokens.Token_Kind) return Boolean;
    procedure Expect (K : Tokens.Token_Kind);

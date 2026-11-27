@@ -728,7 +728,7 @@ package body Emit is
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
-               when N_Int_Lit | N_Char_Lit | N_Float_Lit =>
+               when N_Int_Lit | N_Char_Lit | N_Float_Lit | N_Intrinsic =>
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
@@ -2308,6 +2308,7 @@ package body Emit is
       end Align_Section;
 
       Helpers_Done : Boolean := False;
+      Empty_Wanted : Boolean := False;
 
       --  아무것도 하지 않는 소멸 진입점과 크기 0인 immortal object
       procedure Need_Helpers is
@@ -2661,7 +2662,8 @@ package body Emit is
             M.Data_Address (Dst, Arith_Desc (A));
             return;
          elsif Code < -3 then
-            Need_Helpers;
+            --  kd_empty는 서브루틴 사이에서 낸다
+            Empty_Wanted := True;
             M.Data_Address (Dst, Data_Label ("kd_empty"));
             return;
          elsif Kind (A) = Ty_Param then
@@ -5725,6 +5727,49 @@ package body Emit is
             when N_String_Lit =>
                String_Literal (N, R);
 
+            when N_Intrinsic =>
+               --  타입 질의 (§6.13.1): 열린 타입이면 실행 중 배치에서
+               declare
+                  Q : constant Type_Id := Raw_Type (Rec.A);
+                  W : constant String := Idents.Image (Rec.Name);
+               begin
+                  if W = "bound" then
+                     --  verdict[%void, void] (§6.13.2): Pass의 페이로드는
+                     --  디스크립터의 주소
+                     declare
+                        B : constant Check.Bound_Result :=
+                          Check.Bound_Query (N);
+                        V : constant Positive := Side_Variant (T, B.Pass);
+                     begin
+                        Check_Temp (N, R + 2);
+                        Frame_Addr (R, Node_Temps (N));
+                        M.Load_Immediate (R + 1, Bits (Variant_Value (T, V)));
+                        M.Store_Field
+                          (R + 1, R, 0, Shape (N, KSA.Disc_Type (T)));
+                        if B.Pass then
+                           if B.Code = 0 then
+                              Type_Desc_Into (Q, R + 1, N);
+                           else
+                              Bound_Desc (Q, B.Code, R + 1, N);
+                           end if;
+                           M.Store_Field
+                             (R + 1, R, KSA.Variant_Field_Offset (T, V, 1),
+                              Word);
+                        end if;
+                     end;
+                  elsif not Dynamic_Size (Q) then
+                     M.Load_Immediate
+                       (R, Interfaces.Unsigned_64
+                             (Check.Intrinsic_Value (N, Q)));
+                  elsif W = "size" then
+                     Size_Into (Q, R, N);
+                  elsif W = "align" then
+                     Align_Into (Q, R, N);
+                  else
+                     Field_Off_Into (Q, Rec.Index, R);
+                  end if;
+               end;
+
             when N_Name =>
                if Rec.Sym /= 0
                  and then Symbols.Get (Symbol_Id (Rec.Sym)).Kind = Sym_Dep
@@ -7301,6 +7346,18 @@ package body Emit is
                      Stop_At (N, "this assignment to an object of an open"
                               & " type");
                   end if;
+               when N_Intrinsic =>
+                  declare
+                     Q : constant Type_Id := Raw_Type (R.A);
+                  begin
+                     if Dynamic_Size (Q) and then Kind (Q) /= Ty_Param then
+                        if Is_Variant (Q) then
+                           Stop_At (N, "layout queries of open variant"
+                                    & " types");
+                        end if;
+                        Need_Layout (Q, N);
+                     end if;
+                  end;
                when N_Field | N_Construct | N_Anon | N_Array_Con =>
                   --  struct·익명 struct·배열: 실행 중 배치로 (§5.2)
                   if Open then
@@ -7649,6 +7706,22 @@ package body Emit is
          end if;
       end Root_Data;
 
+      --  T'bound(X)가 내는 닫힌 타입의 디스크립터 (§6.13.2)
+      function Bound_Label (N : Node_Id) return String is
+         Q    : constant Type_Id := Type_Id (Get (Get (N).A).Ty);
+         Code : constant Integer := Check.Bound_Query (N).Code;
+      begin
+         if Code = 0 then
+            return Type_Desc (Q);
+         elsif Code > 0 then
+            return Proto_Desc (Q, Code);
+         elsif Code >= -3 then
+            return Arith_Desc (Q);
+         end if;
+         Empty_Wanted := True;
+         return Data_Label ("kd_empty");
+      end Bound_Label;
+
       procedure Static_Data (N : Node_Id) is
          Rec   : constant Node := Get (N);
          T     : constant Type_Id := Type_Of (N);
@@ -7693,7 +7766,9 @@ package body Emit is
                         when Evaluator.To_String => String_Data (A.Node),
                         when Evaluator.To_Static => Static_Label (A.Sym),
                         when Evaluator.To_Subroutine =>
-                          Link_Symbol (Symbol_Id (A.Sym)));
+                          Link_Symbol (Symbol_Id (A.Sym)),
+                        when Evaluator.To_Descriptor =>
+                          Bound_Label (A.Node));
                begin
                   Obj.Relocs.Append
                     (Sections.Relocation'
@@ -7894,6 +7969,9 @@ package body Emit is
                end;
                Next_P := Next_P + 1;
             end loop;
+            if Empty_Wanted then
+               Need_Helpers;
+            end if;
             while Next_T <= Type_Descs.Last_Index loop
                declare
                   D : constant Desc_Request := Type_Descs (Next_T);

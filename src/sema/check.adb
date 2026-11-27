@@ -125,6 +125,10 @@ package body Check is
    --  No_Symbol (아래에 정의)
    function Protocol_Path (Path : Node_Id) return Symbols.Symbol_Id;
    --  Protocol_Path가 이미 알렸는가 (인자 수, bound)
+   package Bound_Query_Maps is new Ada.Containers.Ordered_Maps
+     (Node_Id, Bound_Result);
+   Bound_Queries : Bound_Query_Maps.Map;
+
    Path_Reported : Boolean := False;
    function Instantiate_Protocol (P : Natural; Args : Type_Vectors.Vector)
                                   return Natural;
@@ -1742,6 +1746,15 @@ package body Check is
                   return True;
                end if;
             end;
+         when N_Intrinsic =>
+            if Idents.Image (R.Name) /= "bound"
+              and then Get (R.A).Ty /= 0
+              and then not Is_Open (Type_Id (Get (R.A).Ty))
+            then
+               V := To_Big_Integer
+                 (Intrinsic_Value (E, Type_Id (Get (R.A).Ty)));
+               return True;
+            end if;
          when N_Name =>
             if R.Sym /= 0
               and then Symbols.Get (Symbol_Id (R.Sym)).Kind = Sym_Static
@@ -6089,6 +6102,187 @@ package body Check is
       end;
    end Check_Cast;
 
+   --  타입 질의 (§6.13). 질의하는 타입은 그 타입 노드의 Ty에, offset의
+   --  필드는 Index(1부터)에, 변형은 Sym(1부터, 0이면 구조체)에 둔다.
+   function Check_Intrinsic (N : Node_Id) return Type_Id is
+      R    : constant Node := Get (N);
+      T    : constant Type_Id := Resolve_Type (R.A);
+      Word : constant String := Idents.Image (R.Name);
+   begin
+      if Kind (T) = Ty_Error then
+         return Error_Type;
+      end if;
+      Nodes (Positive (R.A)).Ty := Natural (T);
+      --  세 기계 모두 AArch64 배치다: 중재 기계의 폭은 프로그램 기계와
+      --  번역 기계 폭의 큰 쪽이다 (§6.11.2)
+      if R.Op /= T_EOF and then Is_Open (T) then
+         Error (N, "a qualified type intrinsic shall query a closed type");
+         return Error_Type;
+      end if;
+      if Word = "bound" then
+         --  bound descriptor emission (§6.13.2): 만족 여부는 의미 분석이
+         --  정한다
+         declare
+            Name : constant String :=
+              (if R.Name2 = Idents.No_Ident then ""
+               else Idents.Image (R.Name2));
+            Code : Integer := 0;
+            Pass : Boolean := True;
+            Q    : Type_Rec := (Kind => Ty_Param, others => <>);
+         begin
+            if Is_Open (T) and then Kind (T) /= Ty_Param then
+               Error (N, "the type of a 'bound expression shall be a closed"
+                      & " type or a type parameter");
+               return Error_Type;
+            end if;
+            if Name = "type" then
+               Code := 0;
+            elsif Name = "" then
+               declare
+                  S : constant Symbol_Id := Protocol_Path (R.B);
+               begin
+                  if S = No_Symbol then
+                     if not Path_Reported then
+                        Error (R.B, "the path of a bound element shall"
+                               & " denote a protocol");
+                     end if;
+                     return Error_Type;
+                  end if;
+                  Code := Integer (S);
+                  if R.Op /= T_EOF
+                    and then Protocols.Contains (Natural (S))
+                    and then (for some A of Protocols (Natural (S)).Args =>
+                                Is_Open (A))
+                  then
+                     Error (N, "a qualified 'bound expression shall not"
+                            & " name a generic parameter in its bound");
+                     return Error_Type;
+                  end if;
+                  Pass := Witnessed (T, Natural (S));
+               end;
+            else
+               if Name = "integer" then
+                  Code := -1;
+                  Q.Bound_Integer := True;
+               elsif Name = "numeric" then
+                  Code := -2;
+                  Q.Bound_Numeric := True;
+               elsif Name = "primitive" then
+                  Code := -3;
+                  Q.Bound_Primitive := True;
+               elsif Name = "copyable" then
+                  Code := -4;
+                  Q.Bound_Copyable := True;
+               elsif Name = "atomic" then
+                  Code := -5;
+                  Q.Bound_Atomic := True;
+               elsif Name = "transact" then
+                  Code := -6;
+                  Q.Bound_Transact := True;
+               else
+                  Code := -7;
+                  Q.Bound_Variadic := True;
+               end if;
+               Pass := Satisfies_Rec (T, Q);
+            end if;
+            Bound_Queries.Include (N, (Code, Pass));
+            return Verdict (Ref (Void, Unmanaged), Void);
+         end;
+      elsif Word /= "offset" then
+
+         return Uaddr;
+      end if;
+      --  T'offset(V.f), T'offset(.f)
+      declare
+         Fields : Field_Vectors.Vector;
+         Form   : Form_Kind := Unnamed_Form;
+         V      : Natural := 0;
+         Index  : Natural := 0;
+         Text   : constant String := To_String (R.Text);
+      begin
+         if R.Name2 /= Idents.No_Ident then
+            if not Is_Variant (T) then
+               Error (N, Quote (T) & " is not a variant type");
+               return Error_Type;
+            end if;
+            for I in 1 .. Natural (Info (T).Variants.Length) loop
+               if Info (T).Variants (I).Name = R.Name2 then
+                  V := I;
+               end if;
+            end loop;
+            if V = 0 then
+               Error (N, Quote (T) & " has no variant '"
+                      & Idents.Image (R.Name2) & "'");
+               return Error_Type;
+            end if;
+            Fields := Info (T).Variants (V).Fields;
+            Form := Info (T).Variants (V).Form;
+         elsif Kind (T) = Ty_Anon then
+            for P of Get (T).Params loop
+               Fields.Append (Field_Info'(Ty => P, others => <>));
+            end loop;
+         elsif Kind (T) = Ty_Composite and then Info (T).Kind = Struct_Type
+         then
+            Fields := Info (T).Fields;
+            Form := Info (T).Form;
+         else
+            Error (N, "'offset shall name a field of a struct or of a variant"
+                   & ", and " & Quote (T) & " places no fields");
+            return Error_Type;
+         end if;
+         if R.Flags (F_Index) then
+            if Form /= Unnamed_Form then
+               Error (N, "a field position in 'offset needs a type or variant"
+                      & " in unnamed-field form");
+               return Error_Type;
+            end if;
+            declare
+               Pos : constant Natural := Natural'Value (Text);
+            begin
+               if Pos < Natural (Fields.Length) then
+                  Index := Pos + 1;
+               end if;
+            exception
+               when Constraint_Error => null;
+            end;
+         else
+            for I in 1 .. Natural (Fields.Length) loop
+               if Idents.Image (Fields (I).Name) = Text
+                 and then not Fields (I).Pad
+               then
+                  Index := I;
+               end if;
+            end loop;
+         end if;
+         if Index = 0 then
+            Error (N, "no field '" & Text & "' in " & Quote (T));
+            return Error_Type;
+         end if;
+         Nodes (Positive (N)).Index := Index;
+         Nodes (Positive (N)).Sym := V;
+         return Uaddr;
+      end;
+   end Check_Intrinsic;
+
+   --  닫힌 타입의 레이아웃 질의 값 (§6.13.1)
+   function Bound_Query (N : AST.Node_Id) return Bound_Result is
+     (Bound_Queries (N));
+
+   function Intrinsic_Value (N : Node_Id; T : Type_Id) return Natural is
+      R    : constant Node := Get (N);
+      Word : constant String := Idents.Image (R.Name);
+   begin
+      if Word = "size" then
+         return KSA.Size (T);
+      elsif Word = "align" then
+         return KSA.Align (T);
+      elsif R.Sym /= 0 then
+         return KSA.Variant_Field_Offset (T, R.Sym, R.Index);
+      else
+         return KSA.Field_Offset (T, R.Index);
+      end if;
+   end Intrinsic_Value;
+
    function Check_Field (N : Node_Id) return Type_Id is
       R    : constant Node := Get (N);
       Base : Type_Id := Check_Expr (R.A, No_Type);
@@ -8298,6 +8492,8 @@ package body Check is
             T := Check_Assign (N);
          when N_Cast =>
             T := Check_Cast (N);
+         when N_Intrinsic =>
+            T := Check_Intrinsic (N);
          when N_Field =>
             T := Check_Field (N);
 
@@ -8802,7 +8998,10 @@ package body Check is
                 & " exclusive reference type");
       else
          Evaluator.Evaluate (R.B, T, Cells, Ok, Why);
-         if not Ok then
+         if not Ok and then To_String (Why) = "trap" then
+            Error (N, "translation failure: this translation-time evaluation"
+                   & " invokes trap (§7.10.2)");
+         elsif not Ok then
             Add_Root (N, T);
          end if;
       end if;

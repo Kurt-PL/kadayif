@@ -16,7 +16,8 @@ package Evaluator is
 
    --  결과 안에 놓을 주소 (§4.5): 문자열 리터럴이 만드는 permanent object나
    --  static 바인딩이 다스리는 permanent object
-   type Address_Kind is (To_String, To_Static, To_Subroutine);
+   --  To_Descriptor: T'bound(X)가 내는 디스크립터 (§6.13.2), Node는 그 식
+   type Address_Kind is (To_String, To_Static, To_Subroutine, To_Descriptor);
    type Address is record
       Offset : Natural;          --  결과 안의 셀 오프셋
       Kind   : Address_Kind;
@@ -25,6 +26,7 @@ package Evaluator is
    end record;
    package Address_Vectors is new Ada.Containers.Vectors (Positive, Address);
 
+   --  평가가 trap()을 부르면 Ok는 거짓, Why는 "trap" (번역 실패, §7.10.2)
    procedure Evaluate
      (N     : AST.Node_Id;
       T     : Types.Type_Id;

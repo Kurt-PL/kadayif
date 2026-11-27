@@ -156,6 +156,10 @@ package AST is
       N_Path_Decl,   --  Text: 원천 경로, Name (§10.6)
       N_Qual_Segment, --  경로 단계 (T impl P): A: 타입, B: protocol 경로
       N_Value_Arg,   --  제네릭 인자 자리의 식 (의존 인자, §4.10): A
+      N_Intrinsic,   --  타입 질의 (§6.13): A 타입, Name size/align/offset/
+                     --  bound, Op 기계 (T_EOF, K_Xlat, K_Arbit, T_Ident=prog);
+                     --  offset: Name2 변형, Text 필드 (이름 또는 번호);
+                     --  bound: B 경로 또는 Name2 기본 bound/type
       N_Instruct,    --  instruct 블록 (§6.12): Text 명령 텍스트, List 제약
       N_Instruct_Item); --  Name: in/out/io/clobber, Text: 대상, A: 식,
                         --  B: 받는 바인딩
@@ -176,7 +180,8 @@ package AST is
       F_No_Inline,   --  #no_inline
       F_Symbol,      --  #symbol: 외부 이름은 Symbol_Text (§4.16)
       F_Cellbits,    --  N_Int_Lit: cellbits가 만든 값, 기본 타입 uaddr
-      F_Bracketed);  --  N_Param: &[self] 같은 bracketed self (§9.2)
+      F_Bracketed,   --  N_Param: &[self] 같은 bracketed self (§9.2)
+      F_Index);      --  N_Intrinsic: offset의 필드를 번호로 썼다
    type Flag_Set is array (Flag) of Boolean with Pack;
    No_Flags : constant Flag_Set := [others => False];
 

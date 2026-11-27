@@ -37,6 +37,18 @@ package Check is
 
    --  binary128 연산의 런타임 단위 (pipeline이 정한다)와 그 서브루틴
    Runtime_Units : AST.Id_Vectors.Vector;
+
+   --  T'bound(X) (§6.13.2): X의 bound 원소 코드(위와 같고 type이면 0)와
+   --  의미 분석이 정한 만족 여부
+   type Bound_Result is record
+      Code : Integer := 0;
+      Pass : Boolean := False;
+   end record;
+   function Bound_Query (N : AST.Node_Id) return Bound_Result;
+
+   --  닫힌 타입 T에 대한 레이아웃 질의 N의 값 (§6.13.1)
+   function Intrinsic_Value (N : AST.Node_Id; T : Types.Type_Id)
+                             return Natural;
    function Runtime_Fn (Name : String) return Symbols.Symbol_Id;
 
    --  서브루틴 선언 N에 subject bound가 있는가 (§9.4.2)

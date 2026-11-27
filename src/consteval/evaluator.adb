@@ -1,5 +1,6 @@
 with Ada.Numerics.Big_Numbers.Big_Integers;
 with Check;
+with Idents;
 with Symbols; use type Symbols.Symbol_Kind;
 with KSA;
 with Tokens;
@@ -13,6 +14,7 @@ package body Evaluator is
    use Types;
 
    Unsupported : exception;
+   Trapped     : Boolean := False;
    Reason      : Unbounded_String;
    Found       : Address_Vectors.Vector;
 
@@ -42,6 +44,15 @@ package body Evaluator is
       case R.Kind is
          when N_Int_Lit | N_Char_Lit =>
             V := Check.Int_Value (E);
+         when N_Intrinsic =>
+            --  레이아웃 질의 (§6.13.1)
+            if Idents.Image (R.Name) = "bound"
+              or else Types.Is_Open (Type_Id (Get (R.A).Ty))
+            then
+               Give_Up ("this type intrinsic");
+            end if;
+            V := To_Big_Integer
+              (Check.Intrinsic_Value (E, Type_Id (Get (R.A).Ty)));
          when N_Unary =>
             V := Int_Expr (R.A);
             case R.Op is
@@ -163,6 +174,29 @@ package body Evaluator is
       case R.Kind is
          when N_String_Lit =>
             Found.Append (Address'(Offset, To_String, E, 0));
+         when N_If =>
+            --  contract T'bound(X) else …  (검사가 if e -> v then v else …로
+            --  바꿨다, §7.2.3): 만족 여부는 의미 분석이 정했다
+            if R.P /= No_Node and then R.B /= No_Node
+              and then Get (R.B).Kind = N_Name
+              and then Get (R.A).Kind = N_Intrinsic
+              and then Idents.Image (Get (R.A).Name) = "bound"
+              and then not Types.Is_Open (Type_Id (Get (Get (R.A).A).Ty))
+            then
+               if Check.Bound_Query (R.A).Pass then
+                  Found.Append (Address'(Offset, To_Descriptor, R.A, 0));
+               elsif Get (R.C).Kind = N_Call
+                 and then Get (Get (R.C).A).Kind = N_Trap
+               then
+                  --  번역 실패 (§7.10.2)
+                  Trapped := True;
+                  raise Unsupported;
+               else
+                  Eval_Address (R.C, Offset);
+               end if;
+            else
+               Give_Up ("this contract expression");
+            end if;
          when N_Unary =>
             if R.Op in P_Amp | P_Percent
               and then Get (R.A).Kind = N_Name and then Get (R.A).Sym /= 0
@@ -195,6 +229,26 @@ package body Evaluator is
       case R.Kind is
          when N_Unwritten =>
             null;
+         when N_Intrinsic =>
+            if Kind (T) /= Ty_Verdict then
+               Put_Int (Cells, Offset, KSA.Size (T), Int_Expr (E));
+            elsif Types.Is_Open (Type_Id (Get (R.A).Ty)) then
+               Give_Up ("this type intrinsic");
+            else
+               --  verdict[%void, void] (§6.13.2)
+               declare
+                  Pass : constant Boolean := Check.Bound_Query (E).Pass;
+                  V    : constant Positive := (if Pass then 1 else 2);
+               begin
+                  Put_Int (Cells, Offset, KSA.Size (KSA.Disc_Type (T)),
+                           Variant_Value (T, V));
+                  if Pass then
+                     Found.Append
+                       (Address'(Offset + KSA.Variant_Field_Offset (T, V, 1),
+                                 To_Descriptor, E, 0));
+                  end if;
+               end;
+            end if;
          when N_Construct =>
             Eval_Construct (E, T, Offset, Cells);
          when N_Array_Con =>
@@ -265,6 +319,7 @@ package body Evaluator is
       Why   : out Ada.Strings.Unbounded.Unbounded_String) is
    begin
       Found.Clear;
+      Trapped := False;
       Addrs.Clear;
       Cells.Clear;
       Cells.Append (0, Ada.Containers.Count_Type (KSA.Size (T)));
@@ -275,7 +330,8 @@ package body Evaluator is
    exception
       when Unsupported =>
          Ok := False;
-         Why := Reason;
+         Why := (if Trapped then To_Unbounded_String ("trap")
+                 else Reason);
    end Evaluate;
 
 end Evaluator;

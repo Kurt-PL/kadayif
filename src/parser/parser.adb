@@ -25,6 +25,10 @@ package body Parser is
 
    function Mark return Positive is (Cur);
 
+   function Text_Ahead (Ahead : Natural) return String is
+     (if Cur + Ahead <= Toks.Last_Index
+      then Scanner.Spelling (Src, Toks (Cur + Ahead)) else "");
+
    procedure Rewind (To : Positive) is
    begin
       Cur := To;
@@ -72,7 +76,9 @@ package body Parser is
 
    procedure Fail (Message : String) is
    begin
-      if Peek = T_EOF then
+      if Quiet then
+         raise Syntax_Error;
+      elsif Peek = T_EOF then
          Diagnostics.Error (Here, Message & ", found end of source unit");
       else
          Diagnostics.Error
@@ -83,6 +89,9 @@ package body Parser is
 
    procedure Unimplemented (What : String) is
    begin
+      if Quiet then
+         raise Syntax_Error;
+      end if;
       Diagnostics.Unimplemented (Here, What);
       raise Syntax_Error;
    end Unimplemented;
