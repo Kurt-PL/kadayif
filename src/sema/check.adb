@@ -343,24 +343,28 @@ package body Check is
       return Has_Impl (T, P);
    end Witnessed;
 
-   Match_Depth : Natural := 0;
+   --  지금 따지는 (T, P): 자기 자신을 거쳐서만 성립하는 impl은 없다
+   --  (impl(T) T as P처럼 되도는 것, §9.4)
+   package Key_Sets is new Ada.Containers.Ordered_Sets (Long_Long_Integer);
+   In_Progress : Key_Sets.Set;
 
    --  구체 타입 T에 P의 impl 블록이 있는가
    function Has_Impl (T : Type_Id; P : Natural) return Boolean is
       Args : Type_Vectors.Vector;
       R    : Boolean;
+      K    : constant Long_Long_Integer := Impl_Key (T, P);
    begin
-      if Proto_Impls.Contains (Impl_Key (T, P))
+      if Proto_Impls.Contains (K)
         or else (for some S of Current_Subjects =>
                    S.T = T and then Entails (S.P, P))
       then
          return True;
-      elsif Match_Depth > 8 then
-         return False;   --  impl(T: P) T as P 같은 되돌이
+      elsif In_Progress.Contains (K) then
+         return False;
       end if;
-      Match_Depth := Match_Depth + 1;
+      In_Progress.Insert (K);
       R := Find_Proto_Blanket (T, P, Args) /= 0;
-      Match_Depth := Match_Depth - 1;
+      In_Progress.Delete (K);
       return R;
    end Has_Impl;
 

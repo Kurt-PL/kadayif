@@ -17,6 +17,25 @@ package body Statements is
      (Peek = T_Ident and then Peek (1) = P_Colon
       and then Peek (2) in P_LBrace | K_Loop | K_While | K_If | K_Match);
 
+   --  contract 이름[…] 뒤: 짝이 맞는 ']' 다음 토큰이 선언을 잇는가
+   function Contract_Decl_After_Bracket return Boolean is
+      Depth : Natural := 0;
+      K     : Natural := 2;
+   begin
+      loop
+         case Peek (K) is
+            when T_EOF => return False;
+            when P_LBracket | P_LParen | P_LBrace => Depth := Depth + 1;
+            when P_RBracket | P_RParen | P_RBrace =>
+               Depth := Depth - 1;
+               exit when Depth = 0;
+            when others => null;
+         end case;
+         K := K + 1;
+      end loop;
+      return Peek (K + 1) in P_LBrace | P_Semi | K_With;
+   end Contract_Decl_After_Bracket;
+
    function Starts_Control return Boolean is
      (Starts_Label
       or else Peek in P_LBrace | K_If | K_While | K_Loop | K_Airside
@@ -26,8 +45,11 @@ package body Statements is
       or else Peek = K_Instruct
       or else (Peek = K_Contract
                and then not (Peek (1) = T_Ident
-                             and then Peek (2) in P_LBrace | P_LBracket
-                                                | P_Semi | K_With)));
+                             and then (Peek (2) in P_LBrace | P_Semi | K_With
+                                       or else
+                                         (Peek (2) = P_LBracket
+                                          and then
+                                          Contract_Decl_After_Bracket)))));
 
    --  label_ref = '.', ws, identifier ;
    function Parse_Label_Ref return Idents.Ident is
