@@ -222,6 +222,7 @@ package body Emit is
       Continue_L, Exit_L : Label;
       Depth              : Natural;   --  들어올 때 Live의 길이
       Slot               : Natural := 0;   --  공급한 값을 둘 자리
+      Sp                 : Natural := 0;   --  들어올 때 밀어 둔 스택 셀 수
    end record;
    package Loop_Vectors is new Ada.Containers.Vectors (Positive, Loop_Labels);
    package Nat_Vectors is new Ada.Containers.Vectors (Positive, Natural);
@@ -2032,10 +2033,39 @@ package body Emit is
          Release (E, R);
       end Store_Value;
 
+      --  식 창 옮기기: Temp R에서 평가할 식에 남은 Temp가 모자랄 만하면 0 ..
+      --  R - 1을 스택에 밀어 두고 0부터 평가해 R로 옮긴다. 잎 식(Temp
+      --  하나)은 R, R + 1만 있으면 되고, 나머지 구성은 R .. R + 4를 쓴다.
+      function Leaf (N : Node_Id) return Boolean is
+        (Get (N).Kind in N_Name | N_Int_Lit | N_Char_Lit | N_Intrinsic
+         and then Class_Of (Type_Of (N)) = Scalar_Class);
+
+      function Must_Rebase (N : Node_Id; R : Temp) return Boolean is
+        (R > 0 and then Natural (R) >= M.Max_Temps
+                          - (if Leaf (N) then 2 else 4));
+
+      procedure Rebased
+        (N : Node_Id; R : Temp;
+         Eval : not null access procedure (N : Node_Id; R : Temp)) is
+      begin
+         for K in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (K));
+         end loop;
+         Eval (N, 0);
+         M.Move (R, 0);
+         for K in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (K));
+         end loop;
+      end Rebased;
+
       --  객체 식의 주소. 집합체 값이면 그 값이 있는 곳의 주소.
       procedure Address (N : Node_Id; R : Temp) is
          Rec : constant Node := Get (N);
       begin
+         if Must_Rebase (N, R) then
+            Rebased (N, R, Address'Access);
+            return;
+         end if;
          Check_Temp (N, R);
          case Rec.Kind is
             when N_Name =>
@@ -2133,6 +2163,10 @@ package body Emit is
          Fail_L : constant Label := M.New_Label;
          Done_L : constant Label := M.New_Label;
       begin
+         if Must_Rebase (N, R) then
+            Rebased (N, R, Success_Flag'Access);
+            return;
+         end if;
          Branch (N, Fail_L, When_Pass => False, R => R);
          M.Load_Immediate (R, 1);
          M.Jump (Done_L);
@@ -5592,6 +5626,10 @@ package body Emit is
          Rec : constant Node := Get (N);
          T   : constant Type_Id := Type_Of (N);
       begin
+         if Must_Rebase (N, R) then
+            Rebased (N, R, Value'Access);
+            return;
+         end if;
          Check_Temp (N, R);
          if Rec.Kind = N_Instruct then
             for K in 0 .. Integer (R) - 1 loop
@@ -5672,7 +5710,8 @@ package body Emit is
                Saved : constant Node_Id := Raw_Target;
             begin
                Loops.Append
-                 (Loop_Labels'(N, Done, Done, Natural (Live.Length), Slot));
+                 (Loop_Labels'(N, Done, Done, Natural (Live.Length), Slot,
+                               M.Stack_Depth));
                Raw_Target := N;
                Value (N, R);
                Raw_Target := Saved;
@@ -6665,7 +6704,8 @@ package body Emit is
                Saved : constant Node_Id := Raw_Target;
             begin
                Loops.Append
-                 (Loop_Labels'(N, Done, Done, Natural (Live.Length), Slot));
+                 (Loop_Labels'(N, Done, Done, Natural (Live.Length), Slot,
+                               M.Stack_Depth));
                Raw_Target := N;
                Effect (N);
                Raw_Target := Saved;
@@ -6711,7 +6751,7 @@ package body Emit is
                      Loops.Append
                        (Loop_Labels'(N, Done, Done, Mark,
                          (if Value_Slots.Contains (N) then Value_Slots (N)
-                          else 0)));
+                          else 0), M.Stack_Depth));
                   end if;
                   for I in 1 .. Rec.List.Count loop
                      declare
@@ -6797,7 +6837,7 @@ package body Emit is
                     (N, (if Has_C then M.New_Label else Head), M.New_Label,
                      Natural (Live.Length),
                      (if Value_Slots.Contains (N) then Value_Slots (N)
-                      else 0));
+                      else 0), M.Stack_Depth);
                   Else_L : constant Label :=
                     (if Rec.Kind = N_While and then Rec.C /= No_Node
                      then M.New_Label else L.Exit_L);
@@ -6887,10 +6927,13 @@ package body Emit is
                      end if;
                   end if;
                   Destroy_Down_To (L.Depth, 0);
+                  --  식 가운데서 밀어 둔 셀은 버린다
+                  M.Drop_Stack (M.Stack_Depth - L.Sp);
                   M.Jump (L.Exit_L);
                end;
             when N_Continue =>
                Destroy_Down_To (Find_Loop (Node_Id (Rec.Sym)).Depth, 0);
+               M.Drop_Stack (M.Stack_Depth - Find_Loop (Node_Id (Rec.Sym)).Sp);
                M.Jump (Find_Loop (Node_Id (Rec.Sym)).Continue_L);
 
             when N_Return =>

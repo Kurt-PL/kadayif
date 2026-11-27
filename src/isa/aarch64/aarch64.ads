@@ -82,6 +82,8 @@ package AArch64 is
      (M : in out Machine; Dst : Temp; Index : Natural; Bits : Positive);
    overriding procedure Halt (M : in out Machine);
    overriding procedure Stack_Allocate (M : in out Machine; Dst, Size : Temp);
+   overriding function Stack_Depth (M : Machine) return Natural;
+   overriding procedure Drop_Stack (M : in out Machine; Bytes : Natural);
    overriding procedure Count_Leading_Zeros
      (M : in out Machine; Dst, Src : Temp);
    overriding procedure Copy_Memory_Dynamic
@@ -182,6 +184,7 @@ private
       Next_Label   : Positive := 1;
       Return_Label : Label := 1;
       Entries      : Entry_Vectors.Vector;
+      Depth        : Natural := 0;   --  Stack_Depth
    end record;
 
 end AArch64;

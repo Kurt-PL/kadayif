@@ -1,0 +1,13 @@
+// 깊은 식과 lowered 제네릭, match
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn sum[T: numeric](a: T, b: T) -> T { return a + (b + (a + (b + (a + (b + (a + (b + (a * b)))))))); }
+enum sh { c { si8 }, r { si8, si8 } }
+fn area(s: sh) -> si8 { return match s { let sh::c.{ x } -> x * (x + (x + (x + (x + (x + x))))); let sh::r.{ a, b } -> a * (b + (a + (b + (a + b)))); ? -> 0; }; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let g: fn[T: numeric](a: T, b: T) -> T = sum;
+    let x = g(2~si8, 3~si8);
+    let y = sum(2~si8, 3~si8);
+    let z = area(sh::c.{ 2 }) + (area(sh::r.{ 2, 3 }) + (1 + (2 + (3 + (4 + (5 + 6))))));
+    airside { io::printf("%ld %ld %ld\n\0".ptr, x, y, z); }
+    return 0;
+}

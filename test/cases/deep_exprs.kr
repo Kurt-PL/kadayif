@@ -1,0 +1,20 @@
+// 깊은 식: 부동소수점·넓은 정수·binary128·캐스트·조건, lowered 제네릭과 match
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn pf(x: fe11s52) { airside { io::printf("%.17g\n\0".ptr, x); } }
+fn pw(x: ui16) { let h = (x >> 64) as ui8; let l = x as ui8; airside { io::printf("%016lx%016lx\n\0".ptr, h, l); } }
+fn pi(x: si8) { airside { io::printf("%ld\n\0".ptr, x); } }
+fn pq(x: fe15s112) { pf(x as fe11s52); }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let f = 1.25~fe11s52;
+    let w = 0x1234_5678_9abc_def0_1111~ui16;
+    let q = 1.5~fe15s112;
+    let i = 3~si8;
+    let s = 2.5~fe8s23;
+    pf((f - (f * (f + (f - (f * (f + (f - (f * (f + (f - (f * (f + f)))))))))))));
+    pw((w + (w * (w ^ (w + (w * (w ^ (w + (w * (w ^ (w + w)))))))))));
+    pq((q + (q * (q + (q * (q + (q * (q + (q * (q + q))))))))));
+    pi((((i - (i + (i * (i - (i + (i * (i - (i + (i * (i - (i + i)))))))))))) as fe11s52 as si8));
+    pf(((s * (s + (s * (s + (s * (s + (s * (s + (s * (s + s))))))))))) as fe11s52);
+    pi(if (i + (i + (i + (i + (i + (i + (i + (i + (i + i))))))))) == 30 and (i * (i * (i * i))) > 50 then 1 else 0);
+    return 0;
+}

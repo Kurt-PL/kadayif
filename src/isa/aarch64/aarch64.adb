@@ -26,7 +26,10 @@ package body AArch64 is
    function Img (N : Integer) return String is
      (Ada.Strings.Fixed.Trim (N'Image, Ada.Strings.Left));
 
-   function Phys (T : Temp) return Reg is (9 + Reg (T));
+   --  Temp 0–6은 x9–x15. x16·x17은 이 백엔드의 scratch라 Temp로 쓰면 안 된다.
+   function Phys (T : Temp) return Reg is
+     (if Natural (T) < 7 then 9 + Reg (T)
+      else raise Program_Error with "temp" & T'Image & " out of range");
    function X (N : Reg) return String is ("x" & Img (N));
    function W (N : Reg) return String is ("w" & Img (N));
    function X (T : Temp) return String is (X (Phys (T)));
@@ -82,6 +85,7 @@ package body AArch64 is
       Frame_Size : Natural)
    is
    begin
+      M.Depth := 0;
       M.Return_Label := M.New_Label;
       if Global then
          Put (M, ".globl " & Symbol, Kind => Directive);
@@ -591,12 +595,14 @@ package body AArch64 is
       N : constant Reg := Reg (Named_Reg (Name));
    begin
       Put (M, "str " & X (N) & ", [sp, #-16]!", E.Str_Pre (N, SP, -16));
+      M.Depth := M.Depth + 16;
    end Push_Named;
 
    overriding procedure Pop_Named (M : in out Machine; Name : String) is
       N : constant Reg := Reg (Named_Reg (Name));
    begin
       Put (M, "ldr " & X (N) & ", [sp], #16", E.Ldr_Post (N, SP, 16));
+      M.Depth := M.Depth - 16;
    end Pop_Named;
 
    overriding procedure Raw_Word
@@ -859,11 +865,29 @@ package body AArch64 is
    overriding procedure Save_Temp (M : in out Machine; R : Temp) is
    begin
       Put (M, "str " & X (R) & ", [sp, #-16]!", E.Str_Pre (Phys (R), SP, -16));
+      M.Depth := M.Depth + 16;
    end Save_Temp;
+
+   overriding function Stack_Depth (M : Machine) return Natural is
+     (M.Depth);
+
+   overriding procedure Drop_Stack (M : in out Machine; Bytes : Natural) is
+      Left : Natural := Bytes;
+   begin
+      while Left > 0 loop
+         declare
+            K : constant Natural := Natural'Min (Left, 4080);
+         begin
+            Put (M, "add sp, sp, #" & Img (K), E.Add_Imm (SP, SP, K));
+            Left := Left - K;
+         end;
+      end loop;
+   end Drop_Stack;
 
    overriding procedure Restore_Temp (M : in out Machine; R : Temp) is
    begin
       Put (M, "ldr " & X (R) & ", [sp], #16", E.Ldr_Post (Phys (R), SP, 16));
+      M.Depth := M.Depth - 16;
    end Restore_Temp;
 
    overriding procedure Reserve_Outgoing (M : in out Machine; Size : Natural)
@@ -872,6 +896,7 @@ package body AArch64 is
       if Size > 0 then
          Put (M, "sub sp, sp, #" & Img (Size), E.Sub_Imm (SP, SP, Size));
       end if;
+      M.Depth := M.Depth + Size;
    end Reserve_Outgoing;
 
    overriding procedure Release_Outgoing (M : in out Machine; Size : Natural)
@@ -880,6 +905,7 @@ package body AArch64 is
       if Size > 0 then
          Put (M, "add sp, sp, #" & Img (Size), E.Add_Imm (SP, SP, Size));
       end if;
+      M.Depth := M.Depth - Size;
    end Release_Outgoing;
 
    overriding procedure Store_Outgoing

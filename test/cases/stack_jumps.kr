@@ -1,0 +1,13 @@
+// 식 가운데의 continue: 밀어 둔 스택을 되돌린다 (예전에는 반복마다 샜다)
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn f(a: ui8, b: ui8) -> ui8 { return a + b; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut i = 0~ui8;
+    let mut s = 0~ui8;
+    while i < 3000000 {
+        i = i + 1;
+        s = s + f(i, if i % 2 == 0 then { continue; } else 1);
+    }
+    airside { io::printf("%lu\n\0".ptr, s); }
+    return 0;
+}

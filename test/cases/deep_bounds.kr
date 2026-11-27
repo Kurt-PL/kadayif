@@ -15,18 +15,7 @@ struct s { v: si4 }
 fn fails(v: verdict[%void, void]) -> si4 { let d = contract v else { return 1; }; return 0; }
 extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     let d = contract w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[w[si4]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]'bound(p) else { return 1; };
-    let v0 = 7~si4;
-    let v1 = w.{ .v = v0 };
-    let v2 = w.{ .v = v1 };
-    let v3 = w.{ .v = v2 };
-    let v4 = w.{ .v = v3 };
-    let v5 = w.{ .v = v4 };
-    let v6 = w.{ .v = v5 };
-    let v7 = w.{ .v = v6 };
-    let v8 = w.{ .v = v7 };
-    let v9 = w.{ .v = v8 };
-    let v10 = w.{ .v = v9 };
-    let v11 = w.{ .v = v10 };
+    let v11 = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = w.{ .v = 7~si4 } } } } } } } } } } };
     let n = count(&v11);
     let c = fails(s'bound(a));
     airside { io::printf("%d %d\n\0".ptr, n, c); }

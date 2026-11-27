@@ -196,6 +196,11 @@ package Instruction_Set is
 
    --  호출
    procedure Save_Temp (M : in out ISA; R : Temp) is abstract;
+
+   --  서브루틴에 들어온 뒤 밀어 둔 스택 셀 수 (내보낸 순서대로 센다), 그리고
+   --  센 수는 그대로 두고 sp만 되돌리기 (식 밖으로 뛰는 break·continue)
+   function Stack_Depth (M : ISA) return Natural is abstract;
+   procedure Drop_Stack (M : in out ISA; Bytes : Natural) is abstract;
    procedure Restore_Temp (M : in out ISA; R : Temp) is abstract;
    procedure Reserve_Outgoing (M : in out ISA; Size : Natural) is abstract;
    procedure Release_Outgoing (M : in out ISA; Size : Natural) is abstract;
