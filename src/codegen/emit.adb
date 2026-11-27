@@ -6022,8 +6022,9 @@ package body Emit is
                            end loop;
                            if E > J then
                               if not M.Is_Mill_Register (Tg (J .. E - 1)) then
-                                 Unimplemented (N, "the mill identifier "
-                                                & Tg (J .. E - 1) & " (§6.12)");
+                                 Unimplemented
+                                   (N, "the mill identifier "
+                                    & Tg (J .. E - 1) & " (§6.12)");
                               end if;
                               NC := NC + 1;
                               Clobbers (NC) :=
