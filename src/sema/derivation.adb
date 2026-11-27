@@ -914,6 +914,30 @@ package body Derivation is
          when N_Fence | N_Trap =>
             return 0;
 
+         when N_Instruct =>
+            --  in은 값의 사용, out은 바인딩에 참조 없는 값의 저장 (§6.12)
+            for I in 1 .. R.List.Count loop
+               declare
+                  IR : constant Node := Get (Item (R.List, I));
+               begin
+                  if IR.A /= No_Node then
+                     declare
+                        V : constant Natural := Lower (IR.A);
+                     begin
+                        if V /= 0 then
+                           Use_Reg (V, N);
+                        end if;
+                     end;
+                  end if;
+                  if IR.B /= No_Node then
+                     Emit ((Op => Op_Store, Node => N,
+                            P => Lower_Place (IR.B), Src => 0,
+                            Ty => Type_Of (IR.B), others => <>));
+                  end if;
+               end;
+            end loop;
+            return 0;
+
          when N_Cas =>
             --  joint access: 대상을 거친 적재와 저장 (§8.6). 값은 참조를
             --  담지 않는다 (검사가 보장한다).

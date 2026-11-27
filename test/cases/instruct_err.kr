@@ -1,0 +1,16 @@
+fn a(x: ui8) -> ui8 {
+    let mut r: ui8 = 0;
+    instruct { mov 'r, 'x } with { in('x) = x; out('r) -> r; }
+    return r;
+}
+fn b(x: ui8) -> ui8 {
+    let r: ui8 = 0;
+    airside { instruct { mov 'r, x0 } with { in(x0) = x; out('r) -> r; } }
+    return r;
+}
+fn c(x: ui8) {
+    airside { instruct { mov 'q, \z } with { in('x) = x; } }
+}
+fn d(x: ui8) {
+    airside { instruct { frobnicate x0 } with { in(x0) = x; } }
+}

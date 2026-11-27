@@ -1,0 +1,1 @@
+error - the instruction text does not follow the syntax of the environment: unrecognized instruction mnemonic at test/cases/instruct_asm_err.kr on 2:15

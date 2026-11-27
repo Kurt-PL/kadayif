@@ -244,6 +244,50 @@ package body Scanner is
             J := J + 1;
          end loop;
          Push (Keyword (Text (I .. J - 1)), J - 1);
+         if Result.Last_Element.Kind = K_Instruct then
+            --  instruction text: 짝이 맞는 '}'까지 Kurt의 어휘 규칙 밖
+            --  (escape는 \ 다음 한 글자, §6.12)
+            declare
+               K     : Positive := I;
+               Depth : Natural := 0;
+            begin
+               while K <= Text'Last and then Is_Space (Text (K)) loop
+                  K := K + 1;
+               end loop;
+               if K <= Text'Last and then Text (K) = '{' then
+                  declare
+                     Start : constant Positive := K + 1;
+                  begin
+                     K := Start;
+                     loop
+                        exit when K > Text'Last;
+                        if Text (K) = '\' and then K < Text'Last then
+                           K := K + 2;
+                        elsif Text (K) = '{' then
+                           Depth := Depth + 1;
+                           K := K + 1;
+                        elsif Text (K) = '}' then
+                           exit when Depth = 0;
+                           Depth := Depth - 1;
+                           K := K + 1;
+                        else
+                           K := K + 1;
+                        end if;
+                     end loop;
+                     if K > Text'Last then
+                        Diagnostics.Error
+                          (At_I, "the instruction text of an instruct block"
+                           & " is not closed");
+                        I := Text'Last + 1;
+                     else
+                        Result.Append
+                          (Token'(T_Instruct_Text, Start, K - 1, False));
+                        I := K + 1;
+                     end if;
+                  end;
+               end if;
+            end;
+         end if;
       end Scan_Ident;
 
       function Is_Raw_Opening return Boolean is
@@ -299,6 +343,24 @@ package body Scanner is
                Scan_Delimited (T_Raw_String);
             elsif C = ''' and then Strip.Char_Literal_End (Text, I) > 0 then
                Push (T_Char, Strip.Char_Literal_End (Text, I));
+            elsif C = ''' and then (Peek (1) = '?'
+                                     or else Strip.Is_Ident_Char (Peek (1)))
+            then
+               --  operand target (§6.12): 'name, 'N, '?
+               declare
+                  J : Positive := I + 1;
+               begin
+                  if Text (J) = '?' then
+                     J := J + 1;
+                  else
+                     while J <= Text'Last
+                       and then Strip.Is_Ident_Char (Text (J))
+                     loop
+                        J := J + 1;
+                     end loop;
+                  end if;
+                  Push (T_Operand, J - 1);
+               end;
             elsif C = 'i' and then Peek (1) = '#'
               and then Strip.Is_Ident_Start (Peek (2))
             then

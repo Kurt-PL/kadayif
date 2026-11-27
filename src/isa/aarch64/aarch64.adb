@@ -541,6 +541,75 @@ package body AArch64 is
       M.Place (Done);
    end Copy_Memory_Dynamic;
 
+   --  x0–x30, w0–w30 (lr, fp 포함). sp, xzr는 피연산자가 될 수 없다.
+   function Named_Reg (Name : String) return Integer is
+   begin
+      if Name = "lr" then
+         return 30;
+      elsif Name = "fp" then
+         return 29;
+      elsif Name'Length in 2 .. 3
+        and then Name (Name'First) in 'x' | 'w'
+        and then (for all C of Name (Name'First + 1 .. Name'Last) =>
+                    C in '0' .. '9')
+      then
+         declare
+            N : constant Natural :=
+              Natural'Value (Name (Name'First + 1 .. Name'Last));
+         begin
+            return (if N <= 30 then N else -1);
+         end;
+      end if;
+      return -1;
+   end Named_Reg;
+
+   overriding function Is_Mill_Register
+     (M : Machine; Name : String) return Boolean is
+     (Named_Reg (Name) >= 0);
+
+   overriding procedure Load_Frame_Named
+     (M : in out Machine; Name : String; Offset : Natural; Ty : Scalar) is
+   begin
+      Frame_Access (M, Reg (Named_Reg (Name)), Offset, Ty, Store => False);
+   end Load_Frame_Named;
+
+   overriding procedure Store_Frame_Named
+     (M : in out Machine; Name : String; Offset : Natural; Ty : Scalar) is
+   begin
+      Frame_Access (M, Reg (Named_Reg (Name)), Offset, Ty, Store => True);
+   end Store_Frame_Named;
+
+   overriding procedure Push_Named (M : in out Machine; Name : String) is
+      N : constant Reg := Reg (Named_Reg (Name));
+   begin
+      Put (M, "str " & X (N) & ", [sp, #-16]!", E.Str_Pre (N, SP, -16));
+   end Push_Named;
+
+   overriding procedure Pop_Named (M : in out Machine; Name : String) is
+      N : constant Reg := Reg (Named_Reg (Name));
+   begin
+      Put (M, "ldr " & X (N) & ", [sp], #16", E.Ldr_Post (N, SP, 16));
+   end Pop_Named;
+
+   overriding procedure Raw_Word
+     (M : in out Machine; W : Interfaces.Unsigned_32)
+   is
+      Hex  : constant String := "0123456789abcdef";
+      Img  : String (1 .. 8);
+      V    : Interfaces.Unsigned_32 := W;
+   begin
+      for I in reverse Img'Range loop
+         Img (I) := Hex (Natural (V mod 16) + 1);
+         V := V / 16;
+      end loop;
+      Put (M, ".inst 0x" & Img, Word (W));
+   end Raw_Word;
+
+   overriding function Operand_Register
+     (M : Machine; K : Natural; Size : Positive) return String is
+     ((if Size <= 4 then "w" else "x")
+      & Ada.Strings.Fixed.Trim (K'Image, Ada.Strings.Left));
+
    overriding procedure Fence (M : in out Machine; P : Fence_Properties) is
    begin
       if P.Hold_Loads or else P.Hold_Stores then

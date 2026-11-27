@@ -5,6 +5,8 @@ package Tokens is
      (T_EOF,
       T_Ident, T_Int, T_Float, T_Char, T_String, T_Raw_String,
       T_Annotation,
+      T_Instruct_Text,   --  instruct 본문의 명령 텍스트 (중괄호 안, 6.12)
+      T_Operand,         --  제약 절의 operand target
 
       --  키워드 (§3.4)
       K_Airside, K_And, K_Arbit, K_As, K_Atomic,

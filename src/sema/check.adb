@@ -7723,6 +7723,189 @@ package body Check is
       return To_Integer (Int_Value (E));
    end Array_Length;
 
+   --  inline instruct 블록 (§6.12): 제약의 꼴과 피연산자를 검사한다
+   function Instruct_Operand_Type (T : Type_Id) return Boolean is
+     (Kind (T) = Ty_Error
+      or else (Kind (T) = Ty_Int and then Get (T).Cells <= 8)
+      or else (Kind (T) = Ty_Ref and then Kind (Get (T).Target) /= Ty_Dyn)
+      or else Kind (T) = Ty_Fn);
+
+   procedure Check_Instruct (N : Node_Id) is
+      R     : constant Node := Get (N);
+      Text  : constant String := To_String (R.Text);
+      Mode  : Character := ' ';   --  N 이름, P 차례, M mill
+      Names_Seen : Unbounded_String;
+      Positional : Natural := 0;
+      Taken_Index : array (0 .. 63) of Boolean := [others => False];
+      Next_Seq : Natural := 0;
+   begin
+      Require_Airside (N, "an inline instruct block");
+      for I in 1 .. R.List.Count loop
+         declare
+            It   : constant Node_Id := Item (R.List, I);
+            IR   : constant Node := Get (It);
+            Word : constant String := Idents.Image (IR.Name);
+            Tg   : constant String := To_String (IR.Text);
+            M    : constant Character :=
+              (if Word = "clobber" then ' '
+               elsif Tg'Length > 1 and then Tg (Tg'First) = '''
+               then (if Tg (Tg'First + 1) in '0' .. '9' | '?' then 'P'
+                     else 'N')
+               else 'M');
+         begin
+            if M /= ' ' then
+               if Mode = ' ' then
+                  Mode := M;
+               elsif Mode /= M then
+                  Error (It, "the entries of a constraint clause shall use"
+                         & " the same operand-targeting mode");
+               end if;
+               if M = 'P' then
+                  if Tg (Tg'First + 1) = '?' then
+                     --  '?: 'N이 쓰지 않은 가장 낮은 색인 (아래에서 다시 센다)
+                     null;
+                  else
+                     declare
+                        K : constant Natural :=
+                          Natural'Value (Tg (Tg'First + 1 .. Tg'Last));
+                     begin
+                        if K > 63 or else Taken_Index (K) then
+                           Error (It, "this positional target is repeated");
+                        else
+                           Taken_Index (K) := True;
+                        end if;
+                     end;
+                  end if;
+                  Positional := Positional + 1;
+               elsif M = 'N' then
+                  if Index (Names_Seen, " " & Tg & " ") > 0 then
+                     Error (It, "the operand target " & Tg
+                            & " is repeated");
+                  end if;
+                  Append (Names_Seen, " " & Tg & " ");
+               else
+                  if Index (Names_Seen, " " & Tg & " ") > 0 then
+                     Error (It, "the mill identifier " & Tg
+                            & " is repeated");
+                  end if;
+                  Append (Names_Seen, " " & Tg & " ");
+               end if;
+            end if;
+            if IR.A /= No_Node then
+               declare
+                  T : constant Type_Id := Check_Expr (IR.A, No_Type);
+               begin
+                  if not Instruct_Operand_Type (T) then
+                     Unimplemented (IR.A, "instruct operands of type "
+                                    & Quote (T) & " (§6.12)");
+                  end if;
+               end;
+            end if;
+            if IR.B /= No_Node then
+               declare
+                  S : constant Symbol_Id :=
+                    Names.Lookup (Get (Item (Get (Get (IR.B).A).List, 1))
+                                    .Name);
+               begin
+                  if S = No_Symbol
+                    or else Symbols.Get (S).Kind not in Sym_Local
+                    or else not Symbols.Get (S).Mutable
+                  then
+                     Error (IR.B, "the binding after '->' shall be a"
+                            & " multi-assignment binding");
+                  else
+                     Nodes (Positive (IR.B)).Sym := Natural (S);
+                     Set_Type (IR.B, Type_Id (Symbols.Get (S).Ty));
+                     if Kind (Type_Id (Symbols.Get (S).Ty)) in Ty_Ref | Ty_Fn
+                     then
+                        --  chain rules가 따라갈 수 없는 참조
+                        Unimplemented (IR.B, "instruct outputs of reference"
+                                       & " or subroutine pointer types");
+                     end if;
+                     if not Instruct_Operand_Type
+                              (Type_Id (Symbols.Get (S).Ty))
+                     then
+                        Unimplemented (IR.B, "instruct operands of type "
+                                       & Quote (Type_Id (Symbols.Get (S).Ty))
+                                       & " (§6.12)");
+                     end if;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      --  명령 텍스트의 Kurt operand (§6.12)
+      declare
+         J : Natural := Text'First;
+      begin
+         while J <= Text'Last loop
+            if Text (J) = '\' then
+               if J = Text'Last
+                 or else Text (J + 1) not in '\' | ''' | '{' | '}'
+               then
+                  Error (N, "an instruction text escape shall be \\, \',"
+                         & " \{, or \}");
+               end if;
+               J := J + 2;
+            elsif Text (J) = '''
+              and then (J = Text'First
+                        or else not (Text (J - 1) in 'a' .. 'z' | 'A' .. 'Z'
+                                     | '0' .. '9' | '_'))
+            then
+               declare
+                  K : Natural := J + 1;
+               begin
+                  if K <= Text'Last and then Text (K) = '(' then
+                     Unimplemented (N, "inline expression operands of"
+                                    & " instruct blocks (§6.12)");
+                  elsif K <= Text'Last and then Text (K) = '?' then
+                     if Mode /= 'P' then
+                        Error (N, "'? takes a positional constraint, and"
+                               & " this constraint clause has none");
+                     end if;
+                     Next_Seq := Next_Seq + 1;
+                     K := K + 1;
+                  else
+                     while K <= Text'Last
+                       and then Text (K) in 'a' .. 'z' | 'A' .. 'Z'
+                                          | '0' .. '9' | '_'
+                     loop
+                        K := K + 1;
+                     end loop;
+                     declare
+                        Op : constant String := Text (J .. K - 1);
+                     begin
+                        if Op'Length = 1 then
+                           Error (N, "a Kurt operand shall be 'name, 'N,"
+                                  & " '?, or '(expr)");
+                        elsif Op (Op'First + 1) in '0' .. '9' then
+                           if Mode /= 'P'
+                             or else Natural'Value
+                                       (Op (Op'First + 1 .. Op'Last))
+                                     >= Positional
+                           then
+                              Error (N, Op & " names no positional"
+                                     & " constraint");
+                           end if;
+                        elsif Mode /= 'N'
+                          or else Index (Names_Seen, " " & Op & " ") = 0
+                        then
+                           Error (N, Op & " names no named constraint");
+                        end if;
+                     end;
+                  end if;
+                  J := K;
+               end;
+            else
+               J := J + 1;
+            end if;
+         end loop;
+         if Mode = 'P' and then Next_Seq > Positional then
+            Error (N, "a '? takes no positional constraint");
+         end if;
+      end;
+   end Check_Instruct;
+
    function Check_Expr_1 (N : Node_Id; Expected : Type_Id) return Type_Id is
       R : constant Node := Get (N);
       T : Type_Id := Void;
@@ -7827,6 +8010,10 @@ package body Check is
                   T := Verdict (RT, RT);
                end if;
             end;
+
+         when N_Instruct =>
+            Check_Instruct (N);
+            T := Void;
 
          when N_Const_Block =>
             --  번역 시점에 평가하는 블록: 그 값은 express로 (§6.11, §7.8)

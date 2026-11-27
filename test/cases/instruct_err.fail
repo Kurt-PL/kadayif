@@ -1,0 +1,6 @@
+error - an inline instruct block requires airside at test/cases/instruct_err.kr on 3:5
+error - the entries of a constraint clause shall use the same operand-targeting mode at test/cases/instruct_err.kr on 8:58
+error - the binding after '->' shall be a multi-assignment binding at test/cases/instruct_err.kr on 8:69
+error - 'r names no named constraint at test/cases/instruct_err.kr on 8:15
+error - 'q names no named constraint at test/cases/instruct_err.kr on 12:15
+error - an instruction text escape shall be \\, \', \{, or \} at test/cases/instruct_err.kr on 12:15

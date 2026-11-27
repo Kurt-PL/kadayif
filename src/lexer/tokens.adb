@@ -39,6 +39,8 @@ package body Tokens is
          when T_String     => return "string literal";
          when T_Raw_String => return "raw string literal";
          when T_Annotation => return "annotation";
+         when T_Instruct_Text => return "instruction text";
+         when T_Operand    => return "operand target";
          when Keyword_Kind => return Lower_Name (K);
          when Directive_Kind => return "#" & Lower_Name (K);
          when P_Bang       => return "!";

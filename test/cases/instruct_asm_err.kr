@@ -1,0 +1,4 @@
+fn d(x: ui8) {
+    airside { instruct { frobnicate x0 } with { in(x0) = x; } }
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 { d(1); return 0; }

@@ -84,6 +84,18 @@ package AArch64 is
    overriding procedure Stack_Allocate (M : in out Machine; Dst, Size : Temp);
    overriding procedure Copy_Memory_Dynamic
      (M : in out Machine; Dst, Src, Size : Temp);
+   overriding function Is_Mill_Register
+     (M : Machine; Name : String) return Boolean;
+   overriding procedure Load_Frame_Named
+     (M : in out Machine; Name : String; Offset : Natural; Ty : Scalar);
+   overriding procedure Store_Frame_Named
+     (M : in out Machine; Name : String; Offset : Natural; Ty : Scalar);
+   overriding procedure Push_Named (M : in out Machine; Name : String);
+   overriding procedure Pop_Named (M : in out Machine; Name : String);
+   overriding procedure Raw_Word
+     (M : in out Machine; W : Interfaces.Unsigned_32);
+   overriding function Operand_Register
+     (M : Machine; K : Natural; Size : Positive) return String;
    overriding procedure Import_Data_Address
      (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Import_Address

@@ -155,7 +155,10 @@ package AST is
                      --  Sym: 가져온 단위 (N_Unit)
       N_Path_Decl,   --  Text: 원천 경로, Name (§10.6)
       N_Qual_Segment, --  경로 단계 (T impl P): A: 타입, B: protocol 경로
-      N_Value_Arg);  --  제네릭 인자 자리의 식 (의존 인자, §4.10): A
+      N_Value_Arg,   --  제네릭 인자 자리의 식 (의존 인자, §4.10): A
+      N_Instruct,    --  instruct 블록 (§6.12): Text 명령 텍스트, List 제약
+      N_Instruct_Item); --  Name: in/out/io/clobber, Text: 대상, A: 식,
+                        --  B: 받는 바인딩
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 

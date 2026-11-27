@@ -143,6 +143,24 @@ package Instruction_Set is
    procedure Copy_Memory_Dynamic (M : in out ISA; Dst, Src, Size : Temp)
    is abstract;
 
+   --  instruct 블록 (§6.12): 이름으로 지정한 레지스터(mill identifier)와
+   --  프레임 사이, 스택에 보존하고 되살리기, 조립한 기계어 그대로
+   function Is_Mill_Register (M : ISA; Name : String) return Boolean
+   is abstract;
+   procedure Load_Frame_Named
+     (M : in out ISA; Name : String; Offset : Natural; Ty : Scalar)
+   is abstract;
+   procedure Store_Frame_Named
+     (M : in out ISA; Name : String; Offset : Natural; Ty : Scalar)
+   is abstract;
+   procedure Push_Named (M : in out ISA; Name : String) is abstract;
+   procedure Pop_Named (M : in out ISA; Name : String) is abstract;
+   procedure Raw_Word (M : in out ISA; W : Interfaces.Unsigned_32)
+   is abstract;
+   --  이름 붙인·차례 피연산자에 쓸 레지스터 (K번째), 너비 Size의 이름
+   function Operand_Register (M : ISA; K : Natural; Size : Positive)
+                              return String is abstract;
+
    --  가져온 데이터의 주소: GOT 칸에서 읽는다 (§10.5)
    procedure Import_Data_Address
      (M : in out ISA; Dst : Temp; Symbol : String) is abstract;

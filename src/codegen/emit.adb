@@ -1,3 +1,4 @@
+with Host_Asm;
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Vectors;
@@ -563,6 +564,7 @@ package body Emit is
 
       Lowered_Slots : Slot_Maps.Map;   --  호출 → 결과와 인자 칸
       Wide_Scratch  : Slot_Maps.Map;   --  넓은 정수 연산의 보조 자리
+      Instruct_Slots : Slot_Maps.Map;  --  instruct의 in 값
       Lowered_Args  : Slot_Maps.Map;   --  인자 → 그 값을 둘 자리
 
       --  zone 3의 값 열: 매개변수마다 (type 디스크립터, bound 원소마다
@@ -728,6 +730,10 @@ package body Emit is
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
+               when N_Instruct_Item =>
+                  if R.A /= No_Node then
+                     Instruct_Slots.Include (N, Allocate_Slot (8, 8));
+                  end if;
                when N_Assign =>
                   if Kind (Type_Of (R.A)) = Ty_Int
                     and then Types.Get (Type_Of (R.A)).Cells > 8
@@ -862,6 +868,7 @@ package body Emit is
       end Find_Loop;
 
       procedure Value (N : Node_Id; R : Temp);
+      procedure Gen_Instruct (N : Node_Id);
       procedure Effect (N : Node_Id);
       procedure Branch
         (N : Node_Id; Target : Label; When_Pass : Boolean; R : Temp := 0);
@@ -5312,7 +5319,16 @@ package body Emit is
          T   : constant Type_Id := Type_Of (N);
       begin
          Check_Temp (N, R);
-         if Rec.Kind = N_Unary and then Is_Wide (T)
+         if Rec.Kind = N_Instruct then
+            for K in 0 .. Integer (R) - 1 loop
+               M.Save_Temp (Temp (K));
+            end loop;
+            Gen_Instruct (N);
+            for K in reverse 0 .. Integer (R) - 1 loop
+               M.Restore_Temp (Temp (K));
+            end loop;
+            return;
+         elsif Rec.Kind = N_Unary and then Is_Wide (T)
            and then Rec.Op in P_Minus | P_Bang
          then
             --  넓은 정수의 부정과 비트 반전
@@ -5909,6 +5925,258 @@ package body Emit is
          end if;
       end Branch;
 
+      --  inline instruct 블록 (§6.12)
+      procedure Gen_Instruct (N : Node_Id) is
+         Rec   : constant Node := Get (N);
+         Text  : constant String := To_String (Rec.Text);
+         Count : constant Natural := Rec.List.Count;
+         Regs  : array (1 .. Count) of Unbounded_String;
+         Seq   : Natural := 0;
+         K     : Natural := 0;
+         Out_T : Unbounded_String;
+         Clobbers : array (1 .. 32) of Unbounded_String;
+         NC    : Natural := 0;
+         Text_Taken : array (0 .. 63) of Boolean := [others => False];
+
+         function Item_Size (I : Positive) return Positive is
+            IR : constant Node := Get (Item (Rec.List, I));
+            S  : Natural := 1;
+         begin
+            if IR.A /= No_Node then
+               S := Natural'Max (S, KSA.Size (Type_Of (IR.A)));
+            end if;
+            if IR.B /= No_Node then
+               S := Natural'Max (S, KSA.Size (Type_Of (IR.B)));
+            end if;
+            return S;
+         end Item_Size;
+
+         --  'N 또는 '?의 차례 → 그 항목
+         function Positional (Index : Natural) return Natural is
+            Taken : array (1 .. Count) of Boolean := [others => False];
+            Next  : Natural := 0;
+         begin
+            --  'N 대상이 먼저 제 색인을 갖고, '?는 남은 가장 낮은 색인
+            for I in 1 .. Count loop
+               declare
+                  Tg : constant String :=
+                    To_String (Get (Item (Rec.List, I)).Text);
+               begin
+                  if Tg'Length > 1 and then Tg (Tg'First + 1) in '0' .. '9'
+                    and then Natural'Value (Tg (Tg'First + 1 .. Tg'Last))
+                             = Index
+                  then
+                     return I;
+                  end if;
+               end;
+            end loop;
+            for I in 1 .. Count loop
+               declare
+                  Tg : constant String :=
+                    To_String (Get (Item (Rec.List, I)).Text);
+               begin
+                  if Tg = "'?" then
+                     --  이 '?의 색인: 'N이 쓰지 않은 것 가운데 Next번째
+                     loop
+                        exit when not (for some J in 1 .. Count =>
+                                         To_String (Get (Item (Rec.List, J))
+                                                      .Text)'Length > 1
+                                         and then To_String
+                                           (Get (Item (Rec.List, J)).Text)
+                                           (2) in '0' .. '9'
+                                         and then Natural'Value
+                                           (To_String (Get (Item (Rec.List, J))
+                                                         .Text)
+                                              (2 .. To_String
+                                                 (Get (Item (Rec.List, J))
+                                                    .Text)'Last)) = Next);
+                        Next := Next + 1;
+                     end loop;
+                     if Next = Index then
+                        return I;
+                     end if;
+                     Next := Next + 1;
+                  end if;
+               end;
+            end loop;
+            pragma Unreferenced (Taken);
+            return 0;
+         end Positional;
+      begin
+         --  레지스터를 정한다
+         for I in 1 .. Count loop
+            declare
+               IR : constant Node := Get (Item (Rec.List, I));
+               Tg : constant String := To_String (IR.Text);
+            begin
+               if Idents.Image (IR.Name) = "clobber" then
+                  declare
+                     J : Natural := Tg'First;
+                  begin
+                     while J <= Tg'Last loop
+                        declare
+                           E : Natural := J;
+                        begin
+                           while E <= Tg'Last and then Tg (E) /= ' ' loop
+                              E := E + 1;
+                           end loop;
+                           if E > J then
+                              if not M.Is_Mill_Register (Tg (J .. E - 1)) then
+                                 Unimplemented (N, "the mill identifier "
+                                                & Tg (J .. E - 1) & " (§6.12)");
+                              end if;
+                              NC := NC + 1;
+                              Clobbers (NC) :=
+                                To_Unbounded_String (Tg (J .. E - 1));
+                           end if;
+                           J := E + 1;
+                        end;
+                     end loop;
+                  end;
+               elsif Tg (Tg'First) /= ''' then
+                  if not M.Is_Mill_Register (Tg) then
+                     Unimplemented (N, "the mill identifier " & Tg
+                                    & " (§6.12)");
+                  end if;
+                  Regs (I) := To_Unbounded_String (Tg);
+               else
+                  if K > 7 then
+                     Unimplemented (N, "more than eight operands of an"
+                                    & " instruct block");
+                  end if;
+                  Regs (I) := To_Unbounded_String
+                    (M.Operand_Register (K, Item_Size (I)));
+                  K := K + 1;
+               end if;
+            end;
+         end loop;
+         --  명령 텍스트: escape를 풀고 Kurt operand를 레지스터로
+         declare
+            J : Natural := Text'First;
+         begin
+            while J <= Text'Last loop
+               if Text (J) = '\' and then J < Text'Last then
+                  Append (Out_T, Text (J + 1));
+                  J := J + 2;
+               elsif Text (J) = '''
+                 and then (J = Text'First
+                           or else not (Text (J - 1) in 'a' .. 'z' | 'A' .. 'Z'
+                                        | '0' .. '9' | '_'))
+               then
+                  declare
+                     E : Natural := J + 1;
+                     Target : Natural := 0;
+                  begin
+                     if E <= Text'Last and then Text (E) = '?' then
+                        --  텍스트에서 앞선 피연산자가 쓰지 않은 가장 낮은
+                        --  색인 (§6.12)
+                        Seq := 0;
+                        while Text_Taken (Seq) loop
+                           Seq := Seq + 1;
+                        end loop;
+                        Text_Taken (Seq) := True;
+                        Target := Positional (Seq);
+                        E := E + 1;
+                     else
+                        while E <= Text'Last
+                          and then Text (E) in 'a' .. 'z' | 'A' .. 'Z'
+                                             | '0' .. '9' | '_'
+                        loop
+                           E := E + 1;
+                        end loop;
+                        declare
+                           Op : constant String := Text (J .. E - 1);
+                        begin
+                           if Op (Op'First + 1) in '0' .. '9' then
+                              Text_Taken
+                                (Natural'Value (Op (Op'First + 1 .. Op'Last)))
+                                := True;
+                              Target := Positional
+                                (Natural'Value (Op (Op'First + 1 .. Op'Last)));
+                           else
+                              for I in 1 .. Count loop
+                                 if To_String (Get (Item (Rec.List, I)).Text)
+                                    = Op
+                                 then
+                                    Target := I;
+                                 end if;
+                              end loop;
+                           end if;
+                        end;
+                     end if;
+                     if Target = 0 then
+                        raise Program_Error;
+                     end if;
+                     Append (Out_T, Regs (Target));
+                     J := E;
+                  end;
+               else
+                  Append (Out_T, Text (J));
+                  J := J + 1;
+               end if;
+            end loop;
+         end;
+         --  in 값을 먼저 프레임에 (제약 절의 차례로, 6.12)
+         for I in 1 .. Count loop
+            declare
+               IR : constant Node := Get (Item (Rec.List, I));
+            begin
+               if IR.A /= No_Node then
+                  Value (IR.A, 0);
+                  M.Store_Frame (0, Instruct_Slots (Item (Rec.List, I)),
+                                 Word);
+               end if;
+            end;
+         end loop;
+         for C in 1 .. NC loop
+            M.Push_Named (To_String (Clobbers (C)));
+         end loop;
+         for I in 1 .. Count loop
+            declare
+               IR : constant Node := Get (Item (Rec.List, I));
+            begin
+               if IR.A /= No_Node then
+                  M.Load_Frame_Named
+                    (To_String (Regs (I)), Instruct_Slots (Item (Rec.List, I)),
+                     Word);
+               end if;
+            end;
+         end loop;
+         declare
+            Words : Host_Asm.Word_Vectors.Vector;
+            Ok    : Boolean;
+            Why   : Unbounded_String;
+         begin
+            Host_Asm.Assemble (To_String (Out_T), Words, Ok, Why);
+            if not Ok and then Index (Why, "refers to symbols") > 0 then
+               Unimplemented (N, To_String (Why) & " (§6.12)");
+            elsif not Ok then
+               --  명령 텍스트는 그 환경의 문법을 따라야 한다 (§6.12)
+               Diagnostics.Error
+                 (Get (N).Pos, "the instruction text does not follow the"
+                  & " syntax of the environment: " & To_String (Why));
+               raise Stop;
+            end if;
+            for W of Words loop
+               M.Raw_Word (W);
+            end loop;
+         end;
+         for I in 1 .. Count loop
+            declare
+               IR : constant Node := Get (Item (Rec.List, I));
+            begin
+               if IR.B /= No_Node then
+                  M.Store_Frame_Named
+                    (To_String (Regs (I)), Slot_Of (IR.B),
+                     Shape (IR.B, Type_Of (IR.B)));
+               end if;
+            end;
+         end loop;
+         for C in reverse 1 .. NC loop
+            M.Pop_Named (To_String (Clobbers (C)));
+         end loop;
+      end Gen_Instruct;
+
       procedure Assign (N : Node_Id) is
          Rec   : constant Node := Get (N);
          Place : constant Node := Get (Rec.A);
@@ -6392,6 +6660,8 @@ package body Emit is
 
             when N_Const_Block =>
                null;   --  번역 시점에 평가했다
+            when N_Instruct =>
+               Gen_Instruct (N);
             when N_Fence =>
                --  번역 순서 펜스는 이 구현이 τ 연산을 옮기지 않으므로 할
                --  일이 없다 (§8.4.2)
@@ -6467,6 +6737,7 @@ package body Emit is
          Lowered_Slots.Clear;
          Lowered_Args.Clear;
          Wide_Scratch.Clear;
+         Instruct_Slots.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
@@ -6854,6 +7125,7 @@ package body Emit is
          Lowered_Slots.Clear;
          Lowered_Args.Clear;
          Wide_Scratch.Clear;
+         Instruct_Slots.Clear;
          Env_Tyd.Clear;
          Env_Dep.Clear;
          Env_Bound.Clear;
@@ -7143,6 +7415,7 @@ package body Emit is
          Lowered_Slots.Clear;
          Lowered_Args.Clear;
          Wide_Scratch.Clear;
+         Instruct_Slots.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;

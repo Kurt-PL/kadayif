@@ -1,0 +1,63 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+// 이름 붙인 피연산자: r := a + b
+fn add(a: ui8, b: ui8) -> ui8 {
+    let mut r: ui8 = 0;
+    airside {
+        instruct { add 'r, 'a, 'b } with {
+            in('a) = a; in('b) = b; out('r) -> r;
+        }
+    }
+    return r;
+}
+
+// 차례 피연산자와 '?: 32비트 레지스터. 텍스트의 '?는 텍스트에서 아직
+// 쓰지 않은 가장 낮은 색인, 절의 '?는 'N이 쓰지 않은 가장 낮은 색인
+fn mul3(x: ui4) -> ui4 {
+    let mut y: ui4 = 0;
+    airside {
+        instruct {
+            add '1, '?, '0
+            add '1, '1, '0
+        } with { in('0) = x; io('?) = 0~ui4 -> y; }
+    }
+    return y;
+}
+
+// mill 모드와 clobber: x19는 되살린다
+fn swap_bits(v: ui8) -> ui8 {
+    let mut out: ui8 = 0;
+    airside {
+        instruct {
+            mov x19, x2
+            rbit x3, x19
+        } with { in(x2) = v; out(x3) -> out; clobber(x19); }
+    }
+    return out;
+}
+
+// 블록 안의 레이블과 escape
+fn count_down(n: ui8) -> ui8 {
+    let mut steps: ui8 = 0;
+    let mut n2: ui8 = 0;
+    airside {
+        instruct {
+            mov 'c, #0
+        1:  cbz 'n, 2f
+            sub 'n, 'n, #1
+            add 'c, 'c, #1
+            b 1b
+        2:
+        } with { io('n) = n -> n2; out('c) -> steps; }
+    }
+    return steps;
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    show(add(40, 2) as saddr);                       // 42
+    show(mul3(7) as saddr);                          // 21
+    show((swap_bits(1) >> 63) as saddr);             // 1
+    show(count_down(5) as saddr);                    // 5
+    return 0;
+}

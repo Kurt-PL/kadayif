@@ -1,3 +1,4 @@
+with Ada.Strings.Unbounded;
 with Declarations;
 with Expressions;
 with Idents;
@@ -387,7 +388,78 @@ package body Statements is
                return Add (N);
             end;
          when K_Instruct =>
-            Unimplemented ("instruct blocks (§6.12)");
+            --  instruct_block (§6.12): 명령 텍스트와 constraint clause
+            declare
+               N     : Node := Fresh (N_Instruct);
+               Items : Id_Vectors.Vector;
+            begin
+               Advance;
+               if Peek /= T_Instruct_Text then
+                  Fail ("expected the instruction text of an instruct block");
+               end if;
+               N.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                 (Current_Text);
+               Advance;
+               if Skip (K_With) then
+                  Expect (P_LBrace);
+                  while Peek /= P_RBrace loop
+                     declare
+                        I    : Node := Fresh (N_Instruct_Item);
+                        Word : constant String :=
+                          (if Peek = T_Ident then Current_Text else "");
+                     begin
+                        if Word not in "in" | "out" | "io" | "clobber" then
+                           Fail ("expected in, out, io, or clobber");
+                        end if;
+                        I.Name := Take_Ident;
+                        Expect (P_LParen);
+                        if Word = "clobber" then
+                           loop
+                              Ada.Strings.Unbounded.Append
+                                (I.Text, Current_Text & " ");
+                              if Peek /= T_Ident then
+                                 Fail ("expected a mill identifier");
+                              end if;
+                              Advance;
+                              exit when not Skip (P_Comma);
+                           end loop;
+                        else
+                           if Peek not in T_Operand | T_Ident then
+                              Fail ("expected an operand target");
+                           end if;
+                           I.Text := Ada.Strings.Unbounded.To_Unbounded_String
+                             (Current_Text);
+                           Advance;
+                        end if;
+                        Expect (P_RParen);
+                        if Word in "in" | "io" then
+                           Expect (P_Eq);
+                           I.A := Expressions.Parse_Expression;
+                        end if;
+                        if Word in "out" | "io" then
+                           Expect (P_Arrow);
+                           declare
+                              V    : Node := Fresh (N_Name);
+                              Path : Node := Fresh (N_Path);
+                              Seg  : Node := Fresh (N_Segment);
+                           begin
+                              Seg.Name := Take_Ident;
+                              Path.List := Make_List
+                                (Id_Vectors.To_Vector (Add (Seg), 1));
+                              V.A := Add (Path);
+                              I.B := Add (V);
+                           end;
+                        end if;
+                        Expect (P_Semi);
+                        Items.Append (Add (I));
+                     end;
+                  end loop;
+                  Expect (P_RBrace);
+               end if;
+               N.List := Make_List (Items);
+               Ends_With_Block := True;
+               return Add (N);
+            end;
          when K_Contract =>
             --  contract extraction (§7.2.3)
             declare

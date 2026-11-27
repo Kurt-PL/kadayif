@@ -518,6 +518,19 @@ package body Flow is
                Walk (R.B, S);
                Walk (R.C, S);
 
+            when N_Instruct =>
+               --  in을 평가하고 out 바인딩에 저장한다 (§6.12)
+               for I in 1 .. R.List.Count loop
+                  Walk (Get (Item (R.List, I)).A, S);
+               end loop;
+               for I in 1 .. R.List.Count loop
+                  if Get (Item (R.List, I)).B /= No_Node
+                    and then Get (Get (Item (R.List, I)).B).Sym /= 0
+                  then
+                     Store_Whole (S, Get (Get (Item (R.List, I)).B).Sym, N);
+                  end if;
+               end loop;
+
             when N_Eval_Cond =>
                declare
                   Else_St : State := S;
