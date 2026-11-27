@@ -354,3 +354,88 @@ fn ko_to_i256(x: ui32, signed: ui1) -> ui32 {
     return ko_to_int(x, 256, signed);
 }
 fn ko_neg(x: ui32) -> ui32 { return x ^ ko_sign(); }
+
+// ISO/IEC 60559 remainder (§6.5.4): 가장 가까운 정수 몫, 동률은 짝수
+fn ko_rem(a: ui32, b: ui32) -> ui32 {
+    let x = (a ^ b) & ko_sign();
+    if ko_is_nan(a) == 1 or ko_is_nan(b) == 1 or ko_is_inf(a) == 1
+        or (b & !ko_sign()) == 0
+    {
+        return ko_nan(x);
+    }
+    if ko_is_inf(b) == 1 or (a & !ko_sign()) == 0 { return a; }
+    let mut ea = ko_norm_e(ko_exp(a), ko_man(a));
+    let mut eb = ko_norm_e(ko_exp(b), ko_man(b));
+    let mut ma = ko_norm_m(ko_man(a));
+    let mut mb = ko_norm_m(ko_man(b));
+    if eb > ea + 1 { return a; }
+    if eb == ea + 1 { mb = mb << 1; eb = ea; }
+    while ea > eb {
+        if ma >= mb { ma = ma - mb; }
+        ma = ma << 1;
+        ea = ea - 1;
+    }
+    let mut odd = 0~ui1;
+    if ma >= mb { ma = ma - mb; odd = 1; }
+    let mut s = a & ko_sign();
+    if (ma << 1) > mb or ((ma << 1) == mb and odd == 1) {
+        ma = mb - ma;
+        s = s ^ ko_sign();
+    }
+    if ma == 0 { return s; }
+    let mut e = eb;
+    while ma < ko_hidden() { ma = ma << 1; e = e - 1; }
+    if e >= 1 {
+        return s | ((e as ui32) << 236) | ((ma & ko_frac()) as ui32);
+    }
+    return s | ((ma >> ((1 - e) as ui32)) as ui32);
+}
+
+// binary128 ↔ binary256 (§6.9.5): 넓히면 정확, 좁히면 한 번 반올림
+fn ko_from_q(x: ui16) -> ui32 {
+    let s = ((x >> 127) as ui32) << 255;
+    let e = ((x >> 112) as ui32) & 0x7FFF;
+    let f = (x as ui32) & ((1~ui32 << 112) - 1);
+    if e == 0x7FFF {
+        if f == 0 { return s | (ko_emax << 236); }
+        let kind = (f >> 111) & 1;
+        let res = f & ((1~ui32 << 111) - 1);
+        return s | (ko_emax << 236) | (kind << 235) | res;
+    }
+    if e == 0 {
+        if f == 0 { return s; }
+        return ko_from_mag(s, f, 1 - 16383 - 112);
+    }
+    return ko_from_mag(s, f | (1~ui32 << 112), (e as si8) - 16383 - 112);
+}
+
+fn ko_to_q(x: ui32) -> ui16 {
+    let s = ((x >> 255) as ui16) << 127;
+    let e = (x >> 236) & ko_emax;
+    let f = x & ko_frac();
+    if e == ko_emax {
+        if f == 0 { return s | (0x7FFF~ui16 << 112); }
+        let kind = ((f >> 235) & 1) as ui16;
+        let res = f & ((1~ui32 << 235) - 1);
+        let tmax = (1~ui32 << 111) - 1;
+        let r = if res > tmax then tmax else res;
+        return s | (0x7FFF~ui16 << 112) | (kind << 111) | (r as ui16);
+    }
+    if e == 0 and f == 0 { return s; }
+    let mut m = if e == 0 then f else f | ko_hidden();
+    let mut u = if e == 0 then 1 - (ko_bias as si8) else (e as si8) - (ko_bias as si8);
+    while m < ko_hidden() { m = m << 1; u = u - 1; }
+    let mut te_v = u + 16383;
+    let mut d = (ko_s - 112) as si8;
+    if te_v < 1 { d = d + (1 - te_v); te_v = 1; }
+    let mut mm = ko_shr_sticky(m << 3, d as ui32);
+    let low = mm & 7;
+    mm = mm >> 3;
+    if low > 4 or (low == 4 and (mm & 1) == 1) {
+        mm = mm + 1;
+        if mm == (1~ui32 << 113) { mm = mm >> 1; te_v = te_v + 1; }
+    }
+    if te_v >= 0x7FFF { return s | (0x7FFF~ui16 << 112); }
+    let field = if mm < (1~ui32 << 112) then 0~ui16 else te_v as ui16;
+    return s | (field << 112) | ((mm as ui16) & ((1~ui16 << 112) - 1));
+}

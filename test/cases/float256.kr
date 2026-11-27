@@ -28,6 +28,11 @@ extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     o(k);
     let w = (2.0e70~fe19s236) as ui32;          // 256비트 정수로
     o(w as fe19s236);
+    o(7.5~fe19s236 % 2.0);                     // -0.5
+    let qq = (0.1~fe15s112) as fe19s236;       // 넓히면 정확
+    bits(qq);
+    let back = (b as fe15s112) as fe19s236;     // 좁히면 한 번 반올림
+    bits(back);
     let t = if a > b then 1~ui4 else 0;
     let u = if -0.0~fe19s236 < 0.0 then 1~ui4 else 0;
     airside { io::printf("%u %u\n\0".ptr, t, u); }

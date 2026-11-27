@@ -22,6 +22,8 @@ extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
     let k = (123456789012345678901234567890~ui16) as fe15s112;
     airside { io::printf("%d %ld\n\0".ptr, i, j); }
     q(k);
+    q(7.5~fe15s112 % 2.0);                    // -0.5
+    q(1.0e10~fe15s112 % 3.0);                 // 1
     let t = if a > b then 1~ui4 else 0;
     let u = if -0.0~fe15s112 < 0.0 then 1~ui4 else 0;   // 전순서
     airside { io::printf("%u %u\n\0".ptr, t, u); }

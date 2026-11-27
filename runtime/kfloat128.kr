@@ -327,3 +327,39 @@ fn kq_to_i128(x: ui16, signed: ui1) -> ui16 {
 }
 fn kq_neg(x: ui16) -> ui16 { return x ^ kq_sign(); }
 fn kq_to_i256(x: ui16, signed: ui1) -> ui32 { return kq_to_int(x, 256, signed); }
+
+// ISO/IEC 60559 remainder (§6.5.4): 가장 가까운 정수 몫, 동률은 짝수
+fn kq_rem(a: ui16, b: ui16) -> ui16 {
+    let x = (a ^ b) & kq_sign();
+    if kq_is_nan(a) == 1 or kq_is_nan(b) == 1 or kq_is_inf(a) == 1
+        or (b & !kq_sign()) == 0
+    {
+        return kq_nan(x);
+    }
+    if kq_is_inf(b) == 1 or (a & !kq_sign()) == 0 { return a; }
+    let mut ea = kq_norm_e(kq_exp(a), kq_man(a));
+    let mut eb = kq_norm_e(kq_exp(b), kq_man(b));
+    let mut ma = kq_norm_m(kq_man(a));
+    let mut mb = kq_norm_m(kq_man(b));
+    if eb > ea + 1 { return a; }
+    if eb == ea + 1 { mb = mb << 1; eb = ea; }
+    while ea > eb {
+        if ma >= mb { ma = ma - mb; }
+        ma = ma << 1;
+        ea = ea - 1;
+    }
+    let mut odd = 0~ui1;
+    if ma >= mb { ma = ma - mb; odd = 1; }
+    let mut s = a & kq_sign();
+    if (ma << 1) > mb or ((ma << 1) == mb and odd == 1) {
+        ma = mb - ma;
+        s = s ^ kq_sign();
+    }
+    if ma == 0 { return s; }
+    let mut e = eb;
+    while ma < kq_hidden() { ma = ma << 1; e = e - 1; }
+    if e >= 1 {
+        return s | ((e as ui16) << 112) | ((ma & kq_frac()) as ui16);
+    }
+    return s | ((ma >> ((1 - e) as ui32)) as ui16);
+}

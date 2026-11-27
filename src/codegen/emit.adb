@@ -5213,13 +5213,14 @@ package body Emit is
          Put_Wide (T, R, K, R + 2);
          Put_Wide (T, R + 1, K, R + 2);
          case Op is
-            when P_Plus | P_Minus | P_Star | P_Slash =>
+            when P_Plus | P_Minus | P_Star | P_Slash | P_Percent =>
                Result_Wide (T, N, R);
                Call_Runtime (Pfx (T) & (case Op is
                                           when P_Plus  => "add",
                                           when P_Minus => "sub",
                                           when P_Star  => "mul",
-                                          when others  => "div"), N);
+                                          when P_Slash => "div",
+                                          when others  => "rem"), N);
                Take_Wide (T, N, R);
             when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
                Call_Runtime (Pfx (T) & "cmp", N);
@@ -5261,11 +5262,19 @@ package body Emit is
          if Is_Wide_Float (T) then
             Need_Quad (T, N);
          end if;
-         if Is_Wide_Float (S) and then Is_Wide_Float (T) then
-            if Types.Get (S).Cells /= Types.Get (T).Cells then
-               Unimplemented (N, "conversions between fe15s112 and"
-                              & " fe19s236");
-            end if;
+         if Is_Wide_Float (S) and then Is_Wide_Float (T)
+           and then Types.Get (S).Cells /= Types.Get (T).Cells
+         then
+            --  binary128 ↔ binary256 (§6.9.5)
+            Save_Below (R);
+            Put_Wide (S, R, K, R + 1);
+            Result_Wide (T, N, R + 1);
+            Call_Runtime ((if Types.Get (T).Cells = 32 then "ko_from_q"
+                           else "ko_to_q"), N);
+            Take_Wide (T, N, R);
+            Restore_Below (R);
+            return;
+         elsif Is_Wide_Float (S) and then Is_Wide_Float (T) then
             Frame_Addr (R + 1, Node_Temps (N));
             M.Copy_Memory (R + 1, R, KSA.Size (T));
             M.Move (R, R + 1);
