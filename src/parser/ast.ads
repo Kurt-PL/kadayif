@@ -154,7 +154,8 @@ package AST is
       N_Add_Entry,   --  Text: 원천 경로, Name: as 이름, Name2: 접두,
                      --  Sym: 가져온 단위 (N_Unit)
       N_Path_Decl,   --  Text: 원천 경로, Name (§10.6)
-      N_Qual_Segment); --  경로 단계 (T impl P): A: 타입, B: protocol 경로
+      N_Qual_Segment, --  경로 단계 (T impl P): A: 타입, B: protocol 경로
+      N_Value_Arg);  --  제네릭 인자 자리의 식 (의존 인자, §4.10): A
 
    subtype Type_Node is Node_Kind range N_Path .. N_Anon_Type;
 

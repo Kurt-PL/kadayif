@@ -470,6 +470,11 @@ package body Check is
 
    function Resolve_Type (N : Node_Id) return Type_Id;
 
+   --  제네릭 인자: P가 의존 매개변수면 그 값 (§4.10)
+   function Resolve_Arg (N : Node_Id; P : Type_Id) return Type_Id;
+   function Resolve_Arg (N : Node_Id; Ps : Type_Vectors.Vector; I : Positive)
+                         return Type_Id;
+
    ---------------------------------------------------------------------
    --  제네릭 (§4.10)
 
@@ -514,6 +519,29 @@ package body Check is
          return R;
       end if;
       for I in 1 .. Get (Clause).List.Count loop
+         if Get (Item (Get (Clause).List, I)).Flags (F_Let) then
+            --  의존 매개변수 (§4.10)
+            declare
+               G  : constant Node := Get (Item (Get (Clause).List, I));
+               VT : constant Type_Id := Resolve_Type (G.A);
+            begin
+               if Kind (VT) in Ty_Ref | Ty_Slice | Ty_Param
+                 or else (Kind (VT) /= Ty_Error and then not Is_Copyable (VT))
+               then
+                  --  §4.10: 닫힌, 복사할 수 있는, 참조를 담지 않는 타입
+                  Error (Item (Get (Clause).List, I), "the type of a"
+                         & " dependence parameter shall be a closed copyable"
+                         & " type without references, not " & Quote (VT));
+               elsif Kind (VT) /= Ty_Error and then not Is_Int (VT) then
+                  Unimplemented (Item (Get (Clause).List, I),
+                                 "dependence parameters of type "
+                                 & Quote (VT) & " (§4.10)");
+               end if;
+               R.Append (Dep_Param (Natural (Owner), I, G.Name, VT));
+               Push_Generics (Type_Vectors.To_Vector (R.Last_Element, 1));
+               goto Next_Generic;
+            end;
+         end if;
          declare
             G : constant Node := Get (Item (Get (Clause).List, I));
             Int_B, Num_B, Prim_B, Copy_B : Boolean := False;
@@ -583,6 +611,7 @@ package body Check is
             --  뒤 매개변수의 bound가 앞 매개변수를 쓸 수 있다
             Push_Generics (Type_Vectors.To_Vector (R.Last_Element, 1));
          end;
+         <<Next_Generic>>
       end loop;
       Pop_Generics (R);
       return R;
@@ -746,6 +775,14 @@ package body Check is
    function Satisfies_Rec (Arg : Type_Id; P : Type_Rec) return Boolean is
       A : constant Type_Rec := Get (Arg);
    begin
+      if P.Dependence then
+         return (A.Kind = Ty_Value and then A.Target = P.Target)
+           or else (A.Kind = Ty_Param and then A.Dependence
+                    and then A.Target = P.Target);
+      elsif A.Kind = Ty_Value or else (A.Kind = Ty_Param and then A.Dependence)
+      then
+         return False;
+      end if;
       if not (for all Q of P.Protocols => Witnessed (Arg, Natural (Q))) then
          return False;
       elsif A.Kind = Ty_Param then
@@ -835,6 +872,14 @@ package body Check is
       case PR.Kind is
          when Ty_Ref | Ty_Slice | Ty_Array =>
             Unify (PR.Target, AR.Target, Params, Args);
+            if PR.Kind = Ty_Array and then PR.Length_Param /= No_Type then
+               --  [T; N]의 N: 인자 배열의 길이 (§4.10)
+               Unify (PR.Length_Param,
+                      (if AR.Length_Param /= No_Type then AR.Length_Param
+                       else Value_Of (Get (PR.Length_Param).Target,
+                                      Long_Long_Integer (AR.Length))),
+                      Params, Args);
+            end if;
          when Ty_Verdict =>
             Unify (PR.Pass, AR.Pass, Params, Args);
             Unify (PR.Fail, AR.Fail, Params, Args);
@@ -1201,6 +1246,11 @@ package body Check is
       begin
          if Seg.List.Count = 0 and then Generic_Lookup (Seg.Name) /= No_Type
          then
+            if Is_Dep (Generic_Lookup (Seg.Name)) then
+               Error (N, "'" & Name & "' is a dependence parameter, not a"
+                      & " type");
+               return Error_Type;
+            end if;
             return Generic_Lookup (Seg.Name);
          elsif Is_Alias (Names.Lookup (Seg.Name)) then
             declare
@@ -1218,7 +1268,7 @@ package body Check is
                   return Error_Type;
                end if;
                for I in 1 .. Seg.List.Count loop
-                  Args.Append (Resolve_Type (Item (Seg.List, I)));
+                  Args.Append (Resolve_Arg (Item (Seg.List, I), G, I));
                end loop;
                return (if G.Is_Empty then T0 else Substitute (T0, G, Args));
             end;
@@ -1236,7 +1286,8 @@ package body Check is
                   return Error_Type;
                end if;
                for I in 1 .. Seg.List.Count loop
-                  Args.Append (Resolve_Type (Item (Seg.List, I)));
+                  Args.Append (Resolve_Arg (Item (Seg.List, I),
+                                            Info (Template).Generics, I));
                end loop;
                return Make_Instance (N, Template, Args);
             end;
@@ -1554,7 +1605,7 @@ package body Check is
             return S;
          end if;
          for I in 1 .. Seg.List.Count loop
-            Args.Append (Resolve_Type (Item (Seg.List, I)));
+            Args.Append (Resolve_Arg (Item (Seg.List, I), Gens, I));
             if Kind (Args.Last_Element) = Ty_Error then
                Path_Reported := True;
                return No_Symbol;
@@ -1569,6 +1620,151 @@ package body Check is
          return Symbol_Id (Instantiate_Protocol (Natural (S), Args));
       end;
    end Protocol_Path;
+
+   --  번역 시점에 접히는 정수 식 (의존 인자와 배열 길이, §6.11). 접히지
+   --  않으면 알리고 False.
+   function Check_Expr (N : Node_Id; Expected : Type_Id) return Type_Id;
+   function Fold (E : Node_Id; V : out Big_Integer) return Boolean is
+      R : constant Node := Get (E);
+   begin
+      case R.Kind is
+         when N_Int_Lit | N_Char_Lit =>
+            V := Int_Value (E);
+            return True;
+         when N_Unary =>
+            if R.Op = P_Minus and then Fold (R.A, V) then
+               V := -V;
+               return True;
+            elsif R.Op = P_Plus then
+               return Fold (R.A, V);
+            end if;
+         when N_Binary =>
+            declare
+               A, B : Big_Integer;
+            begin
+               if R.Op in P_Plus | P_Minus | P_Star | P_Slash | P_Percent
+                 and then Fold (R.A, A) and then Fold (R.B, B)
+               then
+                  case R.Op is
+                     when P_Plus  => V := A + B;
+                     when P_Minus => V := A - B;
+                     when P_Star  => V := A * B;
+                     when others =>
+                        if B = 0 then
+                           Error (E, "division by zero");
+                           return False;
+                        end if;
+                        V := (if R.Op = P_Slash then A / B else A rem B);
+                  end case;
+                  return True;
+               end if;
+            end;
+         when N_Name =>
+            if R.Sym /= 0
+              and then Symbols.Get (Symbol_Id (R.Sym)).Kind = Sym_Static
+              and then Symbols.Get (Symbol_Id (R.Sym)).Decl /= 0
+              and then Get (Node_Id (Symbols.Get (Symbol_Id (R.Sym)).Decl))
+                         .Flags (F_Const)
+            then
+               return Fold
+                 (Get (Node_Id (Symbols.Get (Symbol_Id (R.Sym)).Decl)).B, V);
+            end if;
+         when others =>
+            null;
+      end case;
+      Unimplemented (E, "translation-time values of this expression in a"
+                     & " type (§6.11)");
+      return False;
+   end Fold;
+
+   --  E를 타입 VT의 의존 인자로: Ty_Value, 또는 의존 매개변수
+   function Dep_Value (E : Node_Id; VT : Type_Id) return Type_Id is
+      T : Type_Id;
+      V : Big_Integer;
+   begin
+      if Kind (E) = N_Name and then Get (E).A /= No_Node
+        and then Get (Get (E).A).List.Count = 1
+        and then Is_Dep (Generic_Lookup
+                           (Get (Item (Get (Get (E).A).List, 1)).Name))
+      then
+         T := Generic_Lookup (Get (Item (Get (Get (E).A).List, 1)).Name);
+         if Get (T).Target /= VT then
+            Error (E, "expected a value of type " & Quote (VT) & ", found "
+                   & Quote (Get (T).Target));
+            return Error_Type;
+         end if;
+         return T;
+      end if;
+      T := Check_Expr (E, VT);
+      if Kind (T) = Ty_Error then
+         return Error_Type;
+      elsif T /= VT then
+         Error (E, "expected " & Quote (VT) & ", found " & Quote (T));
+         return Error_Type;
+      elsif not Fold (E, V) then
+         return Error_Type;
+      elsif not Fits (V, VT) then
+         Error (E, "this value does not fit in " & Quote (VT));
+         return Error_Type;
+      end if;
+      declare
+         W : Big_Integer := V mod To_Big_Integer (2) ** 64;
+      begin
+         if W >= To_Big_Integer (2) ** 63 then
+            W := W - To_Big_Integer (2) ** 64;
+         end if;
+         return Value_Of (VT, Long_Long_Integer'Value (To_String (W)));
+      end;
+   end Dep_Value;
+
+   function Resolve_Arg (N : Node_Id; P : Type_Id) return Type_Id is
+   begin
+      if P /= No_Type and then Is_Dep (P) then
+         if Kind (N) = N_Value_Arg then
+            return Dep_Value (Get (N).A, Get (P).Target);
+         elsif Kind (N) = N_Path
+           and then Get (N).List.Count = 1
+           and then (Builtin (Idents.Image (Get (Item (Get (N).List, 1)).Name))
+                       /= No_Type
+                     or else (Names.Lookup (Get (Item (Get (N).List, 1)).Name)
+                                /= No_Symbol
+                              and then Symbols.Get
+                                (Names.Lookup (Get (Item (Get (N).List, 1))
+                                                 .Name)).Kind = Sym_Type)
+                     or else (Generic_Lookup
+                                (Get (Item (Get (N).List, 1)).Name) /= No_Type
+                              and then not Is_Dep (Generic_Lookup
+                                (Get (Item (Get (N).List, 1)).Name))))
+         then
+            Error (N, "expected a value for the dependence parameter '"
+                   & Idents.Image (Get (P).Param_Name) & "', found a type");
+            return Error_Type;
+         elsif Kind (N) = N_Path then
+            --  이름으로 읽은 인자: 값의 이름이다
+            declare
+               X : Node := Get (N);
+               E : Node_Id;
+            begin
+               X.Kind := N_Name;
+               X.A := N;
+               E := Add (X);
+               return Dep_Value (E, Get (P).Target);
+            end;
+         end if;
+         Error (N, "expected a value for the dependence parameter '"
+                & Idents.Image (Get (P).Param_Name) & "'");
+         return Error_Type;
+      elsif Kind (N) = N_Value_Arg then
+         Error (N, "expected a type, found a value");
+         return Error_Type;
+      end if;
+      return Resolve_Type (N);
+   end Resolve_Arg;
+
+   function Resolve_Arg (N : Node_Id; Ps : Type_Vectors.Vector; I : Positive)
+                         return Type_Id is
+     (Resolve_Arg (N, (if I <= Natural (Ps.Length) then Ps (I)
+                       else No_Type)));
 
    --  dyn P (§9.6)
    function Dyn_Of (N : Node_Id) return Type_Id is
@@ -1639,10 +1835,22 @@ package body Check is
                end if;
                if Kind (R.B) /= N_Int_Lit or else Get (R.B).A /= No_Node
                then
-                  Unimplemented
-                    (R.B, "array lengths other than an unsuffixed integer"
-                     & " literal (§6.11)");
-                  return Error_Type;
+                  --  의존 매개변수, 또는 번역 시점에 접히는 식 (§5.7, §6.11)
+                  declare
+                     L : constant Type_Id := Dep_Value (R.B, Uaddr);
+                  begin
+                     if Kind (L) = Ty_Error then
+                        return Error_Type;
+                     elsif Kind (L) = Ty_Param then
+                        return Array_Of_Param (Elem, L);
+                     elsif Get (L).Value < 0
+                       or else Get (L).Value > Long_Long_Integer (Integer'Last)
+                     then
+                        Error (R.B, "array length out of range");
+                        return Error_Type;
+                     end if;
+                     return Array_Of (Elem, Natural (Get (L).Value));
+                  end;
                end if;
                Set_Type (R.B, Uaddr);
                if not Fits (Int_Value (R.B), Uaddr)
@@ -3506,8 +3714,6 @@ package body Check is
    ---------------------------------------------------------------------
    --  식 검사
 
-   function Check_Expr (N : Node_Id; Expected : Type_Id) return Type_Id;
-
    --  §8.2.3 참조 캐스트의 네 가지 변환
    type Conversion is (Same, Landside, Needs_Airside, Forbidden);
 
@@ -4207,7 +4413,8 @@ package body Check is
          Args.Append
            (No_Type, Ps.Length - Ada.Containers.Count_Type (Given.Count));
          for I in 1 .. Given.Count loop
-            Args.Append (Resolve_Type (Item (Given, I)));
+            Args.Append (Resolve_Arg (Item (Given, I), Ps,
+                                      Natural (Ps.Length) - Given.Count + I));
          end loop;
          for I in 1 .. Params loop
             if Is_Open (Fn.Params (I))
@@ -4227,7 +4434,7 @@ package body Check is
          end loop;
       elsif Last.List.Count > 0 then
          for I in 1 .. Last.List.Count loop
-            Args.Append (Resolve_Type (Item (Last.List, I)));
+            Args.Append (Resolve_Arg (Item (Last.List, I), Ps, I));
          end loop;
          if Args.Length /= Ps.Length then
             Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
@@ -4253,7 +4460,9 @@ package body Check is
                Tgt   : constant Type_Id := Impl_Targets (Natural (S));
             begin
                for I in 1 .. First.List.Count loop
-                  TA.Append (Resolve_Type (Item (First.List, I)));
+                  TA.Append (Resolve_Arg (Item (First.List, I),
+                                          Info (Template_Of (Tgt)).Generics,
+                                          I));
                end loop;
                Unify (Tgt, Make_Instance (N, Template_Of (Tgt), TA), Ps,
                       Args);
@@ -5819,7 +6028,7 @@ package body Check is
          begin
             if First_Seg.List.Count > 0 then
                for I in 1 .. First_Seg.List.Count loop
-                  Args.Append (Resolve_Type (Item (First_Seg.List, I)));
+                  Args.Append (Resolve_Arg (Item (First_Seg.List, I), Ps, I));
                end loop;
                T := Make_Instance (N, T, Args);
             elsif Instance_Of (Expected, T) then
@@ -7519,6 +7728,10 @@ package body Check is
                                 (N, "an access to a multi-assignment static"
                                  & " binding");
                            end if;
+                        when Sym_Dep =>
+                           --  의존 매개변수: 그 값 (§4.10)
+                           Nodes (Positive (N)).Sym := Natural (V.Sym);
+                           T := Type_Id (Symbols.Get (V.Sym).Ty);
                         when Sym_Local | Sym_Param =>
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
                            if Literal_Bindings.Contains (Natural (V.Sym)) then
@@ -8167,6 +8380,20 @@ package body Check is
         (if Fn_Subjects.Contains (N) then Fn_Subjects (N)
          else Subject_Vectors.Empty_Vector);
       Names.Push_Scope;
+      --  의존 매개변수는 본문 안에서 그 값을 가리키는 이름이다 (§4.10)
+      for G of FT.Generics loop
+         if Is_Dep (G) then
+            declare
+               D : Symbol;
+            begin
+               D.Kind := Sym_Dep;
+               D.Name := Get (G).Param_Name;
+               D.Ty := Natural (Get (G).Target);
+               D.Index := Natural (G);
+               Names.Declare_Local (D.Name, Add (D));
+            end;
+         end if;
+      end loop;
       for I in 1 .. R.List.Count loop
          declare
             P   : constant Node_Id := Item (R.List, I);

@@ -19,6 +19,10 @@ package Parser is
    function Current return Tokens.Token;
    procedure Advance;
 
+   --  되감기: 지금 자리를 기억했다가 그리로 돌아간다
+   function Mark return Positive;
+   procedure Rewind (To : Positive);
+
    --  현재 토큰이 K면 넘기고 True
    function Skip (K : Tokens.Token_Kind) return Boolean;
    procedure Expect (K : Tokens.Token_Kind);

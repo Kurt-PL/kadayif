@@ -23,6 +23,13 @@ package body Parser is
       end if;
    end Advance;
 
+   function Mark return Positive is (Cur);
+
+   procedure Rewind (To : Positive) is
+   begin
+      Cur := To;
+   end Rewind;
+
    function Skip (K : Token_Kind) return Boolean is
    begin
       if Peek = K then

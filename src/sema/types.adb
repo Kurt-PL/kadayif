@@ -28,7 +28,10 @@ package body Types is
             return L.Ref_Tribe = R.Ref_Tribe and then L.Mods = R.Mods
               and then L.Target = R.Target;
          when Ty_Array =>
-            return L.Target = R.Target and then L.Length = R.Length;
+            return L.Target = R.Target and then L.Length = R.Length
+              and then L.Length_Param = R.Length_Param;
+         when Ty_Value =>
+            return L.Target = R.Target and then L.Value = R.Value;
          when Ty_Verdict =>
             return L.Pass = R.Pass and then L.Fail = R.Fail;
          when Ty_Composite =>
@@ -137,6 +140,44 @@ package body Types is
       return Make (R);
    end Array_Of;
 
+   function Array_Of_Param (Elem, Param : Type_Id) return Type_Id is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Array;
+      R.Target := Elem;
+      R.Length_Param := Param;
+      return Make (R);
+   end Array_Of_Param;
+
+   function Dep_Param (Owner, Index : Natural; Name : Idents.Ident;
+                       Of_Type : Type_Id) return Type_Id
+   is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Param;
+      R.Owner := Owner;
+      R.Index := Index;
+      R.Param_Name := Name;
+      R.Dependence := True;
+      R.Target := Of_Type;
+      R.Bound_Copyable := True;
+      return Make (R);
+   end Dep_Param;
+
+   function Value_Of (Of_Type : Type_Id; V : Long_Long_Integer)
+                      return Type_Id
+   is
+      R : Type_Rec;
+   begin
+      R.Kind := Ty_Value;
+      R.Target := Of_Type;
+      R.Value := V;
+      return Make (R);
+   end Value_Of;
+
+   function Is_Dep (T : Type_Id) return Boolean is
+     (T /= No_Type and then Kind (T) = Ty_Param and then Get (T).Dependence);
+
    function New_Composite (Info : Composite_Info) return Type_Id is
       R : Type_Rec;
    begin
@@ -222,7 +263,8 @@ package body Types is
       R : constant Type_Rec := Get (T);
    begin
       case R.Kind is
-         when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn | Ty_Float =>
+         when Ty_Error | Ty_Void | Ty_Never | Ty_Int | Ty_Fn | Ty_Float
+            | Ty_Value =>
             return True;
          when Ty_Dyn | Ty_Hole =>
             return False;  --  protocol 타입은 복사할 수 없다 (§9.6)
@@ -352,8 +394,11 @@ package body Types is
               & "[" & Image (R.Target) & "]";
          when Ty_Array =>
             return "[" & Image (R.Target) & "; "
-              & (if R.Length = Hole_Length then "?" else Trim (R.Length))
+              & (if R.Length_Param /= No_Type then Image (R.Length_Param)
+                 elsif R.Length = Hole_Length then "?" else Trim (R.Length))
               & "]";
+         when Ty_Value =>
+            return Ada.Strings.Fixed.Trim (R.Value'Image, Ada.Strings.Left);
          when Ty_Hole =>
             return "?";
          when Ty_Verdict =>
@@ -521,7 +566,9 @@ package body Types is
       case R.Kind is
          when Ty_Param =>
             return True;
-         when Ty_Ref | Ty_Slice | Ty_Array =>
+         when Ty_Array =>
+            return R.Length_Param /= No_Type or else Is_Open (R.Target);
+         when Ty_Ref | Ty_Slice =>
             return Is_Open (R.Target);
          when Ty_Verdict =>
             return Is_Open (R.Pass) or else Is_Open (R.Fail);
@@ -554,6 +601,19 @@ package body Types is
             return T;
          when Ty_Ref | Ty_Slice | Ty_Array =>
             R.Target := Substitute (R.Target, Params, Args);
+            if R.Kind = Ty_Array and then R.Length_Param /= No_Type then
+               declare
+                  X : constant Type_Id :=
+                    Substitute (R.Length_Param, Params, Args);
+               begin
+                  if Kind (X) = Ty_Value then
+                     R.Length := Natural (Get (X).Value);
+                     R.Length_Param := No_Type;
+                  else
+                     R.Length_Param := X;
+                  end if;
+               end;
+            end if;
          when Ty_Verdict =>
             R.Pass := Substitute (R.Pass, Params, Args);
             R.Fail := Substitute (R.Fail, Params, Args);

@@ -84,7 +84,8 @@ package body Emit is
 
    function Class_Of (T : Type_Id) return Class is
      (case Kind (T) is
-        when Ty_Void | Ty_Never | Ty_Error | Ty_Param | Ty_Dyn | Ty_Hole =>
+        when Ty_Void | Ty_Never | Ty_Error | Ty_Param | Ty_Dyn | Ty_Hole
+           | Ty_Value =>
           Nothing,
         when Ty_Ref =>
           (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
@@ -3513,6 +3514,22 @@ package body Emit is
 
             when N_Name =>
                if Rec.Sym /= 0
+                 and then Symbols.Get (Symbol_Id (Rec.Sym)).Kind = Sym_Dep
+               then
+                  --  의존 매개변수: 이 인스턴스의 인자 (§4.10)
+                  declare
+                     V : constant Type_Id :=
+                       Sub (Type_Id (Symbols.Get (Symbol_Id (Rec.Sym)).Index));
+                  begin
+                     if Kind (V) /= Ty_Value then
+                        Unimplemented (N, "dependence parameters in lowered"
+                                       & " bodies (§4.10.2)");
+                     end if;
+                     M.Load_Immediate
+                       (R, Interfaces.Unsigned_64'Mod (Types.Get (V).Value));
+                     M.Normalize (R, Shape (N, T));
+                  end;
+               elsif Rec.Sym /= 0
                  and then Symbols.Get (Symbol_Id (Rec.Sym)).Kind = Sym_Fn
                then
                   --  서브루틴을 가리키는 값 (§5.10)

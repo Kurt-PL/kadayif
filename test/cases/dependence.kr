@@ -1,0 +1,42 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+const four: uaddr = 2 * 2;
+
+struct ring[T, let N: uaddr] { buf: [T; N], at: uaddr }
+
+fn len[T, let N: uaddr](a: &[T; N]) -> uaddr { return N; }
+
+fn sum[let N: uaddr](a: &[si4; N]) -> si4 {
+    let s: &[si4] = a;
+    let mut p: %si4 = s.ptr;
+    let mut i: uaddr = 0;
+    let mut acc = 0~si4;
+    while i < N {
+        airside { acc += *p; }
+        p += 1;
+        i += 1;
+    }
+    return acc;
+}
+
+fn scaled[let K: si4](x: si4) -> si4 { return x * K; }
+
+impl(T, let N: uaddr) ring[T, N] {
+    fn cap(&self) -> uaddr { return N; }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = [1~si4, 2, 3];
+    show(len(&a) as saddr);                          // 3
+    show(sum(&a) as saddr);                          // 6
+    let b: [si4; four] = [10, 20, 30, 40];
+    show(sum(&b) as saddr);                          // 100
+    show(scaled[-3](5) as saddr);                    // -15
+    let r = ring[ui1, 8].{ .buf = [0; 8], .at = 0 };
+    show(r.cap() as saddr);                          // 8
+    let q: ring[ui2, four + 1] = ring.{ .buf = [7; 5], .at = 2 };
+    show(q.cap() as saddr);                          // 5
+    show(len(&q.buf) as saddr);                      // 5
+    return 0;
+}

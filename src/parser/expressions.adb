@@ -383,7 +383,7 @@ package body Expressions is
                      begin
                         Advance;
                         loop
-                           Args.Append (Declarations.Parse_Type);
+                           Args.Append (Declarations.Parse_Generic_Arg);
                            exit when not Skip (P_Comma)
                              or else Peek = P_RBracket;
                         end loop;

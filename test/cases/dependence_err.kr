@@ -1,0 +1,8 @@
+struct ring[T, let N: uaddr] { buf: [T; N] }
+fn a(x: ring[ui1, ui4]) {}
+fn b(x: ring[ui1, -1]) {}
+fn c[let N: uaddr](x: N) {}
+fn d(x: ring[3, 3]) {}
+fn e[let N: uaddr]() { N = 4; }
+fn f[let F: &ui1]() {}
+fn g(x: ring[ui1, 2]) -> ring[ui1, 3] { return x; }

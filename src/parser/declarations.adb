@@ -30,6 +30,39 @@ package body Declarations is
         when others =>
            False);
 
+   --  generic_arg: 타입, 또는 의존 인자의 식 (§4.10). 식으로만 시작할 수
+   --  있는 것은 식으로 읽고, 이름은 타입 경로로 읽어 검사가 가른다.
+   function Parse_Generic_Arg return Node_Id is
+   begin
+      if Peek in T_Int | T_Char | P_Minus | P_LParen | P_Bang | K_Cellbits
+      then
+         declare
+            N : Node := Fresh (N_Value_Arg);
+         begin
+            N.A := Expressions.Parse_Expression;
+            return Add (N);
+         end;
+      elsif Peek = T_Ident then
+         --  이름으로 시작하는 식 (four + 1): 타입 뒤가 ',', ']'가 아니면
+         declare
+            At_Start : constant Positive := Mark;
+            T        : constant Node_Id := Parse_Type;
+         begin
+            if Peek in P_Comma | P_RBracket then
+               return T;
+            end if;
+            Rewind (At_Start);
+            declare
+               N : Node := Fresh (N_Value_Arg);
+            begin
+               N.A := Expressions.Parse_Expression;
+               return Add (N);
+            end;
+         end;
+      end if;
+      return Parse_Type;
+   end Parse_Generic_Arg;
+
    function Parse_Path (In_Type : Boolean) return Node_Id is
       pragma Unreferenced (In_Type);
       Path : Node := Fresh (N_Path);
@@ -68,7 +101,7 @@ package body Declarations is
                begin
                   Advance;
                   loop
-                     Args.Append (Parse_Type);
+                     Args.Append (Parse_Generic_Arg);
                      exit when not Skip (P_Comma) or else Peek = P_RBracket;
                   end loop;
                   Expect (P_RBracket);
@@ -310,8 +343,18 @@ package body Declarations is
    begin
       Expect (Open);
       loop
-         if Peek = K_Let then
-            Unimplemented ("dependence parameters (§4.10)");
+         if Skip (K_Let) then
+            --  dependence_param = "let", identifier, ':', type (§4.10)
+            declare
+               G : Node := Fresh (N_Gen_Param);
+            begin
+               G.Flags (F_Let) := True;
+               G.Name := Take_Ident;
+               Expect (P_Colon);
+               G.A := Parse_Type;
+               Params.Append (Add (G));
+            end;
+            goto Next_Param;
          end if;
          declare
             G      : Node := Fresh (N_Gen_Param);
@@ -340,6 +383,7 @@ package body Declarations is
             G.List := Make_List (Bounds);
             Params.Append (Add (G));
          end;
+         <<Next_Param>>
          exit when not Skip (P_Comma) or else Peek = Close;
       end loop;
       Expect (Close);

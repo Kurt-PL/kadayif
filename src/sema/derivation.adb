@@ -3112,7 +3112,8 @@ package body Derivation is
       case Kind (T) is
          when Ty_Param =>
             return not (Get (T).Bound_Integer or else Get (T).Bound_Numeric
-                        or else Get (T).Bound_Primitive);
+                        or else Get (T).Bound_Primitive
+                        or else Get (T).Dependence);
          when Ty_Array =>
             return Open_Value (Get (T).Target);
          when Ty_Verdict =>
@@ -3427,6 +3428,12 @@ package body Derivation is
             end if;
          end loop;
       end if;
+      --  의존 매개변수: 배열 길이의 대표로 1과 2 (원소 사이를 보도록)
+      for P of FT.Generics loop
+         if Is_Dep (P) then
+            Open.Append (P);
+         end if;
+      end loop;
       if Open.Is_Empty then
          Check_Once (Fn);
          return;
@@ -3436,6 +3443,11 @@ package body Derivation is
          function Cands (P : Type_Id) return Type_Vectors.Vector is
             V : Type_Vectors.Vector;
          begin
+            if Is_Dep (P) then
+               V.Append (Value_Of (Get (P).Target, 1));
+               V.Append (Value_Of (Get (P).Target, 2));
+               return V;
+            end if;
             V.Append (Base);
             V.Append (Ref (Base, Shared));
             V.Append (Ref (Base, Shared, (Mut => True, others => <>)));

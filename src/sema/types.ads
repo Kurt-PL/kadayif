@@ -25,7 +25,8 @@ package Types is
       Ty_Anon,      --  익명 구조체: 필드 타입은 Params
       Ty_Param,     --  타입 매개변수 (§4.10): 의미 분석에서 구별되는 열린 타입
       Ty_Dyn,       --  protocol 타입 dyn P (§9.6): Index는 protocol의 심볼
-      Ty_Hole);     --  주석 안의 '?' (§5.12): 초기식이 채운다
+      Ty_Hole,      --  주석 안의 '?' (§5.12): 초기식이 채운다
+      Ty_Value);    --  의존 인자 (§4.10): 타입 Target의 값 Value
 
    type Tribe is (Shared, Exclusive, Unmanaged);
 
@@ -68,6 +69,10 @@ package Types is
       Mods      : Modifiers;
       Target    : Type_Id := No_Type;  --  가리키는 타입 또는 원소 타입
       Length    : Natural := 0;        --  배열 길이
+      --  Ty_Array: 길이가 의존 매개변수면 그 매개변수 (Length는 0)
+      Length_Param : Type_Id := No_Type;
+      --  Ty_Value: 값 (Target이 그 타입)
+      Value     : Long_Long_Integer := 0;
 
       --  Ty_Verdict
       Pass, Fail : Type_Id := No_Type;
@@ -82,6 +87,8 @@ package Types is
       Bound_Integer, Bound_Numeric, Bound_Primitive, Bound_Copyable : Boolean
         := False;
       Bound_Atomic, Bound_Transact, Bound_Variadic : Boolean := False;
+      --  의존 매개변수 (§4.10): 값의 타입은 Target
+      Dependence : Boolean := False;
       --  protocol bound: protocol 선언의 심볼 번호들
       Protocols  : Type_Vectors.Vector;
 
@@ -246,6 +253,15 @@ package Types is
    function Ref (Of_Type : Type_Id; T : Tribe; M : Modifiers := (others => <>))
                  return Type_Id;
    function Array_Of (Elem : Type_Id; Length : Natural) return Type_Id;
+   --  [T; N]에서 N이 의존 매개변수
+   function Array_Of_Param (Elem, Param : Type_Id) return Type_Id;
+
+   --  의존 매개변수와 의존 인자 (§4.10)
+   function Dep_Param (Owner, Index : Natural; Name : Idents.Ident;
+                       Of_Type : Type_Id) return Type_Id;
+   function Value_Of (Of_Type : Type_Id; V : Long_Long_Integer)
+                      return Type_Id;
+   function Is_Dep (T : Type_Id) return Boolean;
 
    --  ui1, si4, uaddr, void 같은 내장 타입 이름. 아니면 No_Type.
    function Builtin (Name : String) return Type_Id;

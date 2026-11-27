@@ -11,6 +11,9 @@ package Declarations is
 
    function Parse_Type return AST.Node_Id;
 
+   --  generic_arg (§4.10): 타입 또는 의존 인자의 식
+   function Parse_Generic_Arg return AST.Node_Id;
+
    --  single_path (§6.2.1). 타입 문맥이면 세그먼트의 generic_args를
    --  타입으로 읽는다.
    function Parse_Path (In_Type : Boolean) return AST.Node_Id;

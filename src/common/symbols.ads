@@ -19,7 +19,9 @@ package Symbols is
       Sym_Static,     --  static 바인딩 (permanent object, §4.5)
       Sym_Protocol,   --  protocol 선언 (§9.3)
       Sym_Namespace,  --  #extern 네임스페이스
-      Sym_Type);      --  struct, enum, contract 선언
+      Sym_Type,       --  struct, enum, contract 선언
+      Sym_Dep);       --  의존 매개변수 (§4.10): Ty는 값의 타입, Index는
+   --                     그 매개변수 (Types.Type_Id)
 
    type Symbol is record
       Kind     : Symbol_Kind := Sym_Local;

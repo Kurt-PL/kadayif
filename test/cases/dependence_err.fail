@@ -1,0 +1,7 @@
+error - expected a value for the dependence parameter 'N', found a type at test/cases/dependence_err.kr on 2:19
+error - this value does not fit in 'uaddr' at test/cases/dependence_err.kr on 3:19
+error - 'N' is a dependence parameter, not a type at test/cases/dependence_err.kr on 4:23
+error - expected a type, found a value at test/cases/dependence_err.kr on 5:14
+error - the type of a dependence parameter shall be a closed copyable type without references, not '&ui1' at test/cases/dependence_err.kr on 7:10
+error - 'N' is not an object at test/cases/dependence_err.kr on 6:24
+error - expected 'ring[ui1, 3]', found 'ring[ui1, 2]' at test/cases/dependence_err.kr on 8:48
