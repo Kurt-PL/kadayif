@@ -82,6 +82,8 @@ package AArch64 is
      (M : in out Machine; Dst : Temp; Index : Natural; Bits : Positive);
    overriding procedure Halt (M : in out Machine);
    overriding procedure Stack_Allocate (M : in out Machine; Dst, Size : Temp);
+   overriding procedure Count_Leading_Zeros
+     (M : in out Machine; Dst, Src : Temp);
    overriding procedure Copy_Memory_Dynamic
      (M : in out Machine; Dst, Src, Size : Temp);
    overriding function Is_Mill_Register

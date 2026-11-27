@@ -518,6 +518,14 @@ package body AArch64 is
       Put (M, "mov " & X (Dst) & ", sp", E.Add_Imm (Phys (Dst), SP, 0));
    end Stack_Allocate;
 
+   overriding procedure Count_Leading_Zeros
+     (M : in out Machine; Dst, Src : Temp) is
+   begin
+      Put (M, "clz " & X (Dst) & ", " & X (Src),
+           16#DAC0_1000# or E.Word (Phys (Src)) * 2 ** 5
+           or E.Word (Phys (Dst)));
+   end Count_Leading_Zeros;
+
    overriding procedure Copy_Memory_Dynamic
      (M : in out Machine; Dst, Src, Size : Temp)
    is

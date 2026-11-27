@@ -1187,8 +1187,43 @@ package body Emit is
                if Fp_Bits (T) /= 0 then
                   M.Float_From_Int (R, R, Is_Signed (S), Wide, Fp_Bits (T));
                elsif Wide then
-                  Unimplemented (At_N, "conversions of 64-bit integers to"
-                                 & " fe8s7 (§6.9.3)");
+                  --  64비트: fe11s52로 round-to-odd 한 뒤(53 ≥ 8 + 2) RNE로
+                  --  한 번만 반올림한 것과 같다
+                  declare
+                     Exact, Pos : constant Label := M.New_Label;
+                  begin
+                     M.Load_Immediate (R + 4, 0);
+                     if Is_Signed (S) then
+                        M.Load_Immediate (R + 1, 63);
+                        M.Arith (Shift_Right_Logical, R + 4, R, R + 1, Word);
+                        M.Test_And_Branch (R + 4, 0, True, Pos);
+                        M.Unary (Neg, R, R);
+                        M.Place (Pos);
+                     end if;
+                     --  버릴 비트 수 = 11 - clz (53비트 넘게 쓸 때만)
+                     M.Count_Leading_Zeros (R + 1, R);
+                     M.Load_Immediate (R + 2, 11);
+                     M.Compare_And_Branch (R + 1, R + 2, Hs, Exact);
+                     M.Arith (Sub, R + 2, R + 2, R + 1, Word);
+                     M.Load_Immediate (R + 3, 1);
+                     M.Arith (Shift_Left, R + 3, R + 3, R + 2, Word);
+                     M.Load_Immediate (R + 1, 1);
+                     M.Arith (Sub, R + 3, R + 3, R + 1, Word);
+                     M.Arith (Bit_And, R + 3, R, R + 3, Word);
+                     M.Load_Immediate (R + 1, 0);
+                     M.Compare_And_Set (R + 3, R + 3, R + 1, Ne);
+                     M.Arith (Shift_Right_Logical, R, R, R + 2, Word);
+                     M.Arith (Bit_Or, R, R, R + 3, Word);
+                     M.Arith (Shift_Left, R, R, R + 2, Word);
+                     M.Place (Exact);
+                     --  이제 정확하다 (부호 없이)
+                     M.Float_From_Int (R, R, False, True, 64);
+                     M.Load_Immediate (R + 1, 63);
+                     M.Arith (Shift_Left, R + 4, R + 4, R + 1, Word);
+                     M.Arith (Bit_Or, R, R, R + 4, Word);
+                     M.Float_Convert (R, R, 64, 32, To_Odd => True);
+                     Round_To_Bf16 (R);
+                  end;
                else
                   --  32비트 이하는 fe11s52에서 정확하다
                   M.Float_From_Int (R, R, Is_Signed (S), False, 64);
@@ -5395,12 +5430,7 @@ package body Emit is
                      Unless_Arith (0, DX, Next2, 1, 2);
                      M.Load_Frame (0, S1, Word);
                      M.Load_Field (0, 0, 0, Shape (No_Node, SX));
-                     if Is_Int (SX) and then KSA.Size (SX) = 8
-                       and then Is_Float (DX) and then Fp_Bits (DX) = 0
-                     then
-                        --  단형에서도 미구현인 변환 (64비트 정수 → fe8s7)
-                        M.Halt;
-                     elsif Is_Float (SX) or else Is_Float (DX) then
+                     if Is_Float (SX) or else Is_Float (DX) then
                         Convert (SX, DX, 0, No_Node);
                      else
                         M.Normalize (0, Shape (No_Node, DX));

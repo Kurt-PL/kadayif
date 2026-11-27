@@ -139,6 +139,10 @@ package Instruction_Set is
    --  함수를 떠날 때 함께 풀린다 (다형 본문의 열린 타입 객체, §4.10.2).
    procedure Stack_Allocate (M : in out ISA; Dst, Size : Temp) is abstract;
 
+   --  Dst := Src의 64비트 앞자리 0의 수
+   procedure Count_Leading_Zeros (M : in out ISA; Dst, Src : Temp)
+   is abstract;
+
    --  Size(Temp, 셀 수)만큼 Src에서 Dst로. Size는 망가뜨린다.
    procedure Copy_Memory_Dynamic (M : in out ISA; Dst, Src, Size : Temp)
    is abstract;
