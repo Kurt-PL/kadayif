@@ -1,0 +1,36 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+fn showf(v: fe11s52) { airside { io::printf("%g\n\0".ptr, v); } }
+
+fn add[T: numeric](a: T, b: T) -> T { return a + b; }
+fn mad[T: integer](a: T, b: T, c: T) -> T { return a * b - c; }
+fn bigger[T: numeric](a: T, b: T) -> T {
+    return if a < b then b else a;
+}
+
+fn inc[T: numeric](a: T) -> T { return a + (1~ui1 as T); }
+fn conv[T: numeric, U: numeric](a: T) -> U { return a as U; }
+fn to_s8[T: numeric](a: T) -> si8 { return a as si8; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let f: fn[T: numeric](a: T, b: T) -> T = add;
+    show(f(2~si4, 40) as saddr);                    // 42
+    show(f(250~ui1, 10) as saddr);                  // 4 (감싼다)
+    showf(f(1.5~fe11s52, 2.25));                    // 3.75
+    showf(f(0.5~fe8s23, 0.25) as fe11s52);          // 0.75
+    let g: fn[T: integer](a: T, b: T, c: T) -> T = mad;
+    show(g(-3~si8, 5, 1) as saddr);                 // -16
+    let h: fn[T: numeric](a: T, b: T) -> T = bigger;
+    show(h(-7~si2, -9) as saddr);                   // -7
+    showf(h(-0.0~fe11s52, 0.0));                    // 0
+    let i: fn[T: numeric](a: T) -> T = inc;
+    show(i(41~si4) as saddr);                       // 42
+    showf(i(0.5~fe11s52));                          // 1.5
+    let c: fn[T: numeric, U: numeric](a: T) -> U = conv;
+    showf(c[si4, fe11s52](-3));                     // -3
+    show(c[fe8s23, si2](7.9) as saddr);             // 7
+    show(c[si2, ui1](-1) as saddr);                 // 255
+    let d: fn[T: numeric](a: T) -> si8 = to_s8;
+    show(d(2.5~fe5s10) as saddr);                   // 2
+    return 0;
+}

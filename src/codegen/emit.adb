@@ -252,6 +252,9 @@ package body Emit is
    Destroy_Types : Types.Type_Vectors.Vector;
    --  부동소수점 나머지 보조 루틴이 필요한 타입 (§6.5.4)
    Frem_Types    : Types.Type_Vectors.Vector;
+   --  다형 수 연산 보조 루틴이 필요한 연산 (Token_Kind'Pos)
+   package Int_Vectors is new Ada.Containers.Vectors (Positive, Natural);
+   Poly_Ops      : Int_Vectors.Vector;
 
    function Allocate_Slot (Size, Align : Natural) return Natural is
    begin
@@ -581,13 +584,24 @@ package body Emit is
                      end loop;
                   end if;
                when N_Cast =>
-                  if R.Flags (F_Reinterpret)
+                  if Poly_Mode and then not R.Flags (F_Reinterpret)
+                    and then (Types.Is_Open (Type_Of (N))
+                              or else Types.Is_Open (Type_Of (R.A)))
+                  then
+                     --  다형 수 변환: 결과와 (닫힌) 원천 값의 자리
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                     if not Types.Is_Open (Type_Of (R.A)) then
+                        Lowered_Args.Include (N, Object_Slot (Type_Of (R.A)));
+                     end if;
+                  elsif R.Flags (F_Reinterpret)
                     and then Is_Aggregate (Type_Of (N))
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
                when N_Binary =>
-                  if Is_Aggregate (Type_Of (N)) then
+                  if Dynamic_Size (Type_Of (N)) then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  elsif Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include
                        (N, Allocate_Slot (Natural'Max (KSA.Size (Type_Of (N)),
                                                        16), 8));
@@ -3932,6 +3946,259 @@ package body Emit is
          M.Place (Done_L);
       end Gen_Let_Pattern;
 
+      --  다형 본문의 수 연산 (§9.5.2): 산술 디스크립터로 수 타입을 가려 그
+      --  타입의 연산을 하는 보조 루틴 kpoly_N을 부른다. (x0 결과 자리,
+      --  x1·x2 피연산자의 자리, x3 산술 디스크립터). 비교는 x0에 0/1.
+      function Poly_Label (Op : Token_Kind) return String is
+        ("kpoly_" & Img (Token_Kind'Pos (Base_Op (Op))));
+
+      procedure Poly_Arith (N : Node_Id; R : Temp) is
+         Rec  : constant Node := Get (N);
+         T    : constant Type_Id := Type_Of (Rec.A);
+         Cmp  : constant Boolean :=
+           Rec.Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge;
+      begin
+         if Rec.Op in P_Plus_At | P_Star_At then
+            Unimplemented (N, "widening operations in a lowered body");
+         end if;
+         if not Poly_Ops.Contains (Token_Kind'Pos (Base_Op (Rec.Op))) then
+            Poly_Ops.Append (Token_Kind'Pos (Base_Op (Rec.Op)));
+         end if;
+         Check_Temp (N, R + 2);
+         Value (Rec.A, R);
+         Value (Rec.B, R + 1);
+         for K in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (K));
+         end loop;
+         M.Move_To_Argument (1, R);
+         M.Move_To_Argument (2, R + 1);
+         if Cmp then
+            M.Load_Immediate (R + 2, 0);
+         else
+            Frame_Addr (R + 2, Node_Temps (N));
+         end if;
+         M.Move_To_Argument (0, R + 2);
+         Bound_Desc (T, -2, R + 2, N);
+         M.Move_To_Argument (3, R + 2);
+         M.Call (Asm_Symbol (Poly_Label (Rec.Op)));
+         if Cmp then
+            M.Move_From_Result (R);
+         else
+            Frame_Addr (R, Node_Temps (N));
+         end if;
+         for K in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (K));
+         end loop;
+      end Poly_Arith;
+
+      Poly_Cast_Needed : Boolean := False;
+
+      function Num_Name (I : Positive) return String is
+        (case I is
+           when 1 => "ui1", when 2 => "ui2", when 3 => "ui4",
+           when 4 => "ui8", when 5 => "si1", when 6 => "si2",
+           when 7 => "si4", when 8 => "si8", when 9 => "fe5s10",
+           when 10 => "fe8s7", when 11 => "fe8s23",
+           when others => "fe11s52");
+
+      --  산술 디스크립터 (Temp D가 가리킨다)가 X의 것이 아니면 Next로
+      procedure Unless_Arith (D : Temp; X : Type_Id; Next : Label;
+                              S1, S2 : Temp) is
+         XR  : constant Type_Rec := Types.Get (X);
+         Cls : constant Natural :=
+           (if XR.Kind = Ty_Float then 3 elsif XR.Signed then 1 else 0);
+      begin
+         M.Load_Field (S1, D, 0, (1, False));
+         M.Load_Immediate (S2, Interfaces.Unsigned_64 (Cls));
+         M.Compare_And_Branch (S1, S2, Ne, Next);
+         M.Load_Field (S1, D, 2, (1, False));
+         M.Load_Immediate
+           (S2, Interfaces.Unsigned_64
+                  (if XR.Kind = Ty_Float then XR.Exp_Bits else 0));
+         M.Compare_And_Branch (S1, S2, Ne, Next);
+         M.Load_Field (S1, D, 3, (1, False));
+         M.Load_Immediate
+           (S2, Interfaces.Unsigned_64
+                  (if XR.Kind = Ty_Float then XR.Sig_Bits else 8 * XR.Cells));
+         M.Compare_And_Branch (S1, S2, Ne, Next);
+      end Unless_Arith;
+
+      --  산술 디스크립터를 Dst에: 열린 타입이면 받은 것, 아니면 정적
+      procedure Arith_Into (T : Type_Id; Dst : Temp; At_N : Node_Id) is
+      begin
+         if Types.Is_Open (T) then
+            Bound_Desc (T, -2, Dst, At_N);
+         else
+            M.Data_Address (Dst, Arith_Desc (T));
+         end if;
+      end Arith_Into;
+
+      --  다형 수 변환 (§6.9): kpoly_cast (x0 결과 자리, x1 원천 자리,
+      --  x2 원천의 산술 디스크립터, x3 대상의 산술 디스크립터)
+      procedure Poly_Cast (N : Node_Id; R : Temp) is
+         Rec : constant Node := Get (N);
+         ST  : constant Type_Id := Type_Of (Rec.A);
+         T   : constant Type_Id := Type_Of (N);
+      begin
+         Poly_Cast_Needed := True;
+         Check_Temp (N, R + 2);
+         Value (Rec.A, R);
+         if not Types.Is_Open (ST) then
+            Frame_Addr (R + 1, Lowered_Args (N));
+            M.Store_Field (R, R + 1, 0, Shape (N, ST));
+            M.Move (R, R + 1);
+         end if;
+         for K in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (K));
+         end loop;
+         M.Move_To_Argument (1, R);
+         Frame_Addr (R + 1, Node_Temps (N));
+         M.Move_To_Argument (0, R + 1);
+         Arith_Into (ST, R + 1, N);
+         M.Move_To_Argument (2, R + 1);
+         Arith_Into (T, R + 1, N);
+         M.Move_To_Argument (3, R + 1);
+         M.Call (Asm_Symbol ("kpoly_cast"));
+         for K in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (K));
+         end loop;
+         Frame_Addr (R, Node_Temps (N));
+         if not Types.Is_Open (T) then
+            M.Load_Field (R, R, 0, Shape (N, T));
+         end if;
+      end Poly_Cast;
+
+      procedure Emit_Poly_Cast is
+         Done : constant Label := M.New_Label;
+         S0, S1, S2, S3 : Natural;
+      begin
+         Frame_Top := 0;
+         S0 := Allocate_Slot (8, 8);
+         S1 := Allocate_Slot (8, 8);
+         S2 := Allocate_Slot (8, 8);
+         S3 := Allocate_Slot (8, 8);
+         M.Begin_Function (Asm_Symbol ("kpoly_cast"), Global => False,
+                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
+         M.Store_Incoming (0, S0, Word);
+         M.Store_Incoming (1, S1, Word);
+         M.Store_Incoming (2, S2, Word);
+         M.Store_Incoming (3, S3, Word);
+         for I in 1 .. 12 loop
+            declare
+               SX   : constant Type_Id := Types.Builtin (Num_Name (I));
+               Next : constant Label := M.New_Label;
+            begin
+               M.Load_Frame (0, S2, Word);
+               Unless_Arith (0, SX, Next, 1, 2);
+               for J in 1 .. 12 loop
+                  declare
+                     DX    : constant Type_Id := Types.Builtin (Num_Name (J));
+                     Next2 : constant Label := M.New_Label;
+                  begin
+                     M.Load_Frame (0, S3, Word);
+                     Unless_Arith (0, DX, Next2, 1, 2);
+                     M.Load_Frame (0, S1, Word);
+                     M.Load_Field (0, 0, 0, Shape (No_Node, SX));
+                     if Is_Int (SX) and then KSA.Size (SX) = 8
+                       and then Is_Float (DX) and then Fp_Bits (DX) = 0
+                     then
+                        --  단형에서도 미구현인 변환 (64비트 정수 → fe8s7)
+                        M.Halt;
+                     elsif Is_Float (SX) or else Is_Float (DX) then
+                        Convert (SX, DX, 0, No_Node);
+                     else
+                        M.Normalize (0, Shape (No_Node, DX));
+                     end if;
+                     M.Load_Frame (1, S0, Word);
+                     M.Store_Field (0, 1, 0, Shape (No_Node, DX));
+                     M.Jump (Done);
+                     M.Place (Next2);
+                  end;
+               end loop;
+               M.Place (Next);
+            end;
+         end loop;
+         M.Halt;
+         M.Place (Done);
+         M.End_Function;
+      end Emit_Poly_Cast;
+
+      procedure Emit_Poly_Op (Op : Token_Kind) is
+         function Name_Of (I : Positive) return String is
+           (case I is
+              when 1 => "ui1", when 2 => "ui2", when 3 => "ui4",
+              when 4 => "ui8", when 5 => "si1", when 6 => "si2",
+              when 7 => "si4", when 8 => "si8", when 9 => "fe5s10",
+              when 10 => "fe8s7", when 11 => "fe8s23",
+              when others => "fe11s52");
+         Cmp  : constant Boolean :=
+           Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge;
+         Done : constant Label := M.New_Label;
+         S0, S1, S2, S3 : Natural;
+      begin
+         Frame_Top := 0;
+         Spill_Slots.Clear;
+         S0 := Allocate_Slot (8, 8);
+         S1 := Allocate_Slot (8, 8);
+         S2 := Allocate_Slot (8, 8);
+         S3 := Allocate_Slot (8, 8);
+         M.Begin_Function (Asm_Symbol (Poly_Label (Op)), Global => False,
+                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
+         M.Store_Incoming (0, S0, Word);
+         M.Store_Incoming (1, S1, Word);
+         M.Store_Incoming (2, S2, Word);
+         M.Store_Incoming (3, S3, Word);
+         for I in 1 .. 12 loop
+            declare
+               X    : constant Type_Id := Types.Builtin (Name_Of (I));
+               XR   : constant Type_Rec := Types.Get (X);
+               Next : constant Label := M.New_Label;
+               Cls  : constant Natural :=
+                 (if XR.Kind = Ty_Float then 3 elsif XR.Signed then 1 else 0);
+               Sh   : constant Scalar := (XR.Cells, XR.Signed);
+            begin
+               M.Load_Frame (0, S3, Word);
+               M.Load_Field (1, 0, 0, (1, False));
+               M.Load_Immediate (2, Interfaces.Unsigned_64 (Cls));
+               M.Compare_And_Branch (1, 2, Ne, Next);
+               M.Load_Field (1, 0, 2, (1, False));
+               M.Load_Immediate
+                 (2, Interfaces.Unsigned_64
+                       (if XR.Kind = Ty_Float then XR.Exp_Bits else 0));
+               M.Compare_And_Branch (1, 2, Ne, Next);
+               M.Load_Field (1, 0, 3, (1, False));
+               M.Load_Immediate
+                 (2, Interfaces.Unsigned_64
+                       (if XR.Kind = Ty_Float then XR.Sig_Bits
+                        else 8 * XR.Cells));
+               M.Compare_And_Branch (1, 2, Ne, Next);
+               M.Load_Frame (0, S1, Word);
+               M.Load_Field (0, 0, 0, Sh);
+               M.Load_Frame (1, S2, Word);
+               M.Load_Field (1, 1, 0, Sh);
+               if Cmp then
+                  if XR.Kind = Ty_Float then
+                     Total_Key (X, 0, 2, 3);
+                     Total_Key (X, 1, 2, 3);
+                  end if;
+                  M.Compare_And_Set
+                    (0, 0, 1, Comparison (Op, XR.Kind = Ty_Int
+                                             and then XR.Signed));
+                  M.Move_To_Result (0);
+               else
+                  Binary_Op (Op, X, 0, No_Node);
+                  M.Load_Frame (1, S0, Word);
+                  M.Store_Field (0, 1, 0, Sh);
+               end if;
+               M.Jump (Done);
+               M.Place (Next);
+            end;
+         end loop;
+         M.Halt;
+         M.Place (Done);
+         M.End_Function;
+      end Emit_Poly_Op;
+
       procedure Value (N : Node_Id; R : Temp) is
          Rec : constant Node := Get (N);
          T   : constant Type_Id := Type_Of (N);
@@ -4245,6 +4512,12 @@ package body Emit is
                end case;
 
             when N_Binary =>
+               if Dynamic_Size (Type_Of (Rec.A))
+                 and then Rec.Op not in K_And | K_Or | K_Xor
+               then
+                  Poly_Arith (N, R);
+                  return;
+               end if;
                case Rec.Op is
                   when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
                      Value (Rec.A, R);
@@ -4298,7 +4571,12 @@ package body Emit is
                end case;
 
             when N_Cast =>
-               if Rec.Flags (F_Reinterpret) then
+               if Poly_Mode and then not Rec.Flags (F_Reinterpret)
+                 and then (Types.Is_Open (T)
+                           or else Types.Is_Open (Type_Of (Rec.A)))
+               then
+                  Poly_Cast (N, R);
+               elsif Rec.Flags (F_Reinterpret) then
                   --  비트를 그대로 (§6.9.8)
                   declare
                      ST : constant Type_Id := Type_Of (Rec.A);
@@ -4421,6 +4699,13 @@ package body Emit is
          Rec : constant Node := Get (N);
       begin
          if Rec.Kind = N_Binary
+           and then Rec.Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge
+           and then Dynamic_Size (Type_Of (Rec.A))
+         then
+            --  다형 비교: 0/1을 얻어 가른다
+            Poly_Arith (N, R);
+            M.Test_And_Branch (R, 0, not When_Pass, Target);
+         elsif Rec.Kind = N_Binary
            and then Rec.Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge
          then
             declare
@@ -5125,6 +5410,91 @@ package body Emit is
          M.End_Function;
       end Function_Body;
 
+      --  다형 모드가 아직 모르는 구성이 열린 값을 다루면 멈춘다
+      procedure Poly_Guard (N : Node_Id) is
+         procedure Stop_At (X : Node_Id; What : String) is
+         begin
+            Unimplemented (X, What & " in a lowered body (§4.10.2)");
+         end Stop_At;
+      begin
+         if N = No_Node then
+            return;
+         end if;
+         declare
+            R : constant Node := Get (N);
+            T : constant Type_Id :=
+              (if R.Kind in Type_Node then No_Type else Type_Of (N));
+            Open : constant Boolean :=
+              T /= No_Type and then Types.Is_Open (T)
+              and then Kind (T) not in Ty_Ref | Ty_Slice | Ty_Fn;
+         begin
+            if R.Kind in Type_Node then
+               return;
+            end if;
+            case R.Kind is
+               when N_Int_Lit | N_Float_Lit | N_Char_Lit =>
+                  if Open then
+                     Stop_At (N, "literals of " & Types.Image (T));
+                  end if;
+               when N_Cast =>
+                  if R.Flags (F_Reinterpret)
+                    and then (Open or else Types.Is_Open (Type_Of (R.A)))
+                  then
+                     Stop_At (N, "reinterpretations of open types");
+                  end if;
+               when N_Unary =>
+                  if Open and then R.Op not in P_Star then
+                     Stop_At (N, "this unary operation on "
+                              & Types.Image (T));
+                  end if;
+               when N_Assign =>
+                  if Types.Is_Open (Type_Of (R.A))
+                    and then (R.Op /= P_Eq
+                              or else Kind (Type_Of (R.A)) /= Ty_Param)
+                  then
+                     Stop_At (N, "this assignment to an object of an open"
+                              & " type");
+                  end if;
+               when N_Field | N_Construct | N_Anon | N_Array_Con | N_Repeat
+                  | N_Match | N_Cas | N_Extract | N_Propagate
+                  | N_Wild_Construct =>
+                  if Open or else (R.A /= No_Node
+                                   and then R.Kind in N_Field | N_Match
+                                   and then Types.Is_Open (Type_Of (R.A))
+                                   and then Kind (Type_Of (R.A))
+                                              /= Ty_Param)
+                  then
+                     Stop_At (N, "this construct of open types");
+                  end if;
+               when N_Let =>
+                  if R.P /= No_Node and then Open then
+                     Stop_At (N, "patterns over open types");
+                  end if;
+               when N_If =>
+                  if R.Flags (F_Let) or else R.P /= No_Node then
+                     if Types.Is_Open (Type_Of (R.A)) then
+                        Stop_At (N, "patterns over open types");
+                     end if;
+                  end if;
+               when others =>
+                  if Open and then Kind (T) /= Ty_Param
+                    and then R.Kind not in N_Name | N_Call | N_Block | N_If
+                                         | N_Airside | N_Binary
+                  then
+                     Stop_At (N, "values of " & Types.Image (T));
+                  end if;
+            end case;
+            Poly_Guard (R.A);
+            Poly_Guard (R.B);
+            Poly_Guard (R.C);
+            Poly_Guard (R.D);
+            Poly_Guard (R.P);
+            for I in 1 .. R.List.Count loop
+               Poly_Guard (Item (R.List, I));
+            end loop;
+         end;
+      end Poly_Guard;
+
       --  lowered 진입점 (§4.10.2): zone 1 결과 자리, zone 2 매개변수(열린
       --  타입이면 값을 둔 자리의 주소), zone 3 디스크립터와 의존 값. 본문은
       --  다형 모드로 한 번만 낸다.
@@ -5150,6 +5520,7 @@ package body Emit is
          Lowered_Body_Mode := True;
          Cur_Params.Clear;
          Cur_Args.Clear;
+         Poly_Guard (Rec.B);
          Frame_Top := 0;
          Node_Temps.Clear;
          Arg_Copies.Clear;
@@ -5490,6 +5861,8 @@ package body Emit is
       U : constant Node := Get (Unit);
    begin
       Destroy_Types.Clear;
+      Frem_Types.Clear;
+      Poly_Ops.Clear;
       String_Count := 1;
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Static then
@@ -5563,7 +5936,8 @@ package body Emit is
       end loop;
       declare
          Next, Next_T, Next_P, Next_K, Next_D, Next_F : Positive := 1;
-         Next_L, Next_A : Positive := 1;
+         Next_L, Next_A, Next_O : Positive := 1;
+         Poly_Cast_Done : Boolean := False;
       begin
          loop
             while Next <= Instances.Last_Index loop
@@ -5636,6 +6010,14 @@ package body Emit is
                end;
                Next_L := Next_L + 1;
             end loop;
+            if Poly_Cast_Needed and then not Poly_Cast_Done then
+               Poly_Cast_Done := True;
+               Emit_Poly_Cast;
+            end if;
+            while Next_O <= Poly_Ops.Last_Index loop
+               Emit_Poly_Op (Token_Kind'Val (Poly_Ops (Next_O)));
+               Next_O := Next_O + 1;
+            end loop;
             while Next_A <= Arith_Descs.Last_Index loop
                declare
                   D : constant Desc_Request := Arith_Descs (Next_A);
@@ -5652,6 +6034,8 @@ package body Emit is
               and then Next_F > Frem_Types.Last_Index
               and then Next_L > Lowered_Fns.Last_Index
               and then Next_A > Arith_Descs.Last_Index
+              and then Next_O > Poly_Ops.Last_Index
+              and then (not Poly_Cast_Needed or else Poly_Cast_Done)
               and then Next_P > Proto_Descs.Last_Index
               and then Next_T > Type_Descs.Last_Index
               and then Next_K > Thunks.Last_Index
