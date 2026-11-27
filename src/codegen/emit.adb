@@ -98,7 +98,9 @@ package body Emit is
           (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
         when Ty_Int =>
           (if Types.Get (T).Cells > 8 then Aggregate_Class else Scalar_Class),
-        when Ty_Fn | Ty_Float => Scalar_Class,
+        when Ty_Float =>
+          (if Types.Get (T).Cells > 8 then Aggregate_Class else Scalar_Class),
+        when Ty_Fn => Scalar_Class,
         when Ty_Verdict | Ty_Composite =>
           (if Scalar_Variant (T) then Scalar_Class else Aggregate_Class),
         when Ty_Anon | Ty_Array | Ty_Slice => Aggregate_Class);
@@ -707,7 +709,7 @@ package body Emit is
                      end loop;
                   end if;
                when N_Cast =>
-                  if Kind (Type_Of (N)) = Ty_Int
+                  if Kind (Type_Of (N)) in Ty_Int | Ty_Float
                     and then Types.Get (Type_Of (N)).Cells > 8
                     and then not R.Flags (F_Reinterpret)
                   then
@@ -726,7 +728,7 @@ package body Emit is
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
-               when N_Int_Lit | N_Char_Lit =>
+               when N_Int_Lit | N_Char_Lit | N_Float_Lit =>
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
@@ -772,7 +774,8 @@ package body Emit is
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
                   end if;
                when N_Unary =>
-                  if R.Op = P_Minus and then Kind (Type_Of (N)) = Ty_Int
+                  if R.Op = P_Minus
+                    and then Kind (Type_Of (N)) in Ty_Int | Ty_Float
                     and then Types.Get (Type_Of (N)).Cells > 8
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
@@ -916,7 +919,11 @@ package body Emit is
          begin
             case Kind (X) is
                when Ty_Float =>
-                  if Elem = No_Type then
+                  if Types.Get (X).Cells > 8 then
+                     --  binary128은 일반 레지스터 두 개로 (Apple의 C에는
+                     --  binary128이 없다)
+                     Bad := True;
+                  elsif Elem = No_Type then
                      Elem := X;
                   elsif Elem /= X then
                      Bad := True;
@@ -3185,6 +3192,7 @@ package body Emit is
                          Variadic  => I > Natural (Fn.Params.Length),
                          Aggregate => Is_Aggregate (Arg_Type (I)),
                          Float     => Is_Float (Arg_Type (I))
+                                      and then not Is_Aggregate (Arg_Type (I))
                                       and then Convention.Hard_Float,
                          Hfa       => 0, Align16 => False);
             if Args (I).Variadic and then Args (I).Aggregate then
@@ -3299,6 +3307,7 @@ package body Emit is
                end loop;
             end if;
          elsif Want_Result and then Is_Float (Fn.Ret)
+           and then not Is_Aggregate (Fn.Ret)
            and then Convention.Hard_Float
          then
             M.Move_From_Fp_Argument (R, 0, Reg_Bits (Fn.Ret));
@@ -4999,7 +5008,9 @@ package body Emit is
          use Ada.Numerics.Big_Numbers.Big_Integers;
          T     : constant Type_Id := Type_Of (N);
          Cells : constant Natural := Types.Get (T).Cells;
-         V     : Big_Integer := Check.Int_Value (N);
+         V     : Big_Integer :=
+           (if Is_Float (T) then Check.Literal_Bits (N)
+            else Check.Int_Value (N));
       begin
          Check_Temp (N, R + 1);
          if V < 0 then
@@ -5060,6 +5071,176 @@ package body Emit is
             M.Move (R, R + 1);
          end;
       end Wide_Cast;
+
+      ------------------------------------------------------------------
+      --  binary128 (fe15s112): 값은 16셀 집합체, 연산은 Kurt로 쓴 런타임
+      --  단위의 서브루틴 (runtime/kfloat128.kr)
+
+      function Is_Wide_Float (T : Type_Id) return Boolean is
+        (Kind (T) = Ty_Float and then Types.Get (T).Cells > 8);
+
+      procedure Need_Quad (T : Type_Id; At_N : Node_Id) is
+      begin
+         if Types.Get (T).Exp_Bits /= 15 then
+            Unimplemented (At_N, "floating radix point numbers wider than"
+                           & " 128 bits on aarch64 (§5.4)");
+         end if;
+      end Need_Quad;
+
+      procedure Call_Runtime (Name : String; At_N : Node_Id) is
+         S : constant Symbol_Id := Check.Runtime_Fn (Name);
+      begin
+         if S = No_Symbol then
+            Unimplemented (At_N, "the runtime subroutine " & Name);
+         end if;
+         M.Call (Link_Symbol (S));
+      end Call_Runtime;
+
+      --  16셀 값(주소가 A에)을 인자 레지스터 K, K + 1에. Spare를 쓴다.
+      procedure Put_16 (A : Temp; K : Natural; Spare : Temp) is
+      begin
+         M.Load_Field (Spare, A, 0, Word);
+         M.Move_To_Argument (K, Spare);
+         M.Load_Field (Spare, A, 8, Word);
+         M.Move_To_Argument (K + 1, Spare);
+      end Put_16;
+
+      --  x0:x1의 16셀 결과를 자리 Slot에, 그 주소를 R에
+      procedure Take_16 (Slot : Natural; R : Temp) is
+      begin
+         Frame_Addr (R, Slot);
+         M.Move_From_Argument (R + 1, 0);
+         M.Store_Field (R + 1, R, 0, Word);
+         M.Move_From_Argument (R + 1, 1);
+         M.Store_Field (R + 1, R, 8, Word);
+      end Take_16;
+
+      procedure Save_Below (R : Temp) is
+      begin
+         for K in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (K));
+         end loop;
+      end Save_Below;
+
+      procedure Restore_Below (R : Temp) is
+      begin
+         for K in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (K));
+         end loop;
+      end Restore_Below;
+
+      procedure Quad_Binary (N : Node_Id; R : Temp) is
+         Rec : constant Node := Get (N);
+         Op  : constant Token_Kind := Base_Op (Rec.Op);
+      begin
+         Need_Quad (Type_Of (Rec.A), N);
+         Check_Temp (N, R + 2);
+         Value (Rec.A, R);
+         Value (Rec.B, R + 1);
+         Save_Below (R);
+         Put_16 (R, 0, R + 2);
+         Put_16 (R + 1, 2, R + 2);
+         case Op is
+            when P_Plus | P_Minus | P_Star | P_Slash =>
+               Call_Runtime ((case Op is
+                                when P_Plus  => "kq_add",
+                                when P_Minus => "kq_sub",
+                                when P_Star  => "kq_mul",
+                                when others  => "kq_div"), N);
+               Take_16 (Node_Temps (N), R);
+            when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
+               Call_Runtime ("kq_cmp", N);
+               M.Move_From_Result (R);
+               M.Normalize (R, (1, True));
+               M.Load_Immediate (R + 1, 0);
+               M.Compare_And_Set
+                 (R, R, R + 1, (case Op is
+                                  when P_Eq_Eq => Eq, when P_Ne => Ne,
+                                  when P_Lt => Lt, when P_Gt => Gt,
+                                  when P_Le => Le, when others => Ge));
+            when others =>
+               Unimplemented (N, "'" & Spelling (Rec.Op) & "' on fe15s112");
+         end case;
+         Restore_Below (R);
+      end Quad_Binary;
+
+      --  cast의 한쪽이 binary128 (§6.9.3–§6.9.5)
+      procedure Quad_Cast (N : Node_Id; R : Temp) is
+         Rec : constant Node := Get (N);
+         S   : constant Type_Id := Type_Of (Rec.A);
+         T   : constant Type_Id := Type_Of (N);
+         function TE (X : Type_Id) return Natural is (Types.Get (X).Exp_Bits);
+         function TS (X : Type_Id) return Natural is (Types.Get (X).Sig_Bits);
+      begin
+         Check_Temp (N, R + 2);
+         Value (Rec.A, R);
+         if Is_Wide_Float (S) then
+            Need_Quad (S, N);
+         end if;
+         if Is_Wide_Float (T) then
+            Need_Quad (T, N);
+         end if;
+         if Is_Wide_Float (S) and then Is_Wide_Float (T) then
+            Frame_Addr (R + 1, Node_Temps (N));
+            M.Copy_Memory (R + 1, R, 16);
+            M.Move (R, R + 1);
+            return;
+         end if;
+         Save_Below (R);
+         if Is_Wide_Float (T) then
+            if Is_Float (S) then
+               M.Move_To_Argument (0, R);
+               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TE (S)));
+               M.Move_To_Argument (1, R + 1);
+               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TS (S)));
+               M.Move_To_Argument (2, R + 1);
+               Call_Runtime ("kq_from_small", N);
+            elsif Is_Wide (S) and then Types.Get (S).Cells = 16 then
+               Put_16 (R, 0, R + 1);
+               Call_Runtime ((if Types.Get (S).Signed then "kq_from_s128"
+                              else "kq_from_u128"), N);
+            elsif Is_Wide (S) then
+               Unimplemented (N, "conversions of 256-bit integers to"
+                              & " fe15s112");
+            else
+               M.Move_To_Argument (0, R);
+               Call_Runtime ((if Types.Get (S).Signed then "kq_from_s64"
+                              else "kq_from_u64"), N);
+            end if;
+            Take_16 (Node_Temps (N), R);
+         else
+            Put_16 (R, 0, R + 1);
+            if Is_Float (T) then
+               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TE (T)));
+               M.Move_To_Argument (2, R + 1);
+               M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (TS (T)));
+               M.Move_To_Argument (3, R + 1);
+               Call_Runtime ("kq_to_small", N);
+               M.Move_From_Result (R);
+               M.Normalize (R, (Types.Get (T).Cells, False));
+            elsif Is_Wide (T) and then Types.Get (T).Cells = 16 then
+               M.Load_Immediate
+                 (R + 1, (if Types.Get (T).Signed then 1 else 0));
+               M.Move_To_Argument (2, R + 1);
+               Call_Runtime ("kq_to_i128", N);
+               Take_16 (Node_Temps (N), R);
+            elsif Is_Wide (T) then
+               Unimplemented (N, "conversions of fe15s112 to 256-bit"
+                              & " integers");
+            else
+               M.Load_Immediate
+                 (R + 1, Interfaces.Unsigned_64 (8 * Types.Get (T).Cells));
+               M.Move_To_Argument (2, R + 1);
+               M.Load_Immediate
+                 (R + 1, (if Types.Get (T).Signed then 1 else 0));
+               M.Move_To_Argument (3, R + 1);
+               Call_Runtime ("kq_to_i64", N);
+               M.Move_From_Result (R);
+               M.Normalize (R, Shape (N, T));
+            end if;
+         end if;
+         Restore_Below (R);
+      end Quad_Cast;
 
       --  다형 본문의 수 연산 (§9.5.2): 산술 디스크립터로 수 타입을 가려 그
       --  타입의 연산을 하는 보조 루틴 kpoly_N을 부른다. (x0 결과 자리,
@@ -5338,6 +5519,25 @@ package body Emit is
                        Node_Temps (N));
             Frame_Addr (R, Node_Temps (N));
             return;
+         elsif Rec.Kind = N_Unary and then Is_Wide_Float (T)
+           and then Rec.Op = P_Minus
+         then
+            --  부호 비트만 뒤집는다
+            Check_Temp (N, R + 2);
+            Value (Rec.A, R);
+            Frame_Addr (R + 1, Node_Temps (N));
+            M.Copy_Memory (R + 1, R, KSA.Size (T));
+            M.Load_Field (R + 2, R + 1, KSA.Size (T) - 8, Word);
+            M.Load_Immediate (R, Interfaces.Shift_Left (1, 63));
+            M.Arith (Bit_Xor, R + 2, R + 2, R, Word);
+            M.Store_Field (R + 2, R + 1, KSA.Size (T) - 8, Word);
+            M.Move (R, R + 1);
+            return;
+         elsif Rec.Kind = N_Cast and then not Rec.Flags (F_Reinterpret)
+           and then (Is_Wide_Float (T) or else Is_Wide_Float (Type_Of (Rec.A)))
+         then
+            Quad_Cast (N, R);
+            return;
          elsif Rec.Kind = N_Cast and then not Rec.Flags (F_Reinterpret)
            and then (Is_Wide (T) or else Is_Wide (Type_Of (Rec.A)))
          then
@@ -5425,7 +5625,7 @@ package body Emit is
          end if;
          case Rec.Kind is
             when N_Int_Lit | N_Char_Lit | N_Float_Lit =>
-               if Is_Wide (T) then
+               if Is_Wide (T) or else Is_Wide_Float (T) then
                   Wide_Literal (N, R);
                else
                   Literal (N, R);
@@ -5693,6 +5893,11 @@ package body Emit is
                then
                   Wide_Binary (N, R);
                   return;
+               elsif Is_Wide_Float (Type_Of (Rec.A))
+                 and then Rec.Op not in K_And | K_Or | K_Xor
+               then
+                  Quad_Binary (N, R);
+                  return;
                end if;
                case Rec.Op is
                   when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
@@ -5877,7 +6082,9 @@ package body Emit is
          if Rec.Kind = N_Binary
            and then Rec.Op in P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge
            and then (Dynamic_Size (Type_Of (Rec.A))
-                     or else Is_Wide (Type_Of (Rec.A)))
+                     or else Is_Wide (Type_Of (Rec.A))
+                     or else (Kind (Type_Of (Rec.A)) = Ty_Float
+                              and then Types.Get (Type_Of (Rec.A)).Cells > 8))
          then
             --  다형·넓은 정수 비교: 0/1을 얻어 가른다
             Value (N, R);
@@ -6642,7 +6849,9 @@ package body Emit is
                            if Drops then
                               M.Load_Frame (0, Ret_Slot, Word);
                            end if;
-                           if Is_Float (T) and then Convention.Hard_Float then
+                           if Is_Float (T) and then not Is_Aggregate (T)
+                             and then Convention.Hard_Float
+                           then
                               M.Move_To_Fp_Argument (0, 0, Reg_Bits (T));
                            else
                               M.Move_To_Result (0);
@@ -6765,6 +6974,7 @@ package body Emit is
                             Variadic  => False,
                             Aggregate => Is_Aggregate (T),
                             Float     => Is_Float (T)
+                                         and then not Is_Aggregate (T)
                                          and then Convention.Hard_Float,
                             Hfa       => 0, Align16 => False);
                if Class_Of (T) = Scalar_Class then

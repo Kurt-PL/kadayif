@@ -262,6 +262,25 @@ package body Check is
       return R;
    end Bound_Elements;
 
+   function Runtime_Fn (Name : String) return Symbols.Symbol_Id is
+   begin
+      if Runtime_Unit /= No_Node then
+         declare
+            L : constant List_Id := Nodes (Positive (Runtime_Unit)).List;
+         begin
+            for I in 1 .. L.Count loop
+               if Nodes (Positive (Item (L, I))).Kind = N_Fn
+                 and then Idents.Image (Nodes (Positive (Item (L, I))).Name)
+                          = Name
+               then
+                  return Symbol_Id (Nodes (Positive (Item (L, I))).Sym);
+               end if;
+            end loop;
+         end;
+      end if;
+      return No_Symbol;
+   end Runtime_Fn;
+
    function Has_Subjects (N : AST.Node_Id) return Boolean is
      (Fn_Subjects.Contains (N) and then not Fn_Subjects (N).Is_Empty);
 

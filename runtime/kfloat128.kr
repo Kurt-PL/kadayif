@@ -1,0 +1,328 @@
+// binary128 (fe15s112) 연산: 비트를 ui16으로 받아 ui16으로 돌려준다.
+// 작업은 ui32에서 한다. 반올림은 가장 가까운 값, 동률은 짝수 (§5.4.1).
+// NaN은 quiet, residue 0 (§5.4.4).
+
+const kq_s: ui32 = 112;
+const kq_emax: ui32 = 0x7FFF;
+const kq_bias: ui32 = 16383;
+
+fn kq_hidden() -> ui32 { return 1~ui32 << kq_s; }
+fn kq_frac() -> ui32 { return kq_hidden() - 1; }
+fn kq_sign() -> ui16 { return 1~ui16 << 127; }
+
+fn kq_nan(sign: ui16) -> ui16 {
+    return sign | ((kq_emax as ui16) << 112) | (1~ui16 << 111);
+}
+fn kq_is_nan(x: ui16) -> ui1 {
+    return if (x & !kq_sign()) > ((kq_emax as ui16) << 112) then 1 else 0;
+}
+fn kq_is_inf(x: ui16) -> ui1 {
+    return if (x & !kq_sign()) == ((kq_emax as ui16) << 112) then 1 else 0;
+}
+
+// m >> d, 떨어지는 비트가 있으면 맨 아래 비트를 세운다 (sticky)
+fn kq_shr_sticky(m: ui32, d: ui32) -> ui32 {
+    if d == 0 { return m; }
+    if d >= 256 { return if m != 0 then 1 else 0; }
+    let lost = m & ((1~ui32 << d) - 1);
+    return (m >> d) | (if lost != 0 then 1~ui32 else 0);
+}
+
+// 부호, 지수(1 이상, 숨은 비트 자리 기준), 유효숫자(숨은 비트는 bit S+3)
+// → 비트. 유효숫자에는 아래 3비트(guard, round, sticky)가 있다.
+fn kq_round_pack(sign: ui16, e0: si8, m0: ui32) -> ui16 {
+    let mut e = e0;
+    let mut m = m0;
+    // 너무 작으면 subnormal: 지수 1까지 내리며 민다
+    if e < 1 {
+        m = kq_shr_sticky(m, (1 - e) as ui32);
+        e = 1;
+    }
+    let low = m & 7;
+    m = m >> 3;
+    if low > 4 or (low == 4 and (m & 1) == 1) {
+        m = m + 1;
+        if m == (kq_hidden() << 1) {
+            m = m >> 1;
+            e = e + 1;
+        }
+    }
+    if e >= kq_emax as si8 {
+        return sign | ((kq_emax as ui16) << 112);
+    }
+    let field = if m < kq_hidden() then 0~ui16 else e as ui16;
+    return sign | (field << 112) | ((m & kq_frac()) as ui16);
+}
+
+// 비트 → (지수, 유효숫자): subnormal은 지수 1, 숨은 비트 없음
+fn kq_exp(x: ui16) -> si8 {
+    let e = ((x >> 112) as ui32) & kq_emax;
+    return if e == 0 then 1 else e as si8;
+}
+fn kq_man(x: ui16) -> ui32 {
+    let e = ((x >> 112) as ui32) & kq_emax;
+    let f = (x as ui32) & kq_frac();
+    return if e == 0 then f else f | kq_hidden();
+}
+
+fn kq_add(a: ui16, b: ui16) -> ui16 {
+    if kq_is_nan(a) == 1 { return kq_nan(a & kq_sign()); }
+    if kq_is_nan(b) == 1 { return kq_nan(b & kq_sign()); }
+    let sa = a & kq_sign();
+    let sb = b & kq_sign();
+    if kq_is_inf(a) == 1 {
+        if kq_is_inf(b) == 1 and sa != sb { return kq_nan(sa); }
+        return a;
+    }
+    if kq_is_inf(b) == 1 { return b; }
+    let mut ea = kq_exp(a);
+    let mut eb = kq_exp(b);
+    let mut ma = kq_man(a) << 3;
+    let mut mb = kq_man(b) << 3;
+    let mut sr = sa;
+    // 크기가 큰 쪽을 a로
+    if eb > ea or (eb == ea and mb > ma) {
+        let te = ea; ea = eb; eb = te;
+        let tm = ma; ma = mb; mb = tm;
+        sr = sb;
+    }
+    mb = kq_shr_sticky(mb, (ea - eb) as ui32);
+    let mut e = ea;
+    let mut m: ui32 = 0;
+    if sa == sb {
+        m = ma + mb;
+        if m >= (kq_hidden() << 4) {
+            m = kq_shr_sticky(m, 1);
+            e = e + 1;
+        }
+    } else {
+        m = ma - mb;
+        if m == 0 { return 0; }     // x - x = +0
+        while m < (kq_hidden() << 3) and e > 1 {
+            m = m << 1;
+            e = e - 1;
+        }
+    }
+    if m == 0 { return sr; }
+    return kq_round_pack(sr, e, m);
+}
+
+fn kq_sub(a: ui16, b: ui16) -> ui16 {
+    if kq_is_nan(a) == 0 and kq_is_nan(b) == 1 {
+        return kq_nan((b & kq_sign()) ^ kq_sign());
+    }
+    return kq_add(a, b ^ kq_sign());
+}
+
+// 숨은 비트가 서도록 펴서 지수를 내린다
+fn kq_norm_e(e0: si8, m0: ui32) -> si8 {
+    let mut e = e0;
+    let mut m = m0;
+    while m < kq_hidden() { m = m << 1; e = e - 1; }
+    return e;
+}
+fn kq_norm_m(m0: ui32) -> ui32 {
+    let mut m = m0;
+    while m < kq_hidden() { m = m << 1; }
+    return m;
+}
+
+fn kq_mul(a: ui16, b: ui16) -> ui16 {
+    let s = (a ^ b) & kq_sign();
+    if kq_is_nan(a) == 1 or kq_is_nan(b) == 1 { return kq_nan(s); }
+    let za = if (a & !kq_sign()) == 0 then 1~ui1 else 0;
+    let zb = if (b & !kq_sign()) == 0 then 1~ui1 else 0;
+    if kq_is_inf(a) == 1 or kq_is_inf(b) == 1 {
+        if za == 1 or zb == 1 { return kq_nan(s); }
+        return s | ((kq_emax as ui16) << 112);
+    }
+    if za == 1 or zb == 1 { return s; }
+    let ea = kq_norm_e(kq_exp(a), kq_man(a));
+    let eb = kq_norm_e(kq_exp(b), kq_man(b));
+    let ma = kq_norm_m(kq_man(a));
+    let mb = kq_norm_m(kq_man(b));
+    // 곱은 bit 2S 또는 2S+1에 맨 위 비트: bit S+3에 숨은 비트가 오게
+    let mut p = ma * mb;
+    let mut e = ea + eb - (kq_bias as si8);
+    if p >= (1~ui32 << (2 * kq_s + 1)) {
+        e = e + 1;
+        p = kq_shr_sticky(p, kq_s - 2);
+    } else {
+        p = kq_shr_sticky(p, kq_s - 3);
+    }
+    return kq_round_pack(s, e, p);
+}
+
+fn kq_div(a: ui16, b: ui16) -> ui16 {
+    let s = (a ^ b) & kq_sign();
+    if kq_is_nan(a) == 1 or kq_is_nan(b) == 1 { return kq_nan(s); }
+    let za = if (a & !kq_sign()) == 0 then 1~ui1 else 0;
+    let zb = if (b & !kq_sign()) == 0 then 1~ui1 else 0;
+    if kq_is_inf(a) == 1 {
+        if kq_is_inf(b) == 1 { return kq_nan(s); }
+        return s | ((kq_emax as ui16) << 112);
+    }
+    if kq_is_inf(b) == 1 { return s; }
+    if zb == 1 {
+        if za == 1 { return kq_nan(s); }
+        return s | ((kq_emax as ui16) << 112);
+    }
+    if za == 1 { return s; }
+    let ea = kq_norm_e(kq_exp(a), kq_man(a));
+    let eb = kq_norm_e(kq_exp(b), kq_man(b));
+    let ma = kq_norm_m(kq_man(a));
+    let mb = kq_norm_m(kq_man(b));
+    // q = ma · 2^(S+4) / mb: 맨 위 비트는 S+4 또는 S+3
+    let num = ma << (kq_s + 4);
+    let mut q = num / mb;
+    if num % mb != 0 { q = q | 1; }
+    let mut e = ea - eb + (kq_bias as si8);
+    if q >= (1~ui32 << (kq_s + 4)) {
+        q = kq_shr_sticky(q, 1);
+    } else {
+        e = e - 1;
+    }
+    return kq_round_pack(s, e, q);
+}
+
+// 값 mag · 2^x (mag > 0)를 반올림해 binary128로
+fn kq_from_mag(sign: ui16, mag: ui32, x0: si8) -> ui16 {
+    let mut m = mag;
+    let mut x = x0;
+    let mut n: ui32 = 0;          // 비트 길이 - 1
+    let mut t = m;
+    while t > 1 { t = t >> 1; n = n + 1; }
+    let top = kq_s + 3;
+    if n > top {
+        m = kq_shr_sticky(m, n - top);
+        x = x + ((n - top) as si8);
+    } else {
+        m = m << (top - n);
+        x = x - ((top - n) as si8);
+    }
+    return kq_round_pack(sign, x + (kq_bias as si8) + (kq_s as si8) + 3, m);
+}
+
+fn kq_from_s32(v: si32) -> ui16 {
+    if v == 0 { return 0; }
+    if v < 0 { return kq_from_mag(kq_sign(), (-v) as ui32, 0); }
+    return kq_from_mag(0, v as ui32, 0);
+}
+fn kq_from_u32(v: ui32) -> ui16 {
+    if v == 0 { return 0; }
+    return kq_from_mag(0, v, 0);
+}
+
+// 작은 형식 (지수 폭 te, 유효숫자 폭 ts)의 비트 → binary128 (정확하다)
+fn kq_from_small(b: ui8, te: ui8, ts: ui8) -> ui16 {
+    let s = ((b >> (te + ts)) & 1) as ui16 << 127;
+    let emax = (1~ui8 << te) - 1;
+    let e = (b >> ts) & emax;
+    let f = b & ((1~ui8 << ts) - 1);
+    if e == emax {
+        if f == 0 { return s | ((kq_emax as ui16) << 112); }
+        // NaN: 종류 비트와 residue를 지킨다 (§6.9.5)
+        let kind = (f >> (ts - 1)) & 1;
+        let res = f & ((1~ui8 << (ts - 1)) - 1);
+        return s | ((kq_emax as ui16) << 112) | ((kind as ui16) << 111)
+            | (res as ui16);
+    }
+    let bias = ((1~ui8 << (te - 1)) - 1) as si8;
+    if e == 0 {
+        if f == 0 { return s; }
+        return kq_from_mag(s, f as ui32, 1 - bias - (ts as si8));
+    }
+    return kq_from_mag(s, (f | (1~ui8 << ts)) as ui32,
+                       (e as si8) - bias - (ts as si8));
+}
+
+// binary128 → 작은 형식으로 반올림 (한 번만)
+fn kq_to_small(x: ui16, te: ui8, ts: ui8) -> ui8 {
+    let s = ((x >> 127) as ui8) << (te + ts);
+    let temax = (1~ui8 << te) - 1;
+    let tbias = ((1~ui8 << (te - 1)) - 1) as si8;
+    let e = ((x >> 112) as ui32) & kq_emax;
+    let f = (x as ui32) & kq_frac();
+    if e == kq_emax {
+        if f == 0 { return s | (temax << ts); }
+        let kind = ((f >> 111) & 1) as ui8;
+        let res = f & ((1~ui32 << 111) - 1);
+        let tmax = (1~ui8 << (ts - 1)) - 1;
+        let r = if res > (tmax as ui32) then tmax else res as ui8;
+        return s | (temax << ts) | (kind << (ts - 1)) | r;
+    }
+    if e == 0 and f == 0 { return s; }
+    // 값 = m · 2^(u - 112), m의 숨은 비트는 bit 112
+    let mut m = if e == 0 then f else f | kq_hidden();
+    let mut u = if e == 0 then 1 - (kq_bias as si8) else (e as si8) - (kq_bias as si8);
+    while m < kq_hidden() { m = m << 1; u = u - 1; }
+    // 대상의 지수 (subnormal이면 최소로 두고 더 민다)
+    let mut te_v = u + tbias;
+    let mut d = (kq_s - (ts as ui32)) as si8;
+    if te_v < 1 { d = d + (1 - te_v); te_v = 1; }
+    let mut mm = kq_shr_sticky(m << 3, d as ui32);
+    let low = mm & 7;
+    mm = mm >> 3;
+    if low > 4 or (low == 4 and (mm & 1) == 1) {
+        mm = mm + 1;
+        if mm == (1~ui32 << ((ts as ui32) + 1)) { mm = mm >> 1; te_v = te_v + 1; }
+    }
+    if te_v >= temax as si8 { return s | (temax << ts); }
+    let field = if mm < (1~ui32 << (ts as ui32)) then 0~ui8 else te_v as ui8;
+    return s | (field << ts) | ((mm as ui8) & ((1~ui8 << ts) - 1));
+}
+
+// binary128 → 정수 (§6.9.4): 0 쪽으로 자르고, 넘치면 포화, NaN은 0.
+// 결과는 bits 폭의 값을 ui32에 (부호 있으면 2의 보수, 위는 부호 채움)
+fn kq_to_int(x: ui16, bits: ui32, signed: ui1) -> ui32 {
+    let neg = (x >> 127) == 1;
+    let max = if signed == 1 then (1~ui32 << (bits - 1)) - 1
+              else if bits == 256 then !0~ui32 else (1~ui32 << bits) - 1;
+    let min = if signed == 1 then (0~ui32 - (1~ui32 << (bits - 1))) else 0;
+    let e = ((x >> 112) as ui32) & kq_emax;
+    let f = (x as ui32) & kq_frac();
+    if e == kq_emax {
+        if f != 0 { return 0; }
+        return if neg then min else max;
+    }
+    if e == 0 { return 0; }
+    let u = (e as si8) - (kq_bias as si8);      // 값 = (1.f) · 2^u
+    if u < 0 { return 0; }
+    let lim = (if signed == 1 then bits - 1 else bits) as si8;
+    if u >= lim {
+        // |값| ≥ 2^lim: 음수 쪽에서는 정확히 -2^(bits-1)만 범위 안
+        if neg and signed == 1 and u == lim and f == 0 { return min; }
+        return if neg then min else max;
+    }
+    let m = f | kq_hidden();
+    let q = if u >= (kq_s as si8) then m << ((u as ui32) - kq_s)
+            else m >> (kq_s - (u as ui32));
+    if neg {
+        if signed == 0 { return if q == 0 then 0 else min; }
+        return 0~ui32 - q;
+    }
+    return q;
+}
+
+// 전순서 (§5.4.3): 키를 부호 없이 비교한다
+fn kq_key(x: ui16) -> ui16 {
+    return if (x >> 127) == 1 then !x else x | kq_sign();
+}
+fn kq_cmp(a: ui16, b: ui16) -> si1 {
+    let ka = kq_key(a);
+    let kb = kq_key(b);
+    return if ka < kb then -1 else if ka > kb then 1 else 0;
+}
+
+// 컴파일러가 부르는 꼴: 인자와 결과는 16셀 이하
+fn kq_from_s64(v: si8) -> ui16 { return kq_from_s32(v as si32); }
+fn kq_from_u64(v: ui8) -> ui16 { return kq_from_u32(v as ui32); }
+fn kq_from_s128(v: si16) -> ui16 { return kq_from_s32(v as si32); }
+fn kq_from_u128(v: ui16) -> ui16 { return kq_from_u32(v as ui32); }
+fn kq_to_i64(x: ui16, bits: ui8, signed: ui1) -> ui8 {
+    return kq_to_int(x, bits as ui32, signed) as ui8;
+}
+fn kq_to_i128(x: ui16, signed: ui1) -> ui16 {
+    return kq_to_int(x, 128, signed) as ui16;
+}
+fn kq_neg(x: ui16) -> ui16 { return x ^ kq_sign(); }

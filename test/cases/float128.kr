@@ -1,0 +1,29 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn f8(x: fe11s52) { airside { io::printf("%.17g\n\0".ptr, x); } }
+fn q(x: fe15s112) { f8(x as fe11s52); }
+fn bits(x: fe15s112) {
+    let b = airside { express x as! ui16; };
+    airside { io::printf("%016lx%016lx\n\0".ptr, (b >> 64) as ui8, b as ui8); }
+}
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = 1.5~fe15s112;
+    let b: fe15s112 = 0.1;                    // 10진 리터럴을 binary128로
+    q(a + b);                                 // 1.6000000000000001
+    q(a * b);                                 // 0.15
+    q(a / 3.0);                               // 0.5
+    q(-a - 2.25);                             // -3.75
+    bits(b);                                  // 0.1의 binary128 비트
+    bits(1.0 / 3.0~fe15s112);
+    let c = (1.0e300~fe11s52 as fe15s112) * 1.0e300;  // binary128은 넘치지 않는다
+    q(c / 1.0e300 / 1.0e290);                 // 1e10
+    let i = (7.9~fe15s112) as si4;
+    let j = (-1.0e40~fe15s112) as si8;        // 포화
+    let k = (123456789012345678901234567890~ui16) as fe15s112;
+    airside { io::printf("%d %ld\n\0".ptr, i, j); }
+    q(k);
+    let t = if a > b then 1~ui4 else 0;
+    let u = if -0.0~fe15s112 < 0.0 then 1~ui4 else 0;   // 전순서
+    airside { io::printf("%u %u\n\0".ptr, t, u); }
+    return 0;
+}

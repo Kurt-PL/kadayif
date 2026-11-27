@@ -1,5 +1,6 @@
 with AArch64;
 with AST;
+with Ada.Command_Line;
 with Ada.Containers.Indefinite_Ordered_Maps;
 with Idents;
 with Ada.Directories;
@@ -306,6 +307,53 @@ package body Pipeline is
          Loaded.Insert (Full, Unit);
          Load_Imports (Unit, Ada.Directories.Containing_Directory (Full),
                        Loaded, Extra);
+         --  binary128을 쓰면 그 연산을 Kurt로 쓴 런타임 단위를 함께
+         --  번역한다 (runtime/kfloat128.kr, 실행 파일 옆의 ../runtime)
+         declare
+            Q : constant Idents.Ident := Idents.Intern ("fe15s112");
+            Uses : Boolean := False;
+         begin
+            for N of AST.Nodes loop
+               if AST."=" (N.Kind, AST.N_Segment)
+                 and then Idents."=" (N.Name, Q)
+               then
+                  Uses := True;
+               end if;
+            end loop;
+            if Uses then
+               declare
+                  Exe  : constant String :=
+                    Ada.Directories.Full_Name (Ada.Command_Line.Command_Name);
+                  Path : constant String :=
+                    Ada.Directories.Compose
+                      (Ada.Directories.Compose
+                         (Ada.Directories.Containing_Directory
+                            (Ada.Directories.Containing_Directory (Exe)),
+                          "runtime"), "kfloat128.kr");
+                  RId  : constant Source_Map.Source_Id :=
+                    (if Ada.Directories.Exists (Path)
+                     then Source_Map.Load (Path) else Source_Map.No_Source);
+               begin
+                  if RId = Source_Map.No_Source then
+                     Diagnostics.Report
+                       (Diagnostics.Error, "unimplemented: fe15s112 without"
+                        & " its runtime unit (" & Path & ")");
+                  else
+                     declare
+                        U2 : constant AST.Node_Id :=
+                          Parser.Parse (Strip.Run (RId));
+                        L2 : constant AST.List_Id :=
+                          AST.Nodes (Positive (U2)).List;
+                     begin
+                        Check.Runtime_Unit := U2;
+                        for K in 1 .. L2.Count loop
+                           Extra.Append (AST.Item (L2, K));
+                        end loop;
+                     end;
+                  end if;
+               end;
+            end if;
+         end;
          if not Extra.Is_Empty then
             declare
                R     : AST.Node := AST.Nodes (Positive (Unit));
