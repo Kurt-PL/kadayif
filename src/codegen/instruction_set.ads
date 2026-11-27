@@ -135,6 +135,14 @@ package Instruction_Set is
    --  실행을 멈춘다 (trap의 기본 동작, §7.10)
    procedure Halt (M : in out ISA) is abstract;
 
+   --  스택에서 Size(16의 배수인 셀 수를 담은 Temp)만큼 잡고 그 주소를 Dst에.
+   --  함수를 떠날 때 함께 풀린다 (다형 본문의 열린 타입 객체, §4.10.2).
+   procedure Stack_Allocate (M : in out ISA; Dst, Size : Temp) is abstract;
+
+   --  Size(Temp, 셀 수)만큼 Src에서 Dst로. Size는 망가뜨린다.
+   procedure Copy_Memory_Dynamic (M : in out ISA; Dst, Src, Size : Temp)
+   is abstract;
+
    --  가져온 데이터의 주소: GOT 칸에서 읽는다 (§10.5)
    procedure Import_Data_Address
      (M : in out ISA; Dst : Temp; Symbol : String) is abstract;

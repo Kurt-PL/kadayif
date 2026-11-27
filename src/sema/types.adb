@@ -442,9 +442,20 @@ package body Types is
                   end if;
                   Append (Params, Image (P));
                end loop;
-               return (if R.Variadic then "variadic " else "")
-                 & (if R.Airside then "airside " else "") & "fn("
-                 & To_String (Params) & ") -> " & Image (R.Ret);
+               declare
+                  G : Unbounded_String;
+               begin
+                  for P of R.Generics loop
+                     Append (G, (if Length (G) > 0 then ", " else "")
+                             & (if Get (P).Dependence then "let " else "")
+                             & Image (P));
+                  end loop;
+                  return (if R.Variadic then "variadic " else "")
+                    & (if R.Airside then "airside " else "") & "fn"
+                    & (if Length (G) > 0 then "[" & To_String (G) & "]"
+                       else "")
+                    & "(" & To_String (Params) & ") -> " & Image (R.Ret);
+               end;
             end;
       end case;
    end Image;
@@ -556,8 +567,20 @@ package body Types is
      (T /= No_Type and then Kind (T) = Ty_Ref
       and then Kind (Get (T).Target) = Ty_Dyn);
 
+   function Is_Open_Except (T : Type_Id; Own : Type_Vectors.Vector)
+                            return Boolean;
+
    function Is_Open (T : Type_Id) return Boolean is
+     (Is_Open_Except (T, Type_Vectors.Empty_Vector));
+
+   --  Own에 없는 타입 매개변수가 나오는가 (제네릭 서브루틴 포인터 타입은
+   --  자신의 매개변수를 묶는다, §5.10)
+   function Is_Open_Except (T : Type_Id; Own : Type_Vectors.Vector)
+                            return Boolean
+   is
       R : Type_Rec;
+      function Is_Open (X : Type_Id) return Boolean is
+        (Is_Open_Except (X, Own));
    begin
       if T = No_Type then
          return False;
@@ -565,22 +588,29 @@ package body Types is
       R := Get (T);
       case R.Kind is
          when Ty_Param =>
-            return True;
+            return not Own.Contains (T);
          when Ty_Array =>
             return R.Length_Param /= No_Type or else Is_Open (R.Target);
          when Ty_Ref | Ty_Slice =>
             return Is_Open (R.Target);
          when Ty_Verdict =>
             return Is_Open (R.Pass) or else Is_Open (R.Fail);
-         when Ty_Anon | Ty_Fn =>
-            return (for some P of R.Params => Is_Open (P))
-              or else (R.Kind = Ty_Fn and then Is_Open (R.Ret));
+         when Ty_Anon =>
+            return (for some P of R.Params => Is_Open (P));
+         when Ty_Fn =>
+            declare
+               O : Type_Vectors.Vector := Own;
+            begin
+               O.Append_Vector (R.Generics);
+               return (for some P of R.Params => Is_Open_Except (P, O))
+                 or else Is_Open_Except (R.Ret, O);
+            end;
          when Ty_Composite =>
             return (for some A of Info (T).Args => Is_Open (A));
          when others =>
             return False;
       end case;
-   end Is_Open;
+   end Is_Open_Except;
 
    function Substitute (T : Type_Id; Params, Args : Type_Vectors.Vector)
                         return Type_Id

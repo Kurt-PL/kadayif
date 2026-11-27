@@ -1,0 +1,4 @@
+error - a generic subroutine with generic arguments appears only as the leading expression of an invocation (§5.10) at test/cases/lowered_err.kr on 6:13
+error - a subroutine whose lowered signature carries selftype or the parameters of an enclosing declaration appears only as the leading expression of an invocation (§5.10) at test/cases/lowered_err.kr on 7:13
+error - 'p' is not a namespace at test/cases/lowered_err.kr on 8:13
+error - expected 'fn[T](T, T) -> T', found 'fn[T](T) -> T' at test/cases/lowered_err.kr on 10:37

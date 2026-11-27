@@ -29,6 +29,18 @@ package Check is
    function Impl_Method (S : Symbols.Symbol_Id; T : Types.Type_Id)
                          return Symbols.Symbol_Id;
 
+   --  타입 매개변수의 bound 원소 차례 (§4.10.2 zone 3): protocol은 심볼,
+   --  내장 bound는 음수 (-1 integer, -2 numeric, -3 primitive, -4 copyable,
+   --  -5 atomic, -6 transact, -7 variadic)
+   type Bound_Codes is array (Positive range <>) of Integer;
+   function Bound_Elements (P : Types.Type_Id) return Bound_Codes;
+
+   --  서브루틴 선언 N에 subject bound가 있는가 (§9.4.2)
+   function Has_Subjects (N : AST.Node_Id) return Boolean;
+
+   --  값으로 쓴 제네릭 서브루틴인가 (lowered 진입점이 필요하다)
+   function Is_Lowered_Value (S : Symbols.Symbol_Id) return Boolean;
+
    --  제네릭 protocol (§9.3): 항목 S의 protocol 선언의 매개변수와 S가 속한
    --  인스턴스의 인자, 그리고 인자 Args의 인스턴스에서 같은 항목
    function Proto_Gens (S : Symbols.Symbol_Id)

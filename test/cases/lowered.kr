@@ -1,0 +1,32 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn show(v: saddr) { airside { io::printf("%ld\n\0".ptr, v); } }
+
+struct holder { tag: si4 } with destruct { show(self.tag as saddr); };
+protocol tagged { fn tag(&self) -> si4; }
+impl holder as tagged { fn tag(&self) -> si4 { return self.tag; } }
+impl si4 as tagged { fn tag(&self) -> si4 { return *self * 10; } }
+
+fn id[T](x: T) -> T { return x; }
+fn second[T](a: T, b: T) -> T { return b; }            // a는 여기서 소멸
+fn tag_of[T: tagged](x: &T) -> si4 { return x.tag(); }
+fn wrap[T: tagged](x: T) -> si4 { let y = x; return tag_of(&y) + 1; }
+fn pick[T, let N: uaddr](x: &T) -> uaddr { return N; }
+
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let f: fn[T](x: T) -> T = id;
+    show(f(42~si4) as saddr);                          // 42
+    show(f[ui1](7) as saddr);                          // 7
+    let h = f(holder.{ .tag = 5 });
+    show(h.tag as saddr);                              // 5
+    let g: fn[U](a: U, b: U) -> U = second;
+    let k = g(holder.{ .tag = 1 }, holder.{ .tag = 2 });   // 1 (a)
+    show(k.tag as saddr);                              // 2
+    let t: fn[V: tagged](x: &V) -> si4 = tag_of;
+    show(t(&h) as saddr);                              // 5
+    show(t(&3~si4) as saddr);                          // 30
+    let w: fn[V: tagged](x: V) -> si4 = wrap;
+    show(w(holder.{ .tag = 9 }) as saddr);             // 9 (y 소멸), 10
+    let p: fn[V, let M: uaddr](x: &V) -> uaddr = pick;
+    show(p[si4, 12](&3~si4) as saddr);                   // 12
+    return 0;
+}

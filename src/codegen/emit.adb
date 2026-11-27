@@ -36,6 +36,10 @@ package body Emit is
    --  제네릭 인스턴스를 만드는 동안의 치환 (§4.10)
    Cur_Params, Cur_Args : Types.Type_Vectors.Vector;
 
+   --  lowered 본문을 내는 중 (§4.10.2): 타입 매개변수의 값은 크기를 실행
+   --  중에 디스크립터에서 얻는 집합체다
+   Poly_Mode : Boolean := False;
+
    function Sub (T : Type_Id) return Type_Id is
      (Types.Substitute (T, Cur_Params, Cur_Args));
 
@@ -84,8 +88,10 @@ package body Emit is
 
    function Class_Of (T : Type_Id) return Class is
      (case Kind (T) is
-        when Ty_Void | Ty_Never | Ty_Error | Ty_Param | Ty_Dyn | Ty_Hole
-           | Ty_Value =>
+        when Ty_Param =>
+          (if Poly_Mode and then not Types.Get (T).Dependence
+           then Aggregate_Class else Nothing),
+        when Ty_Void | Ty_Never | Ty_Error | Ty_Dyn | Ty_Hole | Ty_Value =>
           Nothing,
         when Ty_Ref =>
           (if Types.Is_Dyn_Ref (T) then Aggregate_Class else Scalar_Class),
@@ -126,6 +132,10 @@ package body Emit is
               or else Needs_Destroy (Types.Get (T).Fail);
          when Ty_Array =>
             return Needs_Destroy (Types.Get (T).Target);
+         when Ty_Param =>
+            --  lowered 본문: 디스크립터의 소멸 진입점이 정한다
+            return Poly_Mode and then not Types.Get (T).Dependence
+              and then not Types.Is_Copyable (T);
          when others =>
             return False;
       end case;
@@ -224,6 +234,9 @@ package body Emit is
    Dyn_Slots    : Slot_Maps.Map;  --  dyn 호출: 넓은 참조, self, 결과 (8씩)
    Dyn_Args     : Slot_Maps.Map;  --  dyn 호출의 인자
    Result_Slot  : Natural := 0;   --  x8로 받은 반환 자리의 주소를 둘 곳
+   --  lowered 본문: 결과는 zone 1의 자리로 (그 주소를 둔 곳)
+   Lowered_Body_Mode : Boolean := False;
+   Out_Slot          : Natural := 0;
    Flag_Slots   : Nat_Maps.Map;   --  심볼 → 초기화 플래그의 자리
    Live         : Nat_Vectors.Vector;  --  범위 안의 플래그 있는 심볼
    Params_Live  : Nat_Vectors.Vector;  --  플래그 있는 매개변수
@@ -247,11 +260,33 @@ package body Emit is
    end Allocate_Slot;
 
    --  집합체 자리는 8바이트 단위로 잡아 워드 단위 적재·저장을 허락한다
+   --  lowered 본문의 열린 타입 객체: 자리에는 실행 중에 잡은 저장소의
+   --  주소를 둔다 (자리 → 타입)
+   package Open_Slot_Maps is new Ada.Containers.Ordered_Maps
+     (Natural, Type_Id);
+   Open_Slots : Open_Slot_Maps.Map;
+
+   --  크기를 실행 중에야 아는 타입 (열린 타입 가운데 참조·서브루틴
+   --  포인터가 아닌 것)
+   function Dynamic_Size (T : Type_Id) return Boolean is
+     (Poly_Mode and then Types.Is_Open (T)
+      and then Kind (T) not in Ty_Ref | Ty_Slice | Ty_Fn);
+
    function Object_Slot (T : Type_Id) return Natural is
-     (if Is_Aggregate (T)
-      then Allocate_Slot (KSA.Round_Up (KSA.Size (T), 8),
-                          Natural'Max (8, KSA.Align (T)))
-      else Allocate_Slot (KSA.Size (T), KSA.Align (T)));
+   begin
+      if Dynamic_Size (T) then
+         declare
+            S : constant Natural := Allocate_Slot (8, 8);
+         begin
+            Open_Slots.Include (S, T);
+            return S;
+         end;
+      elsif Is_Aggregate (T) then
+         return Allocate_Slot (KSA.Round_Up (KSA.Size (T), 8),
+                               Natural'Max (8, KSA.Align (T)));
+      end if;
+      return Allocate_Slot (KSA.Size (T), KSA.Align (T));
+   end Object_Slot;
 
    ---------------------------------------------------------------------
 
@@ -290,6 +325,56 @@ package body Emit is
             raise Stop;
          end if;
       end Check_Temp;
+
+      --  객체 자리의 주소: lowered 본문의 열린 타입 객체면 자리에 둔 주소
+      procedure Frame_Addr (Dst : Temp; Slot : Natural) is
+      begin
+         if Open_Slots.Contains (Slot) then
+            M.Load_Frame (Dst, Slot, Word);
+         else
+            M.Frame_Address (Dst, Slot);
+         end if;
+      end Frame_Addr;
+
+      --  타입 매개변수 P의 디스크립터 자리 (lowered 본문의 zone 3)
+      package Env_Maps is new Ada.Containers.Ordered_Maps (Type_Id, Natural);
+      Env_Tyd : Env_Maps.Map;    --  type 디스크립터
+      Env_Dep : Env_Maps.Map;    --  의존 매개변수의 값
+      package Bound_Slot_Maps is new Ada.Containers.Ordered_Maps
+        (Long_Long_Integer, Natural);
+      Env_Bound : Bound_Slot_Maps.Map;   --  (매개변수, bound 원소 차례)
+
+      function Bound_Key (P : Type_Id; K : Positive) return Long_Long_Integer
+      is (Long_Long_Integer (P) * 1024 + Long_Long_Integer (K));
+
+      --  T의 크기를 R에 (열린 타입이면 디스크립터에서)
+      procedure Size_Into (T : Type_Id; R : Temp; At_N : Node_Id) is
+      begin
+         if not Dynamic_Size (T) then
+            M.Load_Immediate (R, Interfaces.Unsigned_64 (KSA.Size (T)));
+         elsif Kind (T) = Ty_Param and then Env_Tyd.Contains (T) then
+            M.Load_Frame (R, Env_Tyd (T), Word);
+            M.Load_Field (R, R, 0, Word);
+         else
+            Unimplemented (At_N, "the size of " & Types.Image (T)
+                           & " in a lowered body (§4.10.2)");
+         end if;
+      end Size_Into;
+
+      --  Src의 T 값을 Dst로 (열린 타입이면 실행 중의 크기로)
+      procedure Copy_Of (Dst, Src : Temp; T : Type_Id) is
+      begin
+         if Dynamic_Size (T) then
+            declare
+               Spare : constant Temp := Temp'Max (Dst, Src) + 1;
+            begin
+               Size_Into (T, Spare, No_Node);
+               M.Copy_Memory_Dynamic (Dst, Src, Spare);
+            end;
+         else
+            M.Copy_Memory (Dst, Src, KSA.Size (T));
+         end if;
+      end Copy_Of;
 
       function Slot_Of (N : Node_Id) return Natural is
         (Symbols.Get (Symbol_Id (Get (N).Sym)).Slot);
@@ -365,6 +450,58 @@ package body Emit is
          end;
       end Is_Dyn_Call;
 
+      ------------------------------------------------------------------
+      --  lowered 호출 (§4.10.2): 제네릭 서브루틴 포인터를 거친 호출과,
+      --  lowered 본문 안에서 열린 타입 인자로 부르는 제네릭·protocol 호출
+
+      Lowered_Slots : Slot_Maps.Map;   --  호출 → 결과와 인자 칸
+      Lowered_Args  : Slot_Maps.Map;   --  인자 → 그 값을 둘 자리
+
+      --  zone 3의 값 열: 매개변수마다 (type 디스크립터, bound 원소마다
+      --  디스크립터), 의존 매개변수는 그 값
+      function Zone3_Count (Gens : Types.Type_Vectors.Vector) return Natural is
+         C : Natural := 0;
+      begin
+         for G of Gens loop
+            C := C + (if Types.Is_Dep (G) then 1
+                      else 1 + Check.Bound_Elements (G)'Length);
+         end loop;
+         return C;
+      end Zone3_Count;
+
+      function Callee_Sym (N : Node_Id) return Symbol_Id is
+        (if Kind (Get (N).A) = N_Name then Symbol_Id (Get (Get (N).A).Sym)
+         else No_Symbol);
+
+      function Direct_Call (N : Node_Id) return Boolean is
+        (Callee_Sym (N) /= No_Symbol
+         and then Symbols.Get (Callee_Sym (N)).Kind = Sym_Fn);
+
+      function Is_Lowered_Call (N : Node_Id) return Boolean is
+         Raw : constant Type_Rec := Types.Get (Raw_Type (Get (N).A));
+      begin
+         if Raw.Kind /= Ty_Fn or else Raw.Generics.Is_Empty then
+            return False;
+         elsif not Direct_Call (N) then
+            return True;   --  제네릭 서브루틴 포인터
+         elsif Poly_Mode then
+            return (for some A of Check.Instance_Args (N) =>
+                      Types.Is_Open (A));
+         end if;
+         return False;
+      end Is_Lowered_Call;
+
+      --  인자 I를 저장소의 주소로 넘기는가: 선언한 매개변수 타입이 그
+      --  서브루틴의 매개변수를 쓴다 (zone 2)
+      function Lowered_By_Reference (N : Node_Id; I : Positive)
+                                     return Boolean
+      is
+         Raw : constant Type_Rec := Types.Get (Raw_Type (Get (N).A));
+      begin
+         return I <= Natural (Raw.Params.Length)
+           and then Types.Is_Open (Raw.Params (I));
+      end Lowered_By_Reference;
+
       --  함수 본문의 let과 집합체 임시값에 프레임 자리를 준다
       procedure Allocate_Frame (N : Node_Id) is
       begin
@@ -418,12 +555,30 @@ package body Emit is
                   then
                      Drop_Temps.Include (N, Allocate_Slot (8, 8));
                   end if;
-                  if Is_Aggregate (Type_Of (N)) then
+                  if Dynamic_Size (Type_Of (N)) then
+                     Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  elsif Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include
                        (N, Allocate_Slot
                           (KSA.Round_Up (Natural'Max (KSA.Size (Type_Of (N)),
                                                       16), 8),
                            Natural'Max (8, KSA.Align (Type_Of (N)))));
+                  end if;
+                  if R.Kind = N_Call and then Is_Lowered_Call (N) then
+                     --  lowered 호출: 결과 자리, 인자마다 한 칸, 열린
+                     --  매개변수의 값을 둘 자리 (§4.10.2)
+                     Lowered_Slots.Include
+                       (N, Allocate_Slot
+                          (8 * (R.List.Count + 1
+                                + Zone3_Count (Types.Get (Raw_Type (R.A))
+                                                 .Generics)), 8));
+                     for I in 1 .. R.List.Count loop
+                        if Lowered_By_Reference (N, I) then
+                           Lowered_Args.Include
+                             (Item (R.List, I),
+                              Object_Slot (Type_Of (Item (R.List, I))));
+                        end if;
+                     end loop;
                   end if;
                when N_Cast =>
                   if R.Flags (F_Reinterpret)
@@ -1377,7 +1532,7 @@ package body Emit is
             end if;
             M.Move (R, Y);
          end if;
-         M.Frame_Address (Y, Slot);
+         Frame_Addr (Y, Slot);
          M.Store_Field (R, Y, 0, S);
          M.Store_Field (X, Y, Hi, S);
          M.Move (R, Y);
@@ -1415,7 +1570,18 @@ package body Emit is
             M.Save_Temp (Temp (K));
          end loop;
          M.Move_To_Argument (0, Addr);
-         M.Call (Destroy_Entry (T));
+         if Poly_Mode and then Kind (T) = Ty_Param then
+            --  type 디스크립터의 field 2 (§9.5.1): (객체, 디스크립터)
+            M.Load_Frame (Addr, Env_Tyd (T), Word);
+            M.Move_To_Argument (1, Addr);
+            M.Load_Field (Addr, Addr, 16, Word);
+            M.Call_Register (Addr);
+         elsif Poly_Mode and then Types.Is_Open (T) then
+            Unimplemented (No_Node, "destroying values of "
+                           & Types.Image (T) & " in a lowered body");
+         else
+            M.Call (Destroy_Entry (T));
+         end if;
          for K in reverse 0 .. Integer (Live_Temps) - 1 loop
             M.Restore_Temp (Temp (K));
          end loop;
@@ -1455,7 +1621,7 @@ package body Emit is
          M.Load_Immediate (R + 1, 0);
          M.Compare_And_Branch (R, R + 1, Eq, Skip);
          Set_Flag (Sym, False, R);
-         M.Frame_Address (R, Symbols.Get (Symbol_Id (Sym)).Slot);
+         Frame_Addr (R, Symbols.Get (Symbol_Id (Sym)).Slot);
          Destroy_Object (Sym_Type (Sym), R, R);
          M.Place (Skip);
       end Destroy_If_Live;
@@ -1498,7 +1664,7 @@ package body Emit is
          for I in reverse 1 .. Field_Count (T) loop
             if I /= Get (E).Sym and then Needs_Destroy (Field_Type_Of (T, I))
             then
-               M.Frame_Address (R, Symbols.Get (Symbol_Id (Sym)).Slot);
+               Frame_Addr (R, Symbols.Get (Symbol_Id (Sym)).Slot);
                if KSA.Field_Offset (T, I) > 0 then
                   M.Add_Immediate (R, R, KSA.Field_Offset (T, I));
                end if;
@@ -1585,8 +1751,8 @@ package body Emit is
             when Scalar_Class =>
                M.Store_Frame (R, Slot, Shape (No_Node, T));
             when Aggregate_Class =>
-               M.Frame_Address (R + 1, Slot);
-               M.Copy_Memory (R + 1, R, KSA.Size (T));
+               Frame_Addr (R + 1, Slot);
+               Copy_Of (R + 1, R, T);
          end case;
       end Store_Result;
 
@@ -1601,7 +1767,7 @@ package body Emit is
             when Scalar_Class =>
                M.Load_Frame (R, Slot, Shape (No_Node, T));
             when Aggregate_Class =>
-               M.Frame_Address (R, Slot);
+               Frame_Addr (R, Slot);
          end case;
       end Load_Result;
 
@@ -1627,7 +1793,7 @@ package body Emit is
                Check_Temp (E, R + 1);
                Value (E, R);
                M.Add_Immediate (R + 1, Dst, Offset);
-               M.Copy_Memory (R + 1, R, KSA.Size (T));
+               Copy_Of (R + 1, R, T);
          end case;
          Release (E, R);
       end Store_Value;
@@ -1642,7 +1808,7 @@ package body Emit is
                if Is_Static (N) then
                   Static_Address (R, Static_Of (N));
                else
-                  M.Frame_Address (R, Slot_Of (N));
+                  Frame_Addr (R, Slot_Of (N));
                end if;
             when N_Unary =>
                if Rec.Op = P_Star then
@@ -1826,7 +1992,9 @@ package body Emit is
       end record;
       package Desc_Vectors is new Ada.Containers.Vectors
         (Positive, Desc_Request);
-      Type_Descs, Proto_Descs, Thunks : Desc_Vectors.Vector;
+      Type_Descs, Proto_Descs, Thunks, Arith_Descs : Desc_Vectors.Vector;
+      --  lowered 진입점을 낼 제네릭 서브루틴 (§4.10.2)
+      Lowered_Fns : Desc_Vectors.Vector;
 
       function Want (List : in out Desc_Vectors.Vector; R : Desc_Request)
                      return String is
@@ -1850,6 +2018,18 @@ package body Emit is
                (T, P, No_Symbol,
                 To_Unbounded_String
                   (Data_Label ("kpd_" & San (Image (T)) & "_" & Img (P))))));
+
+      --  산술 디스크립터 (§9.5.2)
+      function Arith_Desc (T : Type_Id) return String is
+        (Want (Arith_Descs,
+               (T, 0, No_Symbol,
+                To_Unbounded_String (Data_Label ("kad_" & San (Image (T)))))));
+
+      --  제네릭 서브루틴 S의 lowered 진입점
+      function Lowered_Entry (S : Symbol_Id) return String is
+        (Want (Lowered_Fns,
+               (No_Type, 0, S,
+                To_Unbounded_String ("kl_" & Img (Natural (S))))));
 
       function Thunk (T : Type_Id; P : Natural; S : Symbol_Id) return String
       is (Want (Thunks,
@@ -2162,9 +2342,9 @@ package body Emit is
          Lookup_Prd (1);
          M.Load_Field
            (1, 1, 8 * (Natural (Check.Supers_Of (D).Length) + K), Word);
-         M.Frame_Address (2, O_S);
+         Frame_Addr (2, O_S);
          M.Move_To_Argument (0, 2);
-         M.Frame_Address (2, P_S);
+         Frame_Addr (2, P_S);
          M.Move_To_Argument (1, 2);
          for I in 2 .. Count loop
             if Class_Of (Type_Of (Item (Rec.List, I))) = Scalar_Class then
@@ -2187,6 +2367,285 @@ package body Emit is
             M.Load_Frame (R, O_S, Shape (N, FT.Ret));
          end if;
       end Dyn_Invoke;
+
+      --  인자 A를 받는 타입 매개변수 G의 bound 원소 K의 디스크립터를 Dst에
+      --  (zone 3, §4.10.1)
+      procedure Bound_Desc (A : Type_Id; Code : Integer; Dst : Temp;
+                            At_N : Node_Id) is
+      begin
+         if Code > 0 and then not Types.Is_Open (A) then
+            M.Data_Address (Dst, Proto_Desc (A, Code));
+            return;
+         elsif Code in -3 .. -1 and then not Types.Is_Open (A) then
+            M.Data_Address (Dst, Arith_Desc (A));
+            return;
+         elsif Code < -3 then
+            Need_Helpers;
+            M.Data_Address (Dst, Data_Label ("kd_empty"));
+            return;
+         elsif Kind (A) = Ty_Param then
+            --  받은 디스크립터를 그대로, 또는 상위 protocol로 내려가서
+            declare
+               Mine : constant Check.Bound_Codes := Check.Bound_Elements (A);
+            begin
+               for K in Mine'Range loop
+                  if Mine (K) = Code
+                    or else (Code in -3 .. -1 and then Mine (K) in -3 .. -1)
+                  then
+                     M.Load_Frame (Dst, Env_Bound (Bound_Key (A, K)), Word);
+                     return;
+                  end if;
+               end loop;
+               if Code > 0 then
+                  for K in Mine'Range loop
+                     if Mine (K) > 0 then
+                        declare
+                           Path : Nat_Vectors.Vector;
+                           function Find (From : Natural) return Boolean is
+                           begin
+                              if From = Code then
+                                 return True;
+                              end if;
+                              declare
+                                 Sup : constant Types.Type_Vectors.Vector :=
+                                   Check.Supers_Of (From);
+                              begin
+                                 for J in 1 .. Natural (Sup.Length) loop
+                                    Path.Append (J - 1);
+                                    if Find (Natural (Sup.Element (J))) then
+                                       return True;
+                                    end if;
+                                    Path.Delete_Last;
+                                 end loop;
+                              end;
+                              return False;
+                           end Find;
+                        begin
+                           if Find (Mine (K)) then
+                              M.Load_Frame
+                                (Dst, Env_Bound (Bound_Key (A, K)), Word);
+                              for J of Path loop
+                                 M.Load_Field (Dst, Dst, 8 * J, Word);
+                              end loop;
+                              return;
+                           end if;
+                        end;
+                     end if;
+                  end loop;
+               end if;
+            end;
+         end if;
+         Unimplemented (At_N, "the descriptor of " & Types.Image (A)
+                        & " for a lowered invocation (§4.10.1)");
+      end Bound_Desc;
+
+      --  인자 A의 type 디스크립터
+      procedure Type_Desc_Into (A : Type_Id; Dst : Temp; At_N : Node_Id) is
+      begin
+         if not Types.Is_Open (A) then
+            M.Data_Address (Dst, Type_Desc (A));
+         elsif Kind (A) = Ty_Param and then Env_Tyd.Contains (A) then
+            M.Load_Frame (Dst, Env_Tyd (A), Word);
+         else
+            Unimplemented (At_N, "assembled type descriptors of "
+                           & Types.Image (A) & " (§4.10.1)");
+         end if;
+      end Type_Desc_Into;
+
+      --  lowered 호출. Target_Label이 비면 Callee_Slots의 포인터를, Prd가
+      --  참이면 protocol 디스크립터에서 얻은 진입점을 부른다.
+      procedure Lowered_Invoke (N : Node_Id; R : Temp; Want_Result : Boolean;
+                                Target_Label : String;
+                                Gens, Args : Types.Type_Vectors.Vector;
+                                Params : Types.Type_Vectors.Vector;
+                                Ret : Type_Id;
+                                Entry_Of : access procedure (Dst : Temp)
+                                  := null)
+      is
+         Rec   : constant Node := Get (N);
+         Count : constant Natural := Rec.List.Count;
+         Z3    : constant Natural := Zone3_Count (Gens);
+         Base  : constant Natural := Lowered_Slots (N);
+         Total : constant Natural := 1 + Count + Z3;
+         Infos : Calling.Arg_Array (1 .. Total);
+         Locs  : Calling.Location_Array (1 .. Total);
+         Stack : Natural;
+         Vals  : Nat_Vectors.Vector;   --  zone 3 값을 둔 칸 (프레임)
+         RT    : constant Type_Id := Ret;
+
+         function Arg_Slot (I : Positive) return Natural is
+           (Base - 8 * I);
+      begin
+         for T in 0 .. Integer (R) - 1 loop
+            M.Save_Temp (Temp (T));
+         end loop;
+         if Target_Label = "" and then Entry_Of = null then
+            Value (Rec.A, 0);
+            M.Store_Frame (0, Callee_Slots (N), Word);
+         end if;
+         --  zone 2: 열린 매개변수는 값을 둔 자리의 주소
+         for I in 1 .. Count loop
+            declare
+               A : constant Node_Id := Item (Rec.List, I);
+               T : constant Type_Id := Type_Of (A);
+            begin
+               Consume (A);
+               if I <= Natural (Params.Length)
+                 and then Types.Is_Open (Params (I))
+               then
+                  case Class_Of (T) is
+                     when Aggregate_Class =>
+                        Value (A, 0);
+                        Frame_Addr (1, Lowered_Args (A));
+                        Copy_Of (1, 0, T);
+                     when Scalar_Class =>
+                        Value (A, 0);
+                        Frame_Addr (1, Lowered_Args (A));
+                        M.Store_Field (0, 1, 0, Shape (A, T));
+                     when Nothing =>
+                        Effect (A);
+                        Frame_Addr (1, Lowered_Args (A));
+                  end case;
+                  Release (A, 0);
+                  M.Store_Frame (1, Arg_Slot (I), Word);
+               elsif Class_Of (T) = Scalar_Class then
+                  if Is_Float (T) then
+                     Unimplemented (A, "floating-point arguments of lowered"
+                                    & " invocations (§4.10.2)");
+                  end if;
+                  Value (A, 0);
+                  Release (A, 0);
+                  M.Store_Frame (0, Arg_Slot (I), Word);
+               elsif Class_Of (T) = Aggregate_Class then
+                  Unimplemented (A, "composite arguments of closed types in"
+                                 & " lowered invocations (§4.10.2)");
+               else
+                  Effect (A);
+                  M.Load_Immediate (0, 0);
+                  M.Store_Frame (0, Arg_Slot (I), Word);
+               end if;
+            end;
+         end loop;
+         --  zone 3: 디스크립터와 의존 값. 칸은 인자 칸 아래의 Value 열을
+         --  쓴다 (Lowered_Slots에 함께 잡았다)
+         declare
+            K : Natural := 0;
+            procedure Put (Fill : access procedure (Dst : Temp)) is
+               Slot : constant Natural := Base - 8 * (Count + 1 + K);
+            begin
+               Fill (0);
+               M.Store_Frame (0, Slot, Word);
+               Vals.Append (Slot);
+               K := K + 1;
+            end Put;
+         begin
+            for I in 1 .. Natural (Gens.Length) loop
+               declare
+                  G : constant Type_Id := Gens (I);
+                  A : constant Type_Id := Args (I);
+               begin
+                  if Types.Is_Dep (G) then
+                     declare
+                        procedure F (Dst : Temp) is
+                        begin
+                           if Kind (A) = Ty_Value then
+                              M.Load_Immediate
+                                (Dst, Interfaces.Unsigned_64'Mod
+                                        (Types.Get (A).Value));
+                           elsif Env_Dep.Contains (A) then
+                              M.Load_Frame (Dst, Env_Dep (A), Word);
+                           else
+                              Unimplemented (N, "this dependence argument of"
+                                             & " a lowered invocation");
+                           end if;
+                        end F;
+                     begin
+                        Put (F'Access);
+                     end;
+                  else
+                     declare
+                        procedure F (Dst : Temp) is
+                        begin
+                           Type_Desc_Into (A, Dst, N);
+                        end F;
+                     begin
+                        Put (F'Access);
+                     end;
+                     for C of Check.Bound_Elements (G) loop
+                        declare
+                           procedure F (Dst : Temp) is
+                           begin
+                              Bound_Desc (A, C, Dst, N);
+                           end F;
+                        begin
+                           Put (F'Access);
+                        end;
+                     end loop;
+                  end if;
+               end;
+            end loop;
+         end;
+         --  자리를 정해 넣는다: 모두 고정 매개변수, 스칼라
+         for I in 1 .. Total loop
+            Infos (I) := (Size => 8, Variadic => False, Aggregate => False,
+                          Float => False, Hfa => 0);
+         end loop;
+         Convention.Lay_Out (Infos, Locs, Stack);
+         M.Reserve_Outgoing (Stack);
+         declare
+            procedure Place (I : Positive; Src : Temp) is
+            begin
+               case Locs (I).Kind is
+                  when Calling.In_Register =>
+                     M.Move_To_Argument (Locs (I).Index, Src);
+                  when Calling.On_Stack =>
+                     M.Store_Outgoing (Src, Locs (I).Offset, Word);
+               end case;
+            end Place;
+         begin
+            --  스택 칸부터 (레지스터를 덮지 않게)
+            for Pass in 1 .. 2 loop
+               for I in 1 .. Total loop
+                  if (Pass = 1) = Calling."=" (Locs (I).Kind,
+                                               Calling.On_Stack)
+                  then
+                     if I = 1 then
+                        if Node_Temps.Contains (N) then
+                           Frame_Addr (0, Node_Temps (N));
+                        else
+                           Frame_Addr (0, Base);
+                        end if;
+                     elsif I <= 1 + Count then
+                        M.Load_Frame (0, Arg_Slot (I - 1), Word);
+                     else
+                        M.Load_Frame (0, Vals (I - 1 - Count), Word);
+                     end if;
+                     Place (I, 0);
+                  end if;
+               end loop;
+            end loop;
+         end;
+         if Entry_Of /= null then
+            Entry_Of (1);
+            M.Call_Register (1);
+         elsif Target_Label /= "" then
+            M.Call (Target_Label);
+         else
+            M.Load_Frame (1, Callee_Slots (N), Word);
+            M.Call_Register (1);
+         end if;
+         M.Release_Outgoing (Stack);
+         for T in reverse 0 .. Integer (R) - 1 loop
+            M.Restore_Temp (Temp (T));
+         end loop;
+         if not Want_Result then
+            return;
+         elsif Node_Temps.Contains (N) then
+            Frame_Addr (R, Node_Temps (N));
+         elsif Class_Of (RT) = Scalar_Class then
+            M.Load_Frame (R, Base, Shape (N, RT));
+         end if;
+      end Lowered_Invoke;
 
       --  T의 값을 소멸하는 진입점: 소멸자를 부른 뒤 구성 객체를 정한
       --  순서대로 소멸한다 (§8.8.1)
@@ -2324,8 +2783,8 @@ package body Emit is
             if Is_Aggregate (T) and then L.By_Reference then
                --  복사본의 주소를 스칼라처럼 넘긴다
                Check_Temp (Arg, Spare);
-               M.Frame_Address (Spare, Arg_Copies (Arg));
-               M.Copy_Memory (Spare, Src, KSA.Size (T));
+               Frame_Addr (Spare, Arg_Copies (Arg));
+               Copy_Of (Spare, Src, T);
                Ptr := Spare;
             elsif Is_Aggregate (T) and then L.Fp then
                --  HFA: 원소마다 부동소수점 레지스터 하나
@@ -2352,7 +2811,7 @@ package body Emit is
                      end loop;
                   when Calling.On_Stack =>
                      M.Stack_Address (Spare, L.Offset);
-                     M.Copy_Memory (Spare, Src, KSA.Size (T));
+                     Copy_Of (Spare, Src, T);
                end case;
                return;
             elsif Class_Of (T) = Nothing then
@@ -2376,6 +2835,54 @@ package body Emit is
       begin
          if Is_Dyn_Call (N) then
             Dyn_Invoke (N, R, Want_Result);
+            return;
+         elsif Lowered_Slots.Contains (N) then
+            declare
+               Gens : constant Types.Type_Vectors.Vector := Raw.Generics;
+               As   : constant Types.Type_Vectors.Vector :=
+                 Sub_All (Check.Instance_Args (N));
+               Ret  : constant Type_Id :=
+                 Types.Substitute (Raw.Ret, Gens, As);
+            begin
+               if not Direct then
+                  Lowered_Invoke (N, R, Want_Result, "", Gens, As,
+                                  Raw.Params, Ret);
+               elsif Check.Is_Protocol_Method (Callee)
+                 and then Types.Is_Open (As.First_Element)
+               then
+                  --  열린 receiver의 protocol 메서드: 받은 protocol
+                  --  디스크립터의 필드 (§9.5.3)
+                  declare
+                     D : constant Natural := Check.Owner_Of (Callee);
+                     K : Natural := 0;
+                     Items : constant Types.Type_Vectors.Vector :=
+                       Check.Items_Of (D);
+                     procedure Entry_Of (Dst : Temp) is
+                     begin
+                        Bound_Desc (As.First_Element, D, Dst, N);
+                        M.Load_Field
+                          (Dst, Dst,
+                           8 * (Natural (Check.Supers_Of (D).Length) + K),
+                           Word);
+                     end Entry_Of;
+                  begin
+                     for J in 1 .. Natural (Items.Length) loop
+                        if Symbol_Id (Items.Element (J)) = Callee then
+                           K := J - 1;
+                        end if;
+                     end loop;
+                     Lowered_Invoke (N, R, Want_Result, "", Gens, As,
+                                     Raw.Params, Ret, Entry_Of'Access);
+                  end;
+               elsif Check.Is_Protocol_Method (Callee) then
+                  Unimplemented (N, "this protocol invocation in a lowered"
+                                 & " body (§4.10.2)");
+               else
+                  Lowered_Invoke (N, R, Want_Result,
+                                  Asm_Symbol (Lowered_Entry (Callee)),
+                                  Gens, As, Raw.Params, Ret);
+               end if;
+            end;
             return;
          end if;
          --  살아 있는 임시값을 보존하면 인자는 Temp 0부터 쓸 수 있다
@@ -2444,7 +2951,7 @@ package body Emit is
 
          if Ret_Indirect then
             --  반환값을 쓸 자리를 x8로 알린다
-            M.Frame_Address (0, Node_Temps (N));
+            Frame_Addr (0, Node_Temps (N));
             M.Move_To_Argument (8, 0);
          end if;
          if not Direct then
@@ -2483,7 +2990,7 @@ package body Emit is
 
          if Ret_Hfa > 0 then
             --  v0부터 원소마다 (AAPCS64)
-            M.Frame_Address (R, Node_Temps (N));
+            Frame_Addr (R, Node_Temps (N));
             Check_Temp (N, R + 1);
             for K in 0 .. Ret_Hfa - 1 loop
                M.Move_From_Fp_Argument
@@ -2492,7 +2999,7 @@ package body Emit is
                               Shape (N, Hfa_Elem (Fn.Ret)));
             end loop;
          elsif Is_Aggregate (Fn.Ret) then
-            M.Frame_Address (R, Node_Temps (N));
+            Frame_Addr (R, Node_Temps (N));
             if not Ret_Indirect then
                Check_Temp (N, R + 1);
                for K in 0 .. Ret_Regs - 1 loop
@@ -2646,7 +3153,7 @@ package body Emit is
          end if;
 
          Check_Temp (N, R + 1);
-         M.Frame_Address (R, Node_Temps (N));
+         Frame_Addr (R, Node_Temps (N));
          if Has_Unwritten_Item (N) then
             Zero_Padding (N, R, T, Variant);
          else
@@ -2683,7 +3190,7 @@ package body Emit is
          T   : constant Type_Id := Type_Of (N);
       begin
          Check_Temp (N, R + 1);
-         M.Frame_Address (R, Node_Temps (N));
+         Frame_Addr (R, Node_Temps (N));
          if Has_Unwritten_Item (N) then
             Zero_Padding (N, R, T, 0);
          else
@@ -2712,7 +3219,7 @@ package body Emit is
                M.Load_Immediate (R, Bits (Variant_Value (Dst_T, To)));
                return;
             end if;
-            M.Frame_Address (R + 2, Node_Temps (N));
+            Frame_Addr (R + 2, Node_Temps (N));
             M.Zero_Memory (R + 2, KSA.Size (Dst_T));
             M.Load_Immediate (R + 1, Bits (Variant_Value (Dst_T, To)));
             M.Store_Field (R + 1, R + 2, 0, Shape (N, KSA.Disc_Type (Dst_T)));
@@ -2740,7 +3247,7 @@ package body Emit is
          Move_Side (Success => False);
          M.Place (Done_L);
          if not Scalar_Variant (Dst_T) then
-            M.Frame_Address (R, Node_Temps (N));
+            Frame_Addr (R, Node_Temps (N));
          end if;
       end Invert;
 
@@ -2810,8 +3317,8 @@ package body Emit is
                   end if;
                when Aggregate_Class =>
                   Check_Temp (At_N, R + 1);
-                  M.Frame_Address (R + 1, Slot);
-                  M.Copy_Memory (R + 1, R, KSA.Size (T));
+                  Frame_Addr (R + 1, Slot);
+                  Copy_Of (R + 1, R, T);
             end case;
          end;
       end Bind_Portion;
@@ -3143,15 +3650,15 @@ package body Emit is
          Value (E, R);
          if Is_Aggregate (T) and then Kind (Type_Of (E)) /= Ty_Never then
             Check_Temp (N, R + 1);
-            M.Frame_Address (R + 1, Node_Temps (N));
-            M.Copy_Memory (R + 1, R, KSA.Size (T));
+            Frame_Addr (R + 1, Node_Temps (N));
+            Copy_Of (R + 1, R, T);
          end if;
       end Arm_Value;
 
       procedure Finish_Value (N : Node_Id; R : Temp; Want : Boolean) is
       begin
          if Want and then Is_Aggregate (Type_Of (N)) then
-            M.Frame_Address (R, Node_Temps (N));
+            Frame_Addr (R, Node_Temps (N));
          end if;
       end Finish_Value;
 
@@ -3487,7 +3994,7 @@ package body Emit is
                Value (N, R);
                Raw_Node := Saved;
                Check_Temp (N, R + 1);
-               M.Frame_Address (R + 1, Dyn_Temps (N));
+               Frame_Addr (R + 1, Dyn_Temps (N));
                M.Store_Field (R, R + 1, 0, Word);
                if Kind (T) = Ty_Slice then
                   M.Load_Immediate
@@ -3521,19 +4028,32 @@ package body Emit is
                      V : constant Type_Id :=
                        Sub (Type_Id (Symbols.Get (Symbol_Id (Rec.Sym)).Index));
                   begin
-                     if Kind (V) /= Ty_Value then
-                        Unimplemented (N, "dependence parameters in lowered"
-                                       & " bodies (§4.10.2)");
+                     if Kind (V) /= Ty_Value and then Env_Dep.Contains (V)
+                     then
+                        M.Load_Frame (R, Env_Dep (V), Shape (N, T));
+                     elsif Kind (V) /= Ty_Value then
+                        Unimplemented (N, "this dependence parameter in a"
+                                       & " lowered body (§4.10.2)");
+                     else
+                        M.Load_Immediate
+                          (R, Interfaces.Unsigned_64'Mod
+                                (Types.Get (V).Value));
+                        M.Normalize (R, Shape (N, T));
                      end if;
-                     M.Load_Immediate
-                       (R, Interfaces.Unsigned_64'Mod (Types.Get (V).Value));
-                     M.Normalize (R, Shape (N, T));
                   end;
                elsif Rec.Sym /= 0
                  and then Symbols.Get (Symbol_Id (Rec.Sym)).Kind = Sym_Fn
                then
                   --  서브루틴을 가리키는 값 (§5.10)
-                  if Helper and then Symbols.Get (Symbol_Id (Rec.Sym)).Imported
+                  if not Types.Get (Type_Id (Symbols.Get
+                                               (Symbol_Id (Rec.Sym)).Ty))
+                           .Generics.Is_Empty
+                  then
+                     --  제네릭 서브루틴: lowered 진입점 (§4.10.2)
+                     M.Data_Address
+                       (R, Asm_Symbol (Lowered_Entry (Symbol_Id (Rec.Sym))));
+                  elsif Helper
+                    and then Symbols.Get (Symbol_Id (Rec.Sym)).Imported
                   then
                      M.Data_Address (R, Asm_Symbol ("kxe_forbidden"));
                   elsif Symbols.Get (Symbol_Id (Rec.Sym)).Imported then
@@ -3550,7 +4070,7 @@ package body Emit is
                      end if;
                   end if;
                elsif Is_Aggregate (T) then
-                  M.Frame_Address (R, Slot_Of (N));
+                  Frame_Addr (R, Slot_Of (N));
                elsif Class_Of (T) = Scalar_Class then
                   M.Load_Frame (R, Slot_Of (N), Shape (N, T));
                end if;
@@ -3583,7 +4103,7 @@ package body Emit is
                   M.Compare_Swap (R + 1, R + 2, R, S.Size);
                   M.Normalize (R + 1, S);
                   M.Compare_And_Set (R + 3, R + 1, R + 3, Eq);
-                  M.Frame_Address (R, Node_Temps (N));
+                  Frame_Addr (R, Node_Temps (N));
                   M.Store_Field (R + 3, R, 0, Shape (N, KSA.Disc_Type (T)));
                   M.Store_Field (R + 1, R, KSA.Variant_Field_Offset (T, 1, 1),
                                  S);
@@ -3621,7 +4141,7 @@ package body Emit is
                   Size : constant Natural := KSA.Size (E_T);
                begin
                   Check_Temp (N, R + 3);
-                  M.Frame_Address (R, Node_Temps (N));
+                  Frame_Addr (R, Node_Temps (N));
                   if Rec.Kind = N_Array_Con then
                      for I in 1 .. Rec.List.Count loop
                         Store_Value (Item (Rec.List, I), R, (I - 1) * Size,
@@ -3654,7 +4174,7 @@ package body Emit is
 
             when N_Unwritten =>
                if Is_Aggregate (T) then
-                  M.Frame_Address (R, Node_Temps (N));
+                  Frame_Addr (R, Node_Temps (N));
                elsif Class_Of (T) = Scalar_Class then
                   M.Load_Frame (R, Node_Temps (N), Shape (N, T));
                end if;
@@ -3668,7 +4188,7 @@ package body Emit is
                      M.Load_Immediate (R, Bits (V));
                   else
                      Check_Temp (N, R + 1);
-                     M.Frame_Address (R, Node_Temps (N));
+                     Frame_Addr (R, Node_Temps (N));
                      M.Zero_Memory (R, KSA.Size (T));
                      if KSA.Disc_Type (T) /= Void then
                         M.Load_Immediate (R + 1, Bits (V));
@@ -3715,7 +4235,7 @@ package body Emit is
                      else
                         Check_Temp (N, R + 1);
                         Value (Rec.A, R);
-                        M.Frame_Address (R + 1, Node_Temps (N));
+                        Frame_Addr (R + 1, Node_Temps (N));
                         M.Store_Field
                           (R, R + 1, 0, Shape (Rec.A, Type_Of (Rec.A)));
                         M.Move (R, R + 1);
@@ -3757,7 +4277,7 @@ package body Emit is
                         --  비관리 slice 참조: .ptr만 옮기고 .len은 그대로
                         Value (Rec.A, R);
                         Check_Temp (N, R + 2);
-                        M.Frame_Address (R + 1, Node_Temps (N));
+                        Frame_Addr (R + 1, Node_Temps (N));
                         M.Copy_Memory (R + 1, R, 16);
                         M.Load_Field (R, R + 1, 0, Word);
                         M.Save_Temp (R + 1);
@@ -3790,7 +4310,7 @@ package body Emit is
                            Value (Rec.A, R);
                            if Is_Aggregate (T) then
                               Check_Temp (N, R + 1);
-                              M.Frame_Address (R + 1, Node_Temps (N));
+                              Frame_Addr (R + 1, Node_Temps (N));
                               M.Store_Field (R, R + 1, 0, Shape (N, ST));
                               M.Move (R, R + 1);
                            elsif Class_Of (T) = Scalar_Class then
@@ -3864,8 +4384,8 @@ package body Emit is
                      Value (E, R);
                      if Is_Aggregate (T) and then not Check.Diverges (E) then
                         Check_Temp (N, R + 1);
-                        M.Frame_Address (R + 1, Node_Temps (N));
-                        M.Copy_Memory (R + 1, R, KSA.Size (T));
+                        Frame_Addr (R + 1, Node_Temps (N));
+                        Copy_Of (R + 1, R, T);
                      end if;
                   end Arm;
                begin
@@ -3876,7 +4396,7 @@ package body Emit is
                   Arm (Rec.C);
                   M.Place (Done_L);
                   if Is_Aggregate (T) then
-                     M.Frame_Address (R, Node_Temps (N));
+                     Frame_Addr (R, Node_Temps (N));
                   end if;
                end;
 
@@ -3973,7 +4493,7 @@ package body Emit is
                Destroy_Object (T, 0, 2);
             end if;
             if Is_Aggregate (T) then
-               M.Copy_Memory (0, 1, KSA.Size (T));
+               Copy_Of (0, 1, T);
             else
                M.Store_Field (1, 0, 0, Shape (Rec.A, T));
             end if;
@@ -4002,7 +4522,7 @@ package body Emit is
             --  객체를 정하고, 오른쪽을 평가하고, 복사한다 (§6.8.1)
             Address (Rec.A, 0);
             Value (Rec.B, 1);
-            M.Copy_Memory (0, 1, KSA.Size (T));
+            Copy_Of (0, 1, T);
          elsif Class_Of (T) = Nothing then
             Effect (Rec.B);
          elsif Place.Kind = N_Name and then not Is_Static (Rec.A) then
@@ -4073,7 +4593,7 @@ package body Emit is
                Value (N, 0);
                if not Is_Aggregate (Type_Of (N)) then
                   M.Store_Frame (0, Drop_Temps (N), Shape (N, Type_Of (N)));
-                  M.Frame_Address (0, Drop_Temps (N));
+                  Frame_Addr (0, Drop_Temps (N));
                end if;
                Destroy_Object (Type_Of (N), 0, 0);
             end if;
@@ -4115,8 +4635,8 @@ package body Emit is
                         elsif Is_Aggregate (T) then
                            Consume (B);
                            Value (B, 0);
-                           M.Frame_Address (1, Slot_Of (Item_N));
-                           M.Copy_Memory (1, 0, KSA.Size (T));
+                           Frame_Addr (1, Slot_Of (Item_N));
+                           Copy_Of (1, 0, T);
                            Release (B, 0);
                         elsif Class_Of (T) = Scalar_Class then
                            Consume (B);
@@ -4278,6 +4798,34 @@ package body Emit is
                M.Jump (Find_Loop (Node_Id (Rec.Sym)).Continue_L);
 
             when N_Return =>
+               if Lowered_Body_Mode then
+                  --  zone 1이 가리키는 자리에 쓴다 (§4.10.2)
+                  if Rec.A /= No_Node then
+                     declare
+                        T : constant Type_Id := Type_Of (Rec.A);
+                     begin
+                        Consume (Rec.A);
+                        case Class_Of (T) is
+                           when Aggregate_Class =>
+                              Value (Rec.A, 0);
+                              Release (Rec.A, 1);
+                              M.Load_Frame (1, Out_Slot, Word);
+                              Copy_Of (1, 0, T);
+                           when Scalar_Class =>
+                              Value (Rec.A, 0);
+                              Release (Rec.A, 1);
+                              M.Load_Frame (1, Out_Slot, Word);
+                              M.Store_Field (0, 1, 0, Shape (Rec.A, T));
+                           when Nothing =>
+                              Effect (Rec.A);
+                        end case;
+                     end;
+                  end if;
+                  Destroy_Down_To (0, 0);
+                  Destroy_Params (0);
+                  M.Jump_To_Return;
+                  return;
+               end if;
                declare
                   Drops : constant Boolean :=
                     not Live.Is_Empty or else not Params_Live.Is_Empty;
@@ -4299,11 +4847,11 @@ package body Emit is
                            Release (Rec.A, 1);
                            if Indirect then
                               M.Load_Frame (1, Result_Slot, Word);
-                              M.Copy_Memory (1, 0, KSA.Size (T));
+                              Copy_Of (1, 0, T);
                            elsif Drops then
                               --  소멸하는 동안 둘 곳으로 (§2.2.6)
-                              M.Frame_Address (1, Ret_Slot);
-                              M.Copy_Memory (1, 0, KSA.Size (T));
+                              Frame_Addr (1, Ret_Slot);
+                              Copy_Of (1, 0, T);
                            end if;
                         elsif Class_Of (T) = Scalar_Class then
                            Value (Rec.A, 0);
@@ -4318,7 +4866,7 @@ package body Emit is
                         Destroy_Params (0);
                         if Hfa_Count (T) > 0 then
                            if Drops then
-                              M.Frame_Address (0, Ret_Slot);
+                              Frame_Addr (0, Ret_Slot);
                            end if;
                            for K in 0 .. Hfa_Count (T) - 1 loop
                               M.Load_Field
@@ -4329,7 +4877,7 @@ package body Emit is
                            end loop;
                         elsif Is_Aggregate (T) and then not Indirect then
                            if Drops then
-                              M.Frame_Address (0, Ret_Slot);
+                              Frame_Addr (0, Ret_Slot);
                            end if;
                            for K in 0 .. Regs - 1 loop
                               M.Load_Bytes
@@ -4431,6 +4979,9 @@ package body Emit is
          Frame_Top := 0;
          Node_Temps.Clear;
          Arg_Copies.Clear;
+         Open_Slots.Clear;
+         Lowered_Slots.Clear;
+         Lowered_Args.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
@@ -4519,8 +5070,8 @@ package body Emit is
                         end loop;
                      when Calling.On_Stack =>
                         M.Incoming_Address (0, L.Offset);
-                        M.Frame_Address (1, Slot);
-                        M.Copy_Memory (1, 0, KSA.Size (T));
+                        Frame_Addr (1, Slot);
+                        Copy_Of (1, 0, T);
                   end case;
                elsif Is_Aggregate (T) then
                   --  복사본의 주소가 왔다
@@ -4530,8 +5081,8 @@ package body Emit is
                      when Calling.On_Stack =>
                         M.Load_Incoming (0, L.Offset, Word);
                   end case;
-                  M.Frame_Address (1, Slot);
-                  M.Copy_Memory (1, 0, KSA.Size (T));
+                  Frame_Addr (1, Slot);
+                  Copy_Of (1, 0, T);
                elsif Class_Of (T) = Scalar_Class then
                   case L.Kind is
                      when Calling.In_Register =>
@@ -4573,6 +5124,208 @@ package body Emit is
          Destroy_Params (0);
          M.End_Function;
       end Function_Body;
+
+      --  lowered 진입점 (§4.10.2): zone 1 결과 자리, zone 2 매개변수(열린
+      --  타입이면 값을 둔 자리의 주소), zone 3 디스크립터와 의존 값. 본문은
+      --  다형 모드로 한 번만 낸다.
+      procedure Lowered_Body (N : Node_Id; Label : String) is
+         Rec   : constant Node := Get (N);
+         Sym   : constant Symbol := Symbols.Get (Symbol_Id (Rec.Sym));
+         FT    : constant Type_Rec := Types.Get (Type_Id (Sym.Ty));
+         Gens  : constant Types.Type_Vectors.Vector := FT.Generics;
+         Count : constant Natural := Rec.List.Count;
+         Z3    : constant Natural := Zone3_Count (Gens);
+         Total : constant Natural := 1 + Count + Z3;
+         Infos : Calling.Arg_Array (1 .. Total);
+         Locs  : Calling.Location_Array (1 .. Total);
+         Stack : Natural;
+         Z3_Slots : Nat_Vectors.Vector;
+         Param_Open : array (1 .. Count) of Boolean := [others => False];
+      begin
+         if Check.Has_Subjects (N) then
+            Unimplemented (N, "lowered entries of subroutines with subject"
+                           & " bounds (§4.10.2)");
+         end if;
+         Poly_Mode := True;
+         Lowered_Body_Mode := True;
+         Cur_Params.Clear;
+         Cur_Args.Clear;
+         Frame_Top := 0;
+         Node_Temps.Clear;
+         Arg_Copies.Clear;
+         Open_Slots.Clear;
+         Lowered_Slots.Clear;
+         Lowered_Args.Clear;
+         Env_Tyd.Clear;
+         Env_Dep.Clear;
+         Env_Bound.Clear;
+         Scrut_Slots.Clear;
+         Dyn_Temps.Clear;
+         Dyn_Slots.Clear;
+         Dyn_Args.Clear;
+         Flag_Slots.Clear;
+         Live.Clear;
+         Params_Live.Clear;
+         Consumed.Clear;
+         Drop_Temps.Clear;
+         Value_Slots.Clear;
+         Spill_Slots.Clear;
+         Callee_Slots.Clear;
+         --  zone 3의 자리 (본문보다 먼저: 열린 객체의 크기를 거기서 읽는다)
+         for G of Gens loop
+            if Types.Is_Dep (G) then
+               Env_Dep.Include (G, Allocate_Slot (8, 8));
+               Z3_Slots.Append (Env_Dep (G));
+            else
+               Env_Tyd.Include (G, Allocate_Slot (8, 8));
+               Z3_Slots.Append (Env_Tyd (G));
+               for K in Check.Bound_Elements (G)'Range loop
+                  Env_Bound.Include (Bound_Key (G, K), Allocate_Slot (8, 8));
+                  Z3_Slots.Append (Env_Bound (Bound_Key (G, K)));
+               end loop;
+            end if;
+         end loop;
+         Out_Slot := Allocate_Slot (8, 8);
+         for I in 1 .. Count loop
+            declare
+               P : constant Node_Id := Item (Rec.List, I);
+               T : constant Type_Id := Type_Of (P);
+            begin
+               Bind_Slot (Get (P).Sym, T);
+               Param_Open (I) := Types.Is_Open (T);
+               if Needs_Destroy (T) then
+                  Flag_Slots.Include (Get (P).Sym, Allocate_Slot (8, 8));
+                  Params_Live.Append (Get (P).Sym);
+               end if;
+               if Class_Of (T) = Aggregate_Class and then not Param_Open (I)
+               then
+                  Unimplemented (P, "composite parameters of closed types in"
+                                 & " lowered entries (§4.10.2)");
+               elsif Is_Float (T) then
+                  Unimplemented (P, "floating-point parameters in lowered"
+                                 & " entries (§4.10.2)");
+               end if;
+            end;
+         end loop;
+         if Rec.D /= No_Node then
+            Unimplemented (N, "lowered entries of variadic definitions");
+         end if;
+         Allocate_Frame (Rec.B);
+         if not Flag_Slots.Is_Empty then
+            Ret_Slot := Allocate_Slot (16, 8);
+         end if;
+         for I in 1 .. Total loop
+            Infos (I) := (Size => 8, Variadic => False, Aggregate => False,
+                          Float => False, Hfa => 0);
+         end loop;
+         Convention.Lay_Out (Infos, Locs, Stack);
+         M.Begin_Function (Asm_Symbol (Label), Global => False,
+                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
+         --  들어온 값을 자리에 (모두 8셀 칸으로 받는다)
+         declare
+            procedure Take (I : Positive; Slot : Natural; Ty : Scalar) is
+            begin
+               case Locs (I).Kind is
+                  when Calling.In_Register =>
+                     M.Store_Incoming (Locs (I).Index, Slot, Ty);
+                  when Calling.On_Stack =>
+                     M.Load_Incoming (0, Locs (I).Offset, Word);
+                     M.Store_Frame (0, Slot, Ty);
+               end case;
+            end Take;
+         begin
+            Take (1, Out_Slot, Word);
+            for I in 1 .. Count loop
+               declare
+                  P : constant Node_Id := Item (Rec.List, I);
+               begin
+                  if Param_Open (I) and then Dynamic_Size (Type_Of (P)) then
+                     --  매개변수의 자리는 넘겨받은 저장소를 가리킨다
+                     Take (1 + I, Slot_Of (P), Word);
+                  elsif Param_Open (I) then
+                     --  크기가 정해진 열린 타입(&T 등): 그 자리에서 값을
+                     declare
+                        T : constant Type_Id := Type_Of (P);
+                     begin
+                        case Locs (1 + I).Kind is
+                           when Calling.In_Register =>
+                              M.Move_From_Argument (0, Locs (1 + I).Index);
+                           when Calling.On_Stack =>
+                              M.Load_Incoming (0, Locs (1 + I).Offset, Word);
+                        end case;
+                        if Class_Of (T) = Aggregate_Class then
+                           Frame_Addr (1, Slot_Of (P));
+                           Copy_Of (1, 0, T);
+                        else
+                           M.Load_Field (0, 0, 0, Shape (P, T));
+                           M.Store_Frame (0, Slot_Of (P), Shape (P, T));
+                        end if;
+                     end;
+                  elsif Class_Of (Type_Of (P)) = Scalar_Class then
+                     Take (1 + I, Slot_Of (P), Shape (P, Type_Of (P)));
+                  end if;
+               end;
+            end loop;
+            for K in 1 .. Z3 loop
+               Take (1 + Count + K, Z3_Slots (K), Word);
+            end loop;
+         end;
+         --  매개변수 밖의 열린 객체에 저장소를 잡는다
+         declare
+            Params : Nat_Vectors.Vector;
+         begin
+            for I in 1 .. Count loop
+               if Param_Open (I) and then Dynamic_Size (Type_Of
+                                                         (Item (Rec.List, I)))
+               then
+                  Params.Append (Slot_Of (Item (Rec.List, I)));
+               end if;
+            end loop;
+            for C in Open_Slots.Iterate loop
+               if not Params.Contains (Open_Slot_Maps.Key (C)) then
+                  Size_Into (Open_Slot_Maps.Element (C), 0, N);
+                  M.Add_Immediate (0, 0, 15);
+                  M.Load_Immediate (1, 16#FFFF_FFFF_FFFF_FFF0#);
+                  M.Arith (Bit_And, 0, 0, 1, Word);
+                  M.Stack_Allocate (1, 0);
+                  M.Store_Frame (1, Open_Slot_Maps.Key (C), Word);
+               end if;
+            end loop;
+         end;
+         for S of Params_Live loop
+            Set_Flag (S, True, 0);
+         end loop;
+         Effect (Rec.B);
+         Destroy_Params (0);
+         M.End_Function;
+         Poly_Mode := False;
+         Lowered_Body_Mode := False;
+      exception
+         when others =>
+            Poly_Mode := False;
+            Lowered_Body_Mode := False;
+            raise;
+      end Lowered_Body;
+
+      --  산술 디스크립터 (§9.5.2): ui2 분류, 지수 폭, 유효숫자 폭
+      procedure Emit_Arith_Desc (R : Desc_Request) is
+         T : constant Type_Rec := Types.Get (R.T);
+         Bits : constant Natural :=
+           (if T.Kind = Ty_Float then 3 elsif T.Signed then 1 else 0);
+      begin
+         Align_Section (Sections.Const, 2);
+         Sections.Define (Obj, To_String (R.Label), Sections.Const,
+                          Sections.Size (Obj, Sections.Const), False);
+         Sections.Append (Obj, Sections.Const, Sections.Byte (Bits));
+         Sections.Append (Obj, Sections.Const, 0);
+         Sections.Append
+           (Obj, Sections.Const,
+            Sections.Byte (if T.Kind = Ty_Float then T.Exp_Bits else 0));
+         Sections.Append
+           (Obj, Sections.Const,
+            Sections.Byte (if T.Kind = Ty_Float then T.Sig_Bits
+                           else 8 * T.Cells));
+      end Emit_Arith_Desc;
 
       --  permanent object: 다중 대입이면 __data, 주소를 담으면 로더가
       --  rebase하는 읽기 전용 데이터, 아니면 __const (§4.5)
@@ -4673,6 +5426,9 @@ package body Emit is
          Frame_Top := 0;
          Node_Temps.Clear;
          Arg_Copies.Clear;
+         Open_Slots.Clear;
+         Lowered_Slots.Clear;
+         Lowered_Args.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
@@ -4706,7 +5462,7 @@ package body Emit is
                      Consume (E);
                      Value (E, 0);
                      M.Data_Address (1, Root_Label (N));
-                     M.Copy_Memory (1, 0, KSA.Size (T));
+                     Copy_Of (1, 0, T);
                end case;
                if KSA.Size (T) > 0 then
                   M.Load_Immediate (0, 1);
@@ -4807,6 +5563,7 @@ package body Emit is
       end loop;
       declare
          Next, Next_T, Next_P, Next_K, Next_D, Next_F : Positive := 1;
+         Next_L, Next_A : Positive := 1;
       begin
          loop
             while Next <= Instances.Last_Index loop
@@ -4870,12 +5627,31 @@ package body Emit is
                end;
                Next_D := Next_D + 1;
             end loop;
+            while Next_L <= Lowered_Fns.Last_Index loop
+               declare
+                  D : constant Desc_Request := Lowered_Fns (Next_L);
+               begin
+                  Lowered_Body (Node_Id (Symbols.Get (D.S).Decl),
+                                To_String (D.Label));
+               end;
+               Next_L := Next_L + 1;
+            end loop;
+            while Next_A <= Arith_Descs.Last_Index loop
+               declare
+                  D : constant Desc_Request := Arith_Descs (Next_A);
+               begin
+                  Emit_Arith_Desc (D);
+               end;
+               Next_A := Next_A + 1;
+            end loop;
             while Next_F <= Frem_Types.Last_Index loop
                Emit_Frem (Frem_Types (Next_F));
                Next_F := Next_F + 1;
             end loop;
             exit when Next > Instances.Last_Index
               and then Next_F > Frem_Types.Last_Index
+              and then Next_L > Lowered_Fns.Last_Index
+              and then Next_A > Arith_Descs.Last_Index
               and then Next_P > Proto_Descs.Last_Index
               and then Next_T > Type_Descs.Last_Index
               and then Next_K > Thunks.Last_Index

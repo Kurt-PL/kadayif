@@ -81,6 +81,9 @@ package AArch64 is
    overriding procedure Move_From_Fp_Argument
      (M : in out Machine; Dst : Temp; Index : Natural; Bits : Positive);
    overriding procedure Halt (M : in out Machine);
+   overriding procedure Stack_Allocate (M : in out Machine; Dst, Size : Temp);
+   overriding procedure Copy_Memory_Dynamic
+     (M : in out Machine; Dst, Src, Size : Temp);
    overriding procedure Import_Data_Address
      (M : in out Machine; Dst : Temp; Symbol : String);
    overriding procedure Import_Address

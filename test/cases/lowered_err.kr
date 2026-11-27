@@ -1,0 +1,11 @@
+fn id[T](x: T) -> T { return x; }
+struct box[T] { v: T }
+impl(T) box[T] { fn get(self) -> T { return self.v; } }
+protocol p { fn m(&self); }
+fn f() {
+    let a = id[ui4];
+    let b = box::get;
+    let c = p::m;
+    let d: fn[T](x: T) -> T = id;
+    let e: fn[T](x: T, y: T) -> T = id;
+}

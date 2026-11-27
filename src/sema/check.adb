@@ -77,6 +77,25 @@ package body Check is
    Const_Impls : Sym_List_Maps.Map;
    package Qual_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Type_Id);
    Qual_Selves : Qual_Maps.Map;
+   --  타입 매개변수의 bound 원소 차례 (§4.10.2 zone 3): protocol은 그
+   --  심볼, 내장 bound는 음수 (-1 integer, -2 numeric, -3 primitive,
+   --  -4 copyable, -5 atomic, -6 transact, -7 variadic)
+   package Int_Vectors is new Ada.Containers.Vectors (Positive, Integer);
+   package Order_Maps is new Ada.Containers.Ordered_Maps
+     (Type_Id, Int_Vectors.Vector, "<", Int_Vectors."=");
+   Bound_Order : Order_Maps.Map;
+   package Order_Vectors is new Ada.Containers.Vectors
+     (Positive, Int_Vectors.Vector, Int_Vectors."=");
+
+   --  값으로 쓴 제네릭 서브루틴: lowered 진입점을 낸다 (§4.10.2)
+   package Nat_Sets is new Ada.Containers.Ordered_Sets (Natural);
+   Lowered_Values : Nat_Sets.Set;
+   --  제네릭 protocol impl 블록·blanket impl이 준 서브루틴
+   Blanket_Item_Syms : Nat_Sets.Set;
+   --  제네릭 서브루틴 포인터를 거친 호출에 적은 제네릭 인자
+   package List_Maps is new Ada.Containers.Ordered_Maps (Node_Id, List_Id);
+   Pointer_Args : List_Maps.Map;
+
    --  impl의 상수에 주석이 없을 때 protocol이 정한 타입
    Const_Expected : Qual_Maps.Map;
 
@@ -230,6 +249,24 @@ package body Check is
       end loop;
       return R;
    end Items_Of;
+
+   function Bound_Elements (P : Types.Type_Id) return Bound_Codes is
+      O : constant Int_Vectors.Vector :=
+        (if Bound_Order.Contains (P) then Bound_Order (P)
+         else Int_Vectors.Empty_Vector);
+      R : Bound_Codes (1 .. Natural (O.Length));
+   begin
+      for I in R'Range loop
+         R (I) := O (I);
+      end loop;
+      return R;
+   end Bound_Elements;
+
+   function Has_Subjects (N : AST.Node_Id) return Boolean is
+     (Fn_Subjects.Contains (N) and then not Fn_Subjects (N).Is_Empty);
+
+   function Is_Lowered_Value (S : Symbols.Symbol_Id) return Boolean is
+     (Lowered_Values.Contains (Natural (S)));
 
    function Proto_Gens (S : Symbols.Symbol_Id)
                         return Types.Type_Vectors.Vector is
@@ -469,6 +506,7 @@ package body Check is
    --  타입 해석
 
    function Resolve_Type (N : Node_Id) return Type_Id;
+   function Canonical_Fn (T : Type_Id) return Type_Id;
 
    --  제네릭 인자: P가 의존 매개변수면 그 값 (§4.10)
    function Resolve_Arg (N : Node_Id; P : Type_Id) return Type_Id;
@@ -547,6 +585,7 @@ package body Check is
             Int_B, Num_B, Prim_B, Copy_B : Boolean := False;
             Atom_B, Trans_B, Var_B       : Boolean := False;
             Protos : Type_Vectors.Vector;
+            Order  : Int_Vectors.Vector;   --  bound 원소의 차례 (§4.10.2)
          begin
             for J in 1 .. G.List.Count loop
                declare
@@ -557,18 +596,25 @@ package body Check is
                begin
                   if Name = "integer" then
                      Int_B := True;
+                     Order.Append (-1);
                   elsif Name = "numeric" then
                      Num_B := True;
+                     Order.Append (-2);
                   elsif Name = "primitive" then
                      Prim_B := True;
+                     Order.Append (-3);
                   elsif Name = "copyable" then
                      Copy_B := True;
+                     Order.Append (-4);
                   elsif Name = "atomic" then
                      Atom_B := True;
+                     Order.Append (-5);
                   elsif Name = "transact" then
                      Trans_B := True;
+                     Order.Append (-6);
                   elsif Name = "variadic" then
                      Var_B := True;
+                     Order.Append (-7);
                   elsif Name /= "" then
                      Unimplemented (Item (G.List, J), "the built-in bound '"
                                     & Name & "' (§9.7)");
@@ -583,6 +629,7 @@ package body Check is
                            end if;
                         else
                            Protos.Append (Type_Id (S));
+                           Order.Append (Integer (S));
                         end if;
                      end;
                   end if;
@@ -608,6 +655,7 @@ package body Check is
             R.Append (Type_Param (Natural (Owner), I, G.Name, Int_B, Num_B,
                                   Prim_B, Copy_B, Protos, Atom_B, Trans_B,
                                   Var_B));
+            Bound_Order.Include (R.Last_Element, Order);
             --  뒤 매개변수의 bound가 앞 매개변수를 쓸 수 있다
             Push_Generics (Type_Vectors.To_Vector (R.Last_Element, 1));
          end;
@@ -646,6 +694,21 @@ package body Check is
             X.Bound_Variadic := G.Bound_Variadic or else F.Bound_Variadic;
             X.Protocols := PS;
             Types.Set_Param (R (K), X);
+         end;
+         --  bound 원소의 차례: 앞의 것에 이어, 없는 것만 (§9.1)
+         declare
+            O : Int_Vectors.Vector :=
+              (if Bound_Order.Contains (R (K)) then Bound_Order (R (K))
+               else Int_Vectors.Empty_Vector);
+         begin
+            if Bound_Order.Contains (From) then
+               for C of Bound_Order (From) loop
+                  if not O.Contains (C) then
+                     O.Append (C);
+                  end if;
+               end loop;
+            end if;
+            Bound_Order.Include (R (K), O);
          end;
       end Merge;
 
@@ -1472,6 +1535,7 @@ package body Check is
          Get (TI.Self).Bound_Variadic);
       From.Append (TI.Self);
       To.Append (Info.Self);
+      Bound_Order.Include (Info.Self, Int_Vectors.To_Vector (Integer (X), 1));
       Info.Builtins := TI.Builtins;
       Info.Supers.Clear;
       for Q of TI.Supers loop
@@ -1796,7 +1860,7 @@ package body Check is
             return Error_Type;
          when N_Fn =>
             --  서브루틴 포인터 타입 (§5.10)
-            return Fn_Type (N, R.Flags (F_Airside));
+            return Canonical_Fn (Fn_Type (N, R.Flags (F_Airside)));
          when N_Ref_Type | N_Slice_Type =>
             if R.Op = T_EOF then
                Error (N, "a slice type appears only as a reference");
@@ -1945,6 +2009,76 @@ package body Check is
 
    In_Protocol_Body : Boolean := False;
    In_Proto_Impl    : Boolean := False;
+
+   --  제네릭 서브루틴 포인터 타입의 정규형 (§5.10): 같은 자리의 매개변수는
+   --  bound가 같으면 같은 매개변수로 본다
+   package Rec_Vectors is new Ada.Containers.Vectors (Positive, Type_Rec);
+   Canon_Sigs : Rec_Vectors.Vector;
+   Canon_Orders : Order_Vectors.Vector;
+   Canon_Base : constant := 1_500_000_000;
+
+   function Canonical_Param (I : Positive; P : Type_Id) return Type_Id is
+      X   : Type_Rec := Get (P);
+      Sig : Natural := 0;
+      Ord : constant Int_Vectors.Vector :=
+        (if Bound_Order.Contains (P) then Bound_Order (P)
+         else Int_Vectors.Empty_Vector);
+   begin
+      X.Owner := 0;
+      X.Index := 0;
+      for K in 1 .. Natural (Canon_Sigs.Length) loop
+         declare
+            C : constant Type_Rec := Canon_Sigs (K);
+         begin
+            if C.Bound_Integer = X.Bound_Integer
+              and then C.Bound_Numeric = X.Bound_Numeric
+              and then C.Bound_Primitive = X.Bound_Primitive
+              and then C.Bound_Copyable = X.Bound_Copyable
+              and then C.Bound_Atomic = X.Bound_Atomic
+              and then C.Bound_Transact = X.Bound_Transact
+              and then C.Bound_Variadic = X.Bound_Variadic
+              and then C.Dependence = X.Dependence
+              and then C.Target = X.Target
+              and then Type_Vectors."=" (C.Protocols, X.Protocols)
+              and then Int_Vectors."=" (Canon_Orders (K), Ord)
+            then
+               Sig := K;
+            end if;
+         end;
+      end loop;
+      if Sig = 0 then
+         Canon_Sigs.Append (X);
+         Canon_Orders.Append (Ord);
+         Sig := Natural (Canon_Sigs.Length);
+      end if;
+      X.Owner := Canon_Base + Sig;
+      X.Index := I;
+      declare
+         C : constant Type_Id := Make (X);
+      begin
+         Bound_Order.Include (C, Ord);
+         return C;
+      end;
+   end Canonical_Param;
+
+   function Canonical_Fn (T : Type_Id) return Type_Id is
+      FT   : Type_Rec := Get (T);
+      From : constant Type_Vectors.Vector := FT.Generics;
+      To   : Type_Vectors.Vector;
+   begin
+      if Kind (T) /= Ty_Fn or else From.Is_Empty then
+         return T;
+      end if;
+      for I in 1 .. Natural (From.Length) loop
+         To.Append (Canonical_Param (I, From (I)));
+      end loop;
+      for P of FT.Params loop
+         P := Substitute (P, From, To);
+      end loop;
+      FT.Ret := Substitute (FT.Ret, From, To);
+      FT.Generics := To;
+      return Make (FT);
+   end Canonical_Fn;
 
    function Fn_Type (N : Node_Id; Airside : Boolean) return Type_Id is
       R   : constant Node := Get (N);
@@ -2801,6 +2935,9 @@ package body Check is
          Entails_Builtin (R.Sym, "atomic"),
          Entails_Builtin (R.Sym, "transact"),
          Entails_Builtin (R.Sym, "variadic"));
+      --  selftype의 bound는 그 protocol 하나 (§9.2, zone 3)
+      Bound_Order.Include
+        (Info.Self, Int_Vectors.To_Vector (Integer (R.Sym), 1));
       Current_Selftype := Info.Self;
       for J in 1 .. R.List.Count loop
          declare
@@ -2994,6 +3131,7 @@ package body Check is
                else
                   S := New_Fn_Symbol (F, False);
                   if not Gens.Is_Empty then
+                     Blanket_Item_Syms.Include (Natural (S));
                      declare
                         Sym : Symbol := Symbols.Get (S);
                         FT  : Type_Rec := Get (Type_Id (Sym.Ty));
@@ -4393,19 +4531,24 @@ package body Check is
       --  e.m[T…](…): 메서드 자신의 매개변수만 준다, 앞의 impl 매개변수는
       --  receiver에서 추론한다 (§4.10)
       Given  : constant List_Id :=
-        (if Path = No_Node and then Kind (R.A) = N_Name
+        (if Pointer_Args.Contains (N) then Pointer_Args (N)
+         elsif Path = No_Node and then Kind (R.A) = N_Name
          then Get (R.A).List else Last.List);
+      Pointer : constant Boolean := S = No_Symbol;
+      function Callee return String is
+        (if Pointer then "this subroutine"
+         else "'" & Idents.Image (Symbols.Get (S).Name) & "'");
    begin
       if R.List.Count /= Params then
-         Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+         Error (N, Callee & " takes"
                 & Params'Image & " argument"
                 & (if Params = 1 then "" else "s") & ", given"
                 & R.List.Count'Image);
          return Error_Type;
       end if;
-      if Path = No_Node and then Given.Count > 0 then
+      if (Path = No_Node or else Pointer) and then Given.Count > 0 then
          if Given.Count > Natural (Ps.Length) then
-            Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+            Error (N, Callee & " takes"
                    & Ps.Length'Image & " generic arguments, given"
                    & Given.Count'Image);
             return Error_Type;
@@ -4437,7 +4580,7 @@ package body Check is
             Args.Append (Resolve_Arg (Item (Last.List, I), Ps, I));
          end loop;
          if Args.Length /= Ps.Length then
-            Error (N, "'" & Idents.Image (Symbols.Get (S).Name) & "' takes"
+            Error (N, Callee & " takes"
                    & Ps.Length'Image & " generic arguments, given"
                    & Args.Length'Image);
             return Error_Type;
@@ -4844,6 +4987,24 @@ package body Check is
          S := Symbol_Id (Get (R.A).Sym);
          goto Resolved;
       end if;
+      if Kind (R.A) = N_Name and then Get (R.A).A /= No_Node
+        and then Get (Get (R.A).A).List.Count = 1
+        and then Get (Item (Get (Get (R.A).A).List, 1)).List.Count > 0
+        and then Names.Lookup (Get (Item (Get (Get (R.A).A).List, 1)).Name)
+                   /= No_Symbol
+        and then Symbols.Get (Names.Lookup
+                   (Get (Item (Get (Get (R.A).A).List, 1)).Name)).Kind
+                 in Sym_Local | Sym_Param | Sym_Static
+      then
+         --  제네릭 서브루틴 포인터에 적은 인자는 따로 두고 이름만 본다
+         --  (§5.10)
+         declare
+            Last : constant Node_Id := Item (Get (Get (R.A).A).List, 1);
+         begin
+            Pointer_Args.Include (N, Get (Last).List);
+            Nodes (Positive (Last)).List := (others => <>);
+         end;
+      end if;
       if Kind (R.A) = N_Name then
          S := Resolve_Name (R.A);
          if S = No_Symbol then
@@ -4852,7 +5013,8 @@ package body Check is
       end if;
       <<Resolved>>
       if S = No_Symbol or else Symbols.Get (S).Kind /= Sym_Fn then
-         --  서브루틴 포인터를 거친 호출 (§6.3.1)
+         --  서브루틴 포인터를 거친 호출 (§6.3.1). 제네릭 포인터에 적은
+         --  인자는 따로 두고 이름만 검사한다 (§5.10)
          declare
             CT : constant Type_Id := Check_Expr (R.A, No_Type);
          begin
@@ -7779,9 +7941,34 @@ package body Check is
                            T := Type_Id (Symbols.Get (V.Sym).Ty);
                            Nodes (Positive (N)).Sym := Natural (V.Sym);
                            if not Get (T).Generics.Is_Empty then
-                              Unimplemented
-                                (N, "values of generic subroutines (§5.10)");
-                              T := Error_Type;
+                              if Is_Protocol_Method (V.Sym)
+                                or else Impl_Targets.Contains
+                                          (Natural (V.Sym))
+                                or else Blanket_Item_Syms.Contains
+                                          (Natural (V.Sym))
+                              then
+                                 Error (N, "a subroutine whose lowered"
+                                        & " signature carries selftype or"
+                                        & " the parameters of an enclosing"
+                                        & " declaration appears only as the"
+                                        & " leading expression of an"
+                                        & " invocation (§5.10)");
+                                 T := Error_Type;
+                              elsif Get (N).A /= No_Node
+                                and then Get (Item (Get (Get (N).A).List,
+                                                    Get (Get (N).A).List
+                                                      .Count)).List.Count > 0
+                              then
+                                 Error (N, "a generic subroutine with generic"
+                                        & " arguments appears only as the"
+                                        & " leading expression of an"
+                                        & " invocation (§5.10)");
+                                 T := Error_Type;
+                              else
+                                 --  제네릭 서브루틴의 값: lowered 진입점
+                                 T := Canonical_Fn (T);
+                                 Lowered_Values.Include (Natural (V.Sym));
+                              end if;
                            end if;
                         when Sym_Namespace | Sym_Type | Sym_Protocol =>
                            Error (N, "a namespace is not a value");

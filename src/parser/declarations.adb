@@ -118,6 +118,9 @@ package body Declarations is
    end Parse_Path;
 
    function Parse_Routes return Node_Id;
+   function Parse_Generic_Clause
+     (Open  : Token_Kind := P_LBracket;
+      Close : Token_Kind := P_RBracket) return Node_Id;
 
    function Parse_Type return Node_Id is
    begin
@@ -222,7 +225,8 @@ package body Declarations is
                N.Flags (F_Airside) := Skip (K_Airside);
                Expect (K_Fn);
                if Peek = P_LBracket then
-                  Unimplemented ("generic subroutine pointer types (§5.10)");
+                  --  제네릭 서브루틴 포인터 타입 (§5.10)
+                  N.P := Parse_Generic_Clause;
                end if;
                Expect (P_LParen);
                while Peek /= P_RParen loop

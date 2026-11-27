@@ -509,6 +509,38 @@ package body AArch64 is
       Put (M, "brk #1", E.Brk);
    end Halt;
 
+   overriding procedure Stack_Allocate (M : in out Machine; Dst, Size : Temp)
+   is
+   begin
+      --  sub sp, sp, xS (확장 레지스터 꼴, uxtx)
+      Put (M, "sub sp, sp, " & X (Size),
+           16#CB20_63FF# or E.Word (Phys (Size)) * 2 ** 16);
+      Put (M, "mov " & X (Dst) & ", sp", E.Add_Imm (Phys (Dst), SP, 0));
+   end Stack_Allocate;
+
+   overriding procedure Copy_Memory_Dynamic
+     (M : in out Machine; Dst, Src, Size : Temp)
+   is
+      Again : constant Label := M.New_Label;
+      Done  : constant Label := M.New_Label;
+   begin
+      --  뒤에서부터 한 셀씩: Size를 색인으로 쓴다
+      M.Place (Again);
+      M.Test_And_Branch (Size, 0, True, Done);
+      Put (M, "sub " & X (Size) & ", " & X (Size) & ", #1",
+           E.Sub_Imm (Phys (Size), Phys (Size), 1));
+      Put (M, "add x16, " & X (Src) & ", " & X (Size),
+           E.Reg_Reg (E.Op_Add, Scratch, Phys (Src), Phys (Size)));
+      Put (M, "ldrb w17, [x16]",
+           E.Load_Store_Unsigned (False, 1, False, 17, Scratch, 0));
+      Put (M, "add x16, " & X (Dst) & ", " & X (Size),
+           E.Reg_Reg (E.Op_Add, Scratch, Phys (Dst), Phys (Size)));
+      Put (M, "strb w17, [x16]",
+           E.Load_Store_Unsigned (True, 1, False, 17, Scratch, 0));
+      M.Jump (Again);
+      M.Place (Done);
+   end Copy_Memory_Dynamic;
+
    overriding procedure Fence (M : in out Machine; P : Fence_Properties) is
    begin
       if P.Hold_Loads or else P.Hold_Stores then
