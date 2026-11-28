@@ -9,10 +9,18 @@ package body Diagnostics is
    function Image (N : Positive) return String is
      (Ada.Strings.Fixed.Trim (N'Image, Ada.Strings.Left));
 
-   procedure Emit (Sev : Severity; Message : String) is
+   procedure Emit (Sev_In : Severity; Message : String) is
+      Sev : Severity := Sev_In;
    begin
+      if Sev = Warning and then Warnings_As_Errors then
+         Sev := Error;
+      elsif Sev = Warning and then Warnings_Off then
+         return;
+      end if;
       if Sev in Halt | Error then
          Failure_Count := Failure_Count + 1;
+      elsif Sev > Least then
+         return;
       end if;
       Ada.Text_IO.Put_Line
         (Ada.Text_IO.Standard_Error,

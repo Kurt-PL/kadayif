@@ -18,6 +18,8 @@ package MachO.Executable is
       Entry_Name : String;
       Identifier : String;
       Dylibs     : Libraries.Library_Vectors.Vector;
-      Rpaths     : Libraries.String_Vectors.Vector) return Boolean;
+      Rpaths     : Libraries.String_Vectors.Vector;
+      --  -s (KCSS §4.3): 지역 심볼을 심볼 표에 남기지 않는다
+      Strip      : Boolean := False) return Boolean;
 
 end MachO.Executable;

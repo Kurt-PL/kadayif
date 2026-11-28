@@ -1,3 +1,5 @@
+with Ada.Text_IO.Text_Streams;
+with Ada.Text_IO;
 with Ada.Containers.Vectors;
 with Ada.Directories;
 with Ada.Streams.Stream_IO;
@@ -42,6 +44,26 @@ package body Source_Map is
          end if;
          return No_Source;
    end Load;
+
+   function Load_Standard_Input return Source_Id is
+      use Ada.Text_IO;
+      S   : constant Ada.Text_IO.Text_Streams.Stream_Access :=
+        Ada.Text_IO.Text_Streams.Stream (Standard_Input);
+      Acc : Unbounded_String;
+      C   : Character;
+   begin
+      loop
+         Character'Read (S, C);
+         Append (Acc, C);
+      end loop;
+   exception
+      when End_Error =>
+         Entries.Append
+           (Entry_Rec'(To_Unbounded_String
+                         (Ada.Directories.Current_Directory & "/-"),
+                       new String'(To_String (Acc))));
+         return Source_Id (Entries.Last_Index);
+   end Load_Standard_Input;
 
    function Path (Id : Source_Id) return String is
      (To_String (Entries (Positive (Id)).Path));

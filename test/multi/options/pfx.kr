@@ -1,0 +1,6 @@
+#add mylib::"seven.kr" as s;
+#extern io { variadic fn printf(%ui1) -> si4; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside { io::printf("%d\n\0".ptr, s::seven()); }
+    return 0;
+}

@@ -1,4 +1,5 @@
 with Strip;
+with Ada.Characters.Handling;
 with Ada.Command_Line;
 with Ada.Containers.Vectors;
 with Ada.Directories;
@@ -35,15 +36,15 @@ package body CLI is
       IO.Put_Line ("  -h               report usage");
       IO.Put_Line ("  -o outfile       name the output file");
       IO.Put_Line ("  -G              *produce a dynamic library");
-      IO.Put_Line ("  -g              *position-independent code");
-      IO.Put_Line ("  -d              *debugging information");
-      IO.Put_Line ("  -s              *strip symbols");
+      IO.Put_Line ("  -g               position-independent code (always)");
+      IO.Put_Line ("  -d               debugging information (symbol table)");
+      IO.Put_Line ("  -s               strip local symbols");
       IO.Put_Line ("  -T target        programme machine environment: "
                    & Target_Name);
-      IO.Put_Line ("  -e encoding     *character data encoding (UTF-8)");
-      IO.Put_Line ("  -O level        *optimisation level");
-      IO.Put_Line ("  -Q key=value    *resource constraint");
-      IO.Put_Line ("  -f name         *implementation feature");
+      IO.Put_Line ("  -e encoding      character data encoding: UTF-8");
+      IO.Put_Line ("  -O level         optimisation level (0, 1, extended)");
+      IO.Put_Line ("  -Q key=value     resource constraint: size, time");
+      IO.Put_Line ("  -f name          implementation feature (none)");
       IO.Put_Line ("  -B mode          linkage mode: dynamic (default),"
                    & " static");
       IO.Put_Line ("  -L dir           library search path");
@@ -52,11 +53,12 @@ package body CLI is
       IO.Put_Line ("  -R dir           runtime library search path");
       IO.Put_Line ("  -i script       *linker script");
       IO.Put_Line ("  -K version       KPLSS edition: 0.1");
-      IO.Put_Line ("  -w name         *toggle a warning");
-      IO.Put_Line ("  -v level        *least severity written");
+      IO.Put_Line ("  -w name          toggle a warning: error, all");
+      IO.Put_Line ("  -v level         least severity written: warning, note,"
+                   & " log");
       IO.Put_Line ("  -F name          set a flag");
       IO.Put_Line ("  -U name          unset a flag");
-      IO.Put_Line ("  -P prefix=path  *declare a path prefix");
+      IO.Put_Line ("  -P prefix=path   declare a path prefix");
    end Usage;
 
    procedure Version is
@@ -102,6 +104,93 @@ package body CLI is
          Diagnostics.Report (Diagnostics.Halt, Message);
          Failed := True;
       end Halt;
+
+      Debug, Strip_Syms : Boolean := False;
+
+      --  -O level (KCSS §4.6): 세기 숫자, 목표 글자 f s m j(뒤에 숫자),
+      --  보존 수식어 c d. 이 구현의 기준 최적화는 -O1과 -O0이 같다.
+      procedure Check_Level (L : String) is
+         Seen : array (Character) of Boolean := [others => False];
+      begin
+         if L'Length = 0 then
+            Halt ("an empty optimisation level");
+            return;
+         end if;
+         for C of L loop
+            case C is
+               when '0' .. '9' =>
+                  null;
+               when 'f' | 's' | 'm' | 'j' | 'c' | 'd' =>
+                  if Seen (C) then
+                     Halt ("the optimisation level '" & L & "' names '" & C
+                           & "' twice");
+                  end if;
+                  Seen (C) := True;
+               when others =>
+                  Halt ("unknown optimisation level '" & L & "'");
+                  return;
+            end case;
+         end loop;
+         if Seen ('c') and then Seen ('d') then
+            Halt ("the optimisation level '" & L & "' bears both c and d");
+         end if;
+      end Check_Level;
+
+      --  -Q key=value (KCSS §4.7)
+      procedure Resource (Q : String) is
+         Eq : constant Natural := Ada.Strings.Fixed.Index (Q, "=");
+      begin
+         if Eq = 0 then
+            Halt ("a resource constraint needs key=value");
+            return;
+         end if;
+         declare
+            Key : constant String := Q (Q'First .. Eq - 1);
+            Val : constant String := Q (Eq + 1 .. Q'Last);
+            D   : Natural := Val'First;
+         begin
+            while D <= Val'Last and then Val (D) in '0' .. '9' loop
+               D := D + 1;
+            end loop;
+            if D = Val'First then
+               Halt ("the value of -Q " & Key & " needs a number");
+               return;
+            end if;
+            declare
+               N    : constant Long_Long_Integer :=
+                 Long_Long_Integer'Value (Val (Val'First .. D - 1));
+               Unit : constant String := Val (D .. Val'Last);
+            begin
+               if Key = "size" then
+                  Link.Size_Limit := N *
+                    (if Unit = "" or else Unit = "B" then 1
+                     elsif Unit = "kB" then 1000
+                     elsif Unit = "MB" then 1000 ** 2
+                     elsif Unit = "GB" then 1000 ** 3
+                     elsif Unit = "kiB" or else Unit = "KiB" then 1024
+                     elsif Unit = "MiB" then 1024 ** 2
+                     elsif Unit = "GiB" then 1024 ** 3
+                     else 0);
+                  if Link.Size_Limit = 0 then
+                     Halt ("unknown size unit '" & Unit & "'");
+                  end if;
+               elsif Key = "time" then
+                  --  번역 시간의 soft bound: 이 구현은 단계마다 일을 줄일 수
+                  --  없으므로 단위만 확인한다
+                  if Unit not in "s" | "ms" | "us" then
+                     Halt ("unknown time unit '" & Unit & "'");
+                  end if;
+               else
+                  Halt ("unknown resource constraint '" & Key & "'; known:"
+                        & " size, time");
+               end if;
+            end;
+         end;
+         Forward.Append ("-Q" & Q);
+      exception
+         when Constraint_Error =>
+            Halt ("the value of -Q is out of range");
+      end Resource;
 
       --  -o file 과 -ofile 을 모두 받는다
       function Operand (Arg : String) return String is
@@ -149,16 +238,41 @@ package body CLI is
                         Halt ("unsupported KPLSS edition; supported: 0.1");
                      end if;
                   when 'c' => Compile := True;
-                  when 'G' | 'g' | 'd' | 's' =>
-                     Unimplemented_Option (Arg, "§4.3");
+                  when 'G' =>
+                     Unimplemented_Option (Arg, "§4.3, dynamic libraries");
+                  when 'g' =>
+                     --  이 구현의 코드는 늘 위치 독립이다 (adrp, rebase)
+                     Forward.Append ("-g");
+                  when 'd' =>
+                     --  디버깅 정보: 산출물의 심볼 표 전체 (-s를 누른다)
+                     Debug := True;
+                     Forward.Append ("-d");
+                  when 's' =>
+                     Strip_Syms := True;
                   when 'e' =>
-                     Unimplemented_Option (Arg, "§4.5");
+                     declare
+                        E : constant String :=
+                          Ada.Characters.Handling.To_Upper (Operand (Arg));
+                     begin
+                        if E not in "UTF-8" | "UTF8" then
+                           Halt ("unsupported encoding '" & E
+                                 & "'; supported: UTF-8");
+                        end if;
+                        Forward.Append ("-eUTF-8");
+                     end;
                   when 'O' =>
-                     Unimplemented_Option (Arg, "§4.6");
+                     declare
+                        L : constant String := Operand (Arg);
+                     begin
+                        Check_Level (L);
+                        Forward.Append ("-O" & L);
+                     end;
                   when 'Q' =>
-                     Unimplemented_Option (Arg, "§4.7");
+                     Resource (Operand (Arg));
                   when 'f' =>
-                     Unimplemented_Option (Arg, "§4.8");
+                     --  이 구현은 기능을 두지 않는다 (KCSS §4.8)
+                     Halt ("unknown implementation feature '" & Operand (Arg)
+                           & "'; this implementation has none");
                   when 'L' =>
                      Lib_Dirs.Append (Operand (Arg));
                   when 'l' =>
@@ -182,8 +296,40 @@ package body CLI is
                      end;
                   when 'i' =>
                      Unimplemented_Option (Arg, "§4.9");
-                  when 'w' | 'v' =>
-                     Unimplemented_Option (Arg, "§4.11");
+                  when 'w' =>
+                     declare
+                        W : constant String := Operand (Arg);
+                     begin
+                        if W = "error" then
+                           Diagnostics.Warnings_As_Errors := True;
+                        elsif W = "no-error" then
+                           Diagnostics.Warnings_As_Errors := False;
+                        elsif W = "all" then
+                           Diagnostics.Warnings_Off := False;
+                        elsif W = "no-all" then
+                           Diagnostics.Warnings_Off := True;
+                        else
+                           Halt ("unknown warning '" & W & "'; known: error,"
+                                 & " all");
+                        end if;
+                        Forward.Append ("-w" & W);
+                     end;
+                  when 'v' =>
+                     declare
+                        V : constant String := Operand (Arg);
+                     begin
+                        if V = "warning" then
+                           Diagnostics.Least := Diagnostics.Warning;
+                        elsif V = "note" then
+                           Diagnostics.Least := Diagnostics.Note;
+                        elsif V = "log" then
+                           Diagnostics.Least := Diagnostics.Log;
+                        else
+                           Halt ("unknown level '" & V & "'; known: warning,"
+                                 & " note, log");
+                        end if;
+                        Forward.Append ("-v" & V);
+                     end;
                   when 'F' | 'U' =>
                      --  환경이 주는 flag (KCSS §4.12, §10.8)
                      declare
@@ -195,12 +341,33 @@ package body CLI is
                                         & Name);
                      end;
                   when 'P' =>
-                     Unimplemented_Option (Arg, "§4.13");
+                     declare
+                        Q  : constant String := Operand (Arg);
+                        Eq : constant Natural :=
+                          Ada.Strings.Fixed.Index (Q, "=");
+                     begin
+                        if Eq <= Q'First or else Eq = Q'Last then
+                           Halt ("-P needs prefix=path");
+                        else
+                           declare
+                              Path : constant String :=
+                                Ada.Directories.Full_Name
+                                  (Q (Eq + 1 .. Q'Last));
+                           begin
+                              Pipeline.Environment_Prefix
+                                (Q (Q'First .. Eq - 1), Path);
+                              Forward.Append
+                                ("-P" & Q (Q'First .. Eq - 1) & "=" & Path);
+                           end;
+                        end if;
+                     end;
                   when others =>
                      Halt ("unknown option " & Arg);
                end case;
             elsif Arg = "-" then
-               Unimplemented_Option ("- ", "§5, standard input");
+               --  표준 입력 (KCSS §5): 위치는 작업 디렉터리
+               Inputs := Inputs + 1;
+               Sources.Append ("-");
             else
                Inputs := Inputs + 1;
                declare
@@ -266,6 +433,7 @@ package body CLI is
          return;
       end if;
       Link.Objects := Objects;
+      Link.Strip := Strip_Syms and then not Debug;   --  -d가 이긴다 (§4.14)
 
       declare
          Stop : constant Pipeline.Stop_After :=
@@ -306,7 +474,8 @@ package body CLI is
          end Sub;
 
          function Object_Name (Src : String) return String is
-           (Ada.Directories.Base_Name (Src) & ".o");
+           ((if Src = "-" then "stdin" else Ada.Directories.Base_Name (Src))
+            & ".o");
 
          function Args (A, B, C, D : String := "")
                         return Libraries.String_Vectors.Vector is

@@ -19,6 +19,10 @@ package Source_Map is
    --  읽을 수 없으면 No_Source
    function Load (Path : String) return Source_Id;
 
+   --  표준 입력 전체를 원천으로 (KCSS §5의 '-'). Path는 작업 디렉터리의
+   --  '-'다.
+   function Load_Standard_Input return Source_Id;
+
    function Path (Id : Source_Id) return String;
    function Text (Id : Source_Id) return Text_Access;
 

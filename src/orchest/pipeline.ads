@@ -10,6 +10,9 @@ package Pipeline is
       Object_File,  --  -c: 오브젝트와 인터페이스 원천 (Output & ".kr")
       Artefact);    --  실행 파일
 
+   --  번역 기계의 환경이 주는 접두 (KCSS -P, §10.6): Path는 절대 경로
+   procedure Environment_Prefix (Name, Path : String);
+
    --  성공하면 True. 실패하면 출력을 남기지 않는다 (§2.8.1).
    function Translate
      (Input  : String;

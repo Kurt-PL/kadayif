@@ -32,7 +32,8 @@ package body MachO.Executable is
       Entry_Name : String;
       Identifier : String;
       Dylibs     : Libraries.Library_Vectors.Vector;
-      Rpaths     : Libraries.String_Vectors.Vector) return Boolean
+      Rpaths     : Libraries.String_Vectors.Vector;
+      Strip      : Boolean := False) return Boolean
    is
       Buf  : Byte_Vectors.Vector;
       Code : Byte_Vectors.Vector := Obj.Contents (Text);
@@ -344,7 +345,7 @@ package body MachO.Executable is
                         end loop;
                         Externals.Insert (Pos, I);
                      end;
-                  else
+                  elsif not Strip then
                      Locals.Append (I);
                   end if;
                end if;

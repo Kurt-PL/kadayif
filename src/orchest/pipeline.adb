@@ -200,6 +200,21 @@ package body Pipeline is
    package Unit_Maps is new Ada.Containers.Indefinite_Ordered_Maps
      (String, AST.Node_Id, "<", AST."=");
 
+   package Prefix_Maps is new Ada.Containers.Indefinite_Ordered_Maps
+     (String, String);
+   Env_Prefixes : Prefix_Maps.Map;
+
+   procedure Environment_Prefix (Name, Path : String) is
+   begin
+      if Env_Prefixes.Contains (Name) then
+         Diagnostics.Report
+           (Diagnostics.Error, "the prefix '" & Name & "' is declared twice"
+            & " (KCSS §4.13)");
+      else
+         Env_Prefixes.Insert (Name, Path);
+      end if;
+   end Environment_Prefix;
+
    procedure Load_Imports
      (Unit   : AST.Node_Id;
       Dir    : String;
@@ -228,9 +243,26 @@ package body Pipeline is
                end if;
             end;
          end loop;
+         if Env_Prefixes.Contains (Idents.Image (Name)) then
+            return Env_Prefixes (Idents.Image (Name));
+         end if;
          return "";
       end Prefix_Dir;
    begin
+      --  -P와 #path는 접두 이름공간 하나를 함께 쓴다 (KCSS §4.13)
+      for I in 1 .. L.Count loop
+         declare
+            R : constant Node := Nodes (Positive (Item (L, I)));
+         begin
+            if R.Kind = N_Path_Decl
+              and then Env_Prefixes.Contains (Idents.Image (R.Name))
+            then
+               Diagnostics.Error
+                 (R.Pos, "the prefix '" & Idents.Image (R.Name) & "' is"
+                  & " already declared by -P (KCSS §4.13)");
+            end if;
+         end;
+      end loop;
       for I in 1 .. L.Count loop
          if Nodes (Positive (Item (L, I))).Kind = N_Add then
             declare
@@ -520,6 +552,7 @@ package body Pipeline is
    is
       Id   : constant Source_Map.Source_Id :=
         (if Input = "" then Source_Map.No_Source
+         elsif Input = "-" then Source_Map.Load_Standard_Input
          else Source_Map.Load (Input));
       Unit : AST.Node_Id;
    begin
@@ -543,7 +576,9 @@ package body Pipeline is
       declare
          Loaded : Unit_Maps.Map;
          Extra  : AST.Id_Vectors.Vector;
-         Full   : constant String := Ada.Directories.Full_Name (Input);
+         Full   : constant String :=
+           (if Input = "-" then Source_Map.Path (Id)
+            else Ada.Directories.Full_Name (Input));
       begin
          Loaded.Insert (Full, Unit);
          Load_Imports (Unit, Ada.Directories.Containing_Directory (Full),

@@ -6,7 +6,12 @@ with Source_Map;
 
 package Diagnostics is
 
-   type Severity is (Halt, Error, Warning, Note);
+   type Severity is (Halt, Error, Warning, Note, Log);
+
+   --  KCSS §4.11: -werror, -wno-all, -v. 쓰는 가장 낮은 심각도(기본 note).
+   Warnings_As_Errors : Boolean := False;
+   Warnings_Off       : Boolean := False;
+   Least              : Severity := Note;
 
    procedure Report
      (Sev : Severity; Pos : Source_Map.Source_Pos; Message : String);

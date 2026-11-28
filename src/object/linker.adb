@@ -27,6 +27,23 @@ package body Linker is
          Dylibs.Append (Lib);
       end Add;
 
+      function Within_Limit return Boolean is
+         use type Ada.Directories.File_Size;
+      begin
+         if Opts.Size_Limit > 0
+           and then Ada.Directories.Size (Output)
+                    > Ada.Directories.File_Size (Opts.Size_Limit)
+         then
+            Diagnostics.Report
+              (Diagnostics.Error, "the artefact takes"
+               & Ada.Directories.File_Size'Image
+                   (Ada.Directories.Size (Output))
+               & " bytes, more than the bound of -Q size (KCSS §4.7)");
+            Ada.Directories.Delete_File (Output);
+            return False;
+         end if;
+         return True;
+      end Within_Limit;
    begin
       if Target.Format /= Targets.Format_MachO then
          Diagnostics.Report
@@ -42,7 +59,9 @@ package body Linker is
                          (Ada.Strings.Unbounded.To_String (Opts.Entry_Point)),
          Identifier => Ada.Directories.Simple_Name (Output),
          Dylibs     => Dylibs,
-         Rpaths     => Opts.Rpaths);
+         Rpaths     => Opts.Rpaths,
+         Strip      => Opts.Strip)
+        and then Within_Limit;
    end Link;
 
 end Linker;
