@@ -1,0 +1,16 @@
+#flag(on)
+fn a() -> si4 { return 1; } #flag_if(on) fn z() {} ##
+#flag_if(on) fn b() {} #
+fn c() {}
+#flag_if(on) x
+#flag_endif
+#flag_endif
+#flag_else
+#flag_if(on)
+#flag_else
+#flag_else_if(on)
+#flag_endif
+#flag_if(on) let s = "abc ##
+#flag_if(on and) fn q() {} ##
+#flag_if(on)
+fn tail() {}

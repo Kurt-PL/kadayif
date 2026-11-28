@@ -1,0 +1,10 @@
+error - a '#flag_if' directive shall be the first thing on its line at test/cases/flags_err.kr on 2:29
+error - a flag chain shall not end with a line flag branch terminated by '#' at test/cases/flags_err.kr on 3:1
+error - a block flag branch directive or '#flag_endif' shall be alone on its line at test/cases/flags_err.kr on 5:13
+error - '#flag_endif' ends or continues no flag chain at test/cases/flags_err.kr on 7:1
+error - '#flag_else' ends or continues no flag chain at test/cases/flags_err.kr on 8:1
+error - '#flag_else_if' after '#flag_else' at test/cases/flags_err.kr on 11:1
+error - an included line flag branch shall close its literals and comments before its terminator at test/cases/flags_err.kr on 13:22
+error - malformed flag expression at test/cases/flags_err.kr on 14:10
+error - this flag chain has no '#flag_endif' at test/cases/flags_err.kr on 15:1
+error - expected item, found 'let' at test/cases/flags_err.kr on 13:14

@@ -16,6 +16,10 @@ package Strip is
 
    function Run (Id : Source_Map.Source_Id) return Stripped;
 
+   --  번역 기계의 환경이 주는 flag: 원천 단위마다 첫 줄 앞에 #flag(Name)
+   --  (Set) 또는 #unflag(Name)이 있는 것처럼 (§10.8, KCSS -F/-U)
+   procedure Environment_Flag (Name : String; Set : Boolean);
+
    --  Text (Index)의 원본 위치
    function Position
      (S : Stripped; Index : Positive) return Source_Map.Source_Pos;

@@ -1,0 +1,38 @@
+// flag과 조건부 번역 (§10.8, §10.9), 환경 flag -F (KCSS §4.12)
+#extern io { variadic fn printf(%ui1) -> si4; }
+#flag(debug)
+fn p(s: %ui1) { airside { io::printf(s); } }
+
+#flag_if(debug) fn a() { p("a debug\n\0".ptr); } ##
+#flag_if(verbose) fn b() { p("b verbose\n\0".ptr); } #
+#flag_else fn b() { p("b quiet\n\0".ptr); } ##
+#unflag(debug)
+#flag_if(debug)
+    fn c() { p("c debug\n\0".ptr); }
+#flag_else_if(!debug and (verbose or extra))
+    fn c() { p("c extra\n\0".ptr); }
+#flag_else
+    fn c() { p("c none\n\0".ptr); }
+#flag_endif
+#flag_if(impossible) ab"#@mx???H4& ##
+#flag_if(outer)
+    #flag_if(inner)
+        fn d() { p("d both\n\0".ptr); }
+    #flag_else
+        fn d() { p("d outer\n\0".ptr); }
+    #flag_endif
+#flag_else
+    fn d() { p("d none\n\0".ptr); } /* " unbalanced inside? no */
+#flag_endif
+#flag(x1)
+#flag(x2)
+fn e() -> si4 {
+    #flag_if(x1 xor x2) return 1; #
+    #flag_else_if(x1 and x2 and !x3) return 2; #
+    #flag_else return 3; ##
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    a(); b(); c(); d();
+    airside { io::printf("e %d\n\0".ptr, e()); }
+    return 0;
+}

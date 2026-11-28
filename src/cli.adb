@@ -1,3 +1,4 @@
+with Strip;
 with Ada.Command_Line;
 with Ada.Containers.Vectors;
 with Ada.Directories;
@@ -177,7 +178,9 @@ package body CLI is
                   when 'w' | 'v' =>
                      Unimplemented_Option (Arg, "§4.11");
                   when 'F' | 'U' =>
-                     Unimplemented_Option (Arg, "§4.12");
+                     --  환경이 주는 flag (KCSS §4.12, §10.8)
+                     Strip.Environment_Flag
+                       (Operand (Arg), Arg (Arg'First + 1) = 'F');
                   when 'P' =>
                      Unimplemented_Option (Arg, "§4.13");
                   when others =>
