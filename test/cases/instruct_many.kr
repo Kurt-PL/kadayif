@@ -1,0 +1,27 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut r: ui8;
+    let keep = 1000~ui8;
+    airside { instruct { mov '0, #0
+ add '0, '0, '1
+ add '0, '0, '2
+ add '0, '0, '3
+ add '0, '0, '4
+ add '0, '0, '5
+ add '0, '0, '6
+ add '0, '0, '7
+ add '0, '0, '8
+ add '0, '0, '9
+ add '0, '0, '10
+ add '0, '0, '11
+ add '0, '0, '12
+ add '0, '0, '13
+ add '0, '0, '14
+ add '0, '0, '15
+ add '0, '0, '16
+ add '0, '0, '17
+ add '0, '0, '18
+ add '0, '0, '19 } with { io('0) = 0~ui8 -> r; in('1) = 1~ui8; in('2) = 2~ui8; in('3) = 3~ui8; in('4) = 4~ui8; in('5) = 5~ui8; in('6) = 6~ui8; in('7) = 7~ui8; in('8) = 8~ui8; in('9) = 9~ui8; in('10) = 10~ui8; in('11) = 11~ui8; in('12) = 12~ui8; in('13) = 13~ui8; in('14) = 14~ui8; in('15) = 15~ui8; in('16) = 16~ui8; in('17) = 17~ui8; in('18) = 18~ui8; in('19) = 19~ui8; } }
+    airside { io::printf("%lu %lu\n\0".ptr, r, keep); }
+    return 0;
+}

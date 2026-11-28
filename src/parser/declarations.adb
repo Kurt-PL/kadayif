@@ -1325,7 +1325,7 @@ package body Declarations is
                   return Add (N);
                end;
             when K_Instruct =>
-               Unimplemented ("global instruct blocks (§4.14)");
+               return Statements.Parse_Global_Instruct;
             when K_Trap =>
                --  trap 처리기: fn() -> !의 본문 (§7.10.1)
                declare

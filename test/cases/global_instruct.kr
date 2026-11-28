@@ -1,0 +1,23 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+#extern asm { fn seven() -> si4; fn twice(x: si4) -> si4; static counter: si8; }
+const k: si4 = 21;
+instruct {
+    .globl _seven
+    .p2align 2
+_seven:
+    mov w0, #'(k / 3)
+    ret
+    .globl _twice
+_twice:
+    add w0, w0, w0
+    ret
+    .data
+    .globl _counter
+    .p2align 3
+_counter:
+    .quad '(k * 2)
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside { io::printf("%d %d %ld\n\0".ptr, asm::seven(), asm::twice(21), asm::counter); }
+    return 0;
+}

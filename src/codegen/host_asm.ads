@@ -18,4 +18,11 @@ package Host_Asm is
       Ok    : out Boolean;
       Why   : out Ada.Strings.Unbounded.Unbounded_String);
 
+   --  전역 instruct 블록 (§4.14): 텍스트를 조립한 오브젝트를 Obj에 남긴다
+   procedure Assemble_Object
+     (Text : String;
+      Obj  : String;
+      Ok   : out Boolean;
+      Why  : out Ada.Strings.Unbounded.Unbounded_String);
+
 end Host_Asm;

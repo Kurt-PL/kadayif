@@ -1,0 +1,12 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+const sh: ui8 = 3;
+struct pt { a: ui8, b: ui4 }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut r: ui8;
+    let mut q: ui8;
+    airside { instruct { mov 'c, #'(1 << 2)
+ add 'c, 'c, #'(sh * 10 + pt'offset(.b) as ui8)
+ mov 'd, #'((((5)))) } with { out('c) -> r; out('d) -> q; } }
+    airside { io::printf("%lu %lu\n\0".ptr, r, q); }
+    return 0;
+}

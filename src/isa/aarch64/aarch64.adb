@@ -619,10 +619,13 @@ package body AArch64 is
       Put (M, ".inst 0x" & Img, Word (W));
    end Raw_Word;
 
+   --  K번째 피연산자의 레지스터: x0–x15 (x16·x17은 이 백엔드의 scratch,
+   --  x18은 플랫폼의 것), 그다음 x19–x28 (부르는 쪽이 밀어 두고 되돌린다)
    overriding function Operand_Register
      (M : Machine; K : Natural; Size : Positive) return String is
      ((if Size <= 4 then "w" else "x")
-      & Ada.Strings.Fixed.Trim (K'Image, Ada.Strings.Left));
+      & Ada.Strings.Fixed.Trim
+          (Natural'Image (if K <= 15 then K else K + 3), Ada.Strings.Left));
 
    overriding procedure Fence (M : in out Machine; P : Fence_Properties) is
    begin

@@ -45,6 +45,10 @@ package Parser is
 
    function Source return Strip.Stripped;
 
+   --  원천의 한 구간(S)을 따로 토큰으로 나눠 식 하나로 읽는다 (instruct의
+   --  '(expr), §6.12). 지금 읽던 자리는 그대로다.
+   function Parse_Sub_Expression (S : Strip.Stripped) return AST.Node_Id;
+
    --  위치만 채운 노드
    function Fresh (Kind : AST.Node_Kind) return AST.Node;
 

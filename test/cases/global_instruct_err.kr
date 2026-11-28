@@ -1,0 +1,3 @@
+instruct { mov w0, 'x
+ ret }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 { return 0; }

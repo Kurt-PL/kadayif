@@ -336,6 +336,7 @@ package body MachO is
       type Rel_Sec is record
          Kind : Section_Kind;
          Off, N : Natural;
+         Base : Natural := 0;   --  이 섹션이 놓인 곳 (같은 종류를 이었다)
       end record;
       Rels : array (1 .. 255) of Rel_Sec;
    begin
@@ -380,12 +381,22 @@ package body MachO is
                         Sz    : constant Natural := N32 (Q + 40);
                         Off   : constant Natural := N32 (Q + 48);
                         K     : Section_Kind;
+                        Zero  : constant Boolean :=
+                          (U32 (Q + 64) and 16#FF#) = 1;   --  S_ZEROFILL
+                        Base  : Natural;
                      begin
                         if Sect = "__text" then
                            K := Text;
-                        elsif Sect = "__const" and then Seg = "__TEXT" then
+                        elsif Seg = "__TEXT"
+                          and then (Sect = "__const" or else Sect = "__cstring"
+                                    or else Sect = "__literal4"
+                                    or else Sect = "__literal8"
+                                    or else Sect = "__literal16")
+                        then
                            K := Const;
-                        elsif Sect = "__data" then
+                        elsif Sect = "__data" or else Sect = "__bss"
+                          or else Sect = "__common"
+                        then
                            K := Data;
                         elsif Sect = "__const" then
                            K := Ptr_Data;
@@ -394,11 +405,19 @@ package body MachO is
                         end if;
                         N_Sects := N_Sects + 1;
                         Kind_Of (N_Sects) := K;
-                        Addr_Of (N_Sects) := Addr;
-                        for I in 0 .. Sz - 1 loop
-                           Obj.Contents (K).Append (Bytes (Off + I));
+                        --  같은 섹션 종류가 둘이면 이어 붙인다
+                        while Natural (Obj.Contents (K).Length) mod 16 /= 0
+                        loop
+                           Obj.Contents (K).Append (0);
                         end loop;
-                        Rels (N_Sects) := (K, N32 (Q + 56), N32 (Q + 60));
+                        Base := Natural (Obj.Contents (K).Length);
+                        Addr_Of (N_Sects) := Addr - Base;
+                        for I in 0 .. Sz - 1 loop
+                           Obj.Contents (K).Append
+                             (if Zero then 0 else Bytes (Off + I));
+                        end loop;
+                        Rels (N_Sects) := (K, N32 (Q + 56), N32 (Q + 60),
+                                           Base);
                      end;
                   end loop;
                elsif Cmd = LC_SYMTAB then
@@ -447,6 +466,9 @@ package body MachO is
                Ty : constant Unsigned_32 := Shift_Right (W, 28);
                K  : Reloc_Kind;
             begin
+               if (Shift_Right (W, 27) and 1) = 0 then
+                  return False;   --  섹션 기준 재배치는 받지 않는다
+               end if;
                case Ty is
                   when 2 => K := Branch26;
                   when 3 => K := Page21;
@@ -457,7 +479,8 @@ package body MachO is
                   when others => return False;
                end case;
                Obj.Relocs.Append
-                 (Relocation'(Section => Rels (S).Kind, Offset => N32 (E),
+                 (Relocation'(Section => Rels (S).Kind,
+                              Offset => Rels (S).Base + N32 (E),
                               Kind => K,
                               Target => Sym_Map
                                 (Natural (W and 16#FF_FFFF#))));

@@ -18,6 +18,7 @@ with Apple_Arm64;
 with Check;
 with Diagnostics;
 with Emit;
+with Host_Asm;
 with MachO;
 with Parser;
 with Sections;
@@ -544,6 +545,109 @@ package body Pipeline is
         & "}" & ASCII.LF;
    end Interface_Source;
 
+   --  전역 instruct 블록 (§4.14): 텍스트의 '(expr)를 검사가 접은 값으로,
+   --  escape를 풀어 호스트 어셈블러로 조립하고 그 오브젝트를 합친다
+   function Merge_Global_Instructs
+     (Unit : AST.Node_Id; Obj : in out Sections.Object) return Boolean
+   is
+      use Ada.Strings.Unbounded;
+      use type AST.Node_Kind;
+      use type AST.Node_Id;
+      L : constant AST.List_Id := AST.Nodes (Positive (Unit)).List;
+      K : Natural := 0;
+   begin
+      for I in 1 .. L.Count loop
+         declare
+            N : constant AST.Node_Id := AST.Item (L, I);
+            R : constant AST.Node := AST.Nodes (Positive (N));
+         begin
+            if R.Kind = AST.N_Instruct
+              and then Idents.Image (R.Name) = "global"
+            then
+               declare
+                  Text : constant String := To_String (R.Text);
+                  Vs   : constant String :=
+                    (if R.C = AST.No_Node then ""
+                     else To_String (AST.Nodes (Positive (R.C)).Text));
+                  Out_T : Unbounded_String;
+                  J    : Natural := Text'First;
+                  C    : Natural := Vs'First;
+                  Ok   : Boolean;
+                  Why  : Unbounded_String;
+                  Dir  : constant String :=
+                    (if Ada.Environment_Variables.Exists ("TMPDIR")
+                     then Ada.Environment_Variables.Value ("TMPDIR")
+                     else "/tmp");
+                  Path : constant String :=
+                    Dir & "/kadayif-global-"
+                    & Ada.Strings.Fixed.Trim
+                        (Integer'Image (GNAT.OS_Lib.Pid_To_Integer
+                                          (GNAT.OS_Lib.Current_Process_Id)),
+                         Ada.Strings.Left)
+                    & "-" & Ada.Strings.Fixed.Trim (I'Image, Ada.Strings.Left)
+                    & ".o";
+                  O    : Sections.Object;
+               begin
+                  while J <= Text'Last loop
+                     if Text (J) = '\' and then J < Text'Last then
+                        Append (Out_T, Text (J + 1));
+                        J := J + 2;
+                     elsif Text (J) = ''' and then J < Text'Last
+                       and then Text (J + 1) = '('
+                     then
+                        declare
+                           Depth : Natural := 0;
+                        begin
+                           J := J + 1;
+                           loop
+                              exit when J > Text'Last;
+                              if Text (J) = '(' then
+                                 Depth := Depth + 1;
+                              elsif Text (J) = ')' then
+                                 Depth := Depth - 1;
+                                 exit when Depth = 0;
+                              end if;
+                              J := J + 1;
+                           end loop;
+                           J := J + 1;
+                           while C <= Vs'Last and then Vs (C) /= ',' loop
+                              Append (Out_T, Vs (C));
+                              C := C + 1;
+                           end loop;
+                           C := C + 1;
+                        end;
+                     else
+                        Append (Out_T, Text (J));
+                        J := J + 1;
+                     end if;
+                  end loop;
+                  Host_Asm.Assemble_Object (To_String (Out_T), Path, Ok, Why);
+                  if not Ok then
+                     Diagnostics.Error
+                       (R.Pos, "the instruction text does not follow the"
+                        & " syntax of the environment: " & To_String (Why));
+                     return False;
+                  elsif not MachO.Read_Object (Path, O) then
+                     Diagnostics.Unimplemented
+                       (R.Pos, "the sections or relocations that this global"
+                        & " instruct block assembles to (§4.14)");
+                     return False;
+                  end if;
+                  if Ada.Directories.Exists (Path) then
+                     Ada.Directories.Delete_File (Path);
+                  end if;
+                  K := K + 1;
+                  MachO.Merge (Obj, O, 1000 + K, Ok);
+                  if not Ok then
+                     return False;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      return True;
+   end Merge_Global_Instructs;
+
    function Translate
      (Input  : String;
       Output : String;
@@ -694,6 +798,9 @@ package body Pipeline is
             return Write_File (Output, Emit.Text (M, Obj));
          end if;
          M.Write_Code (Obj);
+         if not Merge_Global_Instructs (Unit, Obj) then
+            return False;
+         end if;
          if Stop = Object_File then
             declare
                Ok   : Boolean;

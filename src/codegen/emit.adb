@@ -6511,7 +6511,7 @@ package body Emit is
          Seq   : Natural := 0;
          K     : Natural := 0;
          Out_T : Unbounded_String;
-         Clobbers : array (1 .. 32) of Unbounded_String;
+         Clobbers : array (1 .. 64) of Unbounded_String;
          NC    : Natural := 0;
          Text_Taken : array (0 .. 63) of Boolean := [others => False];
 
@@ -6618,19 +6618,26 @@ package body Emit is
                   end if;
                   Regs (I) := To_Unbounded_String (Tg);
                else
-                  if K > 7 then
-                     Unimplemented (N, "more than eight operands of an"
+                  if K > 25 then
+                     Unimplemented (N, "more than 26 operands of an"
                                     & " instruct block");
                   end if;
                   Regs (I) := To_Unbounded_String
                     (M.Operand_Register (K, Item_Size (I)));
+                  if K >= 16 then
+                     --  callee-saved 레지스터: 블록 앞뒤로 지킨다
+                     NC := NC + 1;
+                     Clobbers (NC) := To_Unbounded_String
+                       (M.Operand_Register (K, 8));
+                  end if;
                   K := K + 1;
                end if;
             end;
          end loop;
          --  명령 텍스트: escape를 풀고 Kurt operand를 레지스터로
          declare
-            J : Natural := Text'First;
+            J        : Natural := Text'First;
+            Inline_N : Natural := 0;
          begin
             while J <= Text'Last loop
                if Text (J) = '\' and then J < Text'Last then
@@ -6645,7 +6652,39 @@ package body Emit is
                      E : Natural := J + 1;
                      Target : Natural := 0;
                   begin
-                     if E <= Text'Last and then Text (E) = '?' then
+                     if E <= Text'Last and then Text (E) = '(' then
+                        --  '(expr): 검사가 접은 값을 십진수로 (§6.12)
+                        declare
+                           Depth : Natural := 0;
+                           Vs    : constant String :=
+                             To_String (Get (Rec.C).Text);
+                           C     : Natural := Vs'First;
+                        begin
+                           loop
+                              exit when E > Text'Last;
+                              if Text (E) = '(' then
+                                 Depth := Depth + 1;
+                              elsif Text (E) = ')' then
+                                 Depth := Depth - 1;
+                                 exit when Depth = 0;
+                              end if;
+                              E := E + 1;
+                           end loop;
+                           Inline_N := Inline_N + 1;
+                           for K in 1 .. Inline_N - 1 loop
+                              while Vs (C) /= ',' loop
+                                 C := C + 1;
+                              end loop;
+                              C := C + 1;
+                           end loop;
+                           while Vs (C) /= ',' loop
+                              Append (Out_T, Vs (C));
+                              C := C + 1;
+                           end loop;
+                           J := E + 1;
+                           goto Next_Char;
+                        end;
+                     elsif E <= Text'Last and then Text (E) = '?' then
                         --  텍스트에서 앞선 피연산자가 쓰지 않은 가장 낮은
                         --  색인 (§6.12)
                         Seq := 0;
@@ -6692,6 +6731,7 @@ package body Emit is
                   Append (Out_T, Text (J));
                   J := J + 1;
                end if;
+               <<Next_Char>>
             end loop;
          end;
          --  in 값을 먼저 프레임에 (제약 절의 차례로, 6.12)

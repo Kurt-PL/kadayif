@@ -1,4 +1,5 @@
 with Declarations;
+with Expressions;
 with Diagnostics;
 with Scanner;
 
@@ -97,6 +98,33 @@ package body Parser is
    end Unimplemented;
 
    function Source return Strip.Stripped is (Src);
+
+   function Parse_Sub_Expression (S : Strip.Stripped) return AST.Node_Id is
+      Saved_Src  : constant Strip.Stripped := Src;
+      Saved_Toks : constant Scanner.Token_Vectors.Vector := Toks;
+      Saved_Cur  : constant Positive := Cur;
+      E          : AST.Node_Id;
+   begin
+      Src := S;
+      Toks := Scanner.Run (S);
+      Cur := 1;
+      begin
+         E := Expressions.Parse_Expression;
+         if Peek /= T_EOF then
+            Fail ("expected ')' after the inline expression operand");
+         end if;
+      exception
+         when Syntax_Error =>
+            Src := Saved_Src;
+            Toks := Saved_Toks;
+            Cur := Saved_Cur;
+            raise;
+      end;
+      Src := Saved_Src;
+      Toks := Saved_Toks;
+      Cur := Saved_Cur;
+      return E;
+   end Parse_Sub_Expression;
 
    function Fresh (Kind : AST.Node_Kind) return AST.Node is
       N : AST.Node;

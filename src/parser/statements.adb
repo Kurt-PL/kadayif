@@ -1,3 +1,4 @@
+with Strip;
 with Diagnostics;
 with Ada.Strings.Unbounded;
 with Declarations;
@@ -65,6 +66,86 @@ package body Statements is
    function Can_Start_Value return Boolean is
      (Peek not in P_Semi | P_RBrace | P_RParen | P_Comma | P_RBracket
                 | K_Else | T_EOF);
+
+   --  instruct 텍스트의 '(expr)를 따로 읽어 N.C(타입 노드 꼴의 목록)에 둔다
+   --  (§6.12, §4.14). 현재 토큰은 그 텍스트다.
+   procedure Read_Inline_Operands (N : in out Node) is
+   begin
+      declare
+         T    : constant Token := Current;
+         Src  : constant Strip.Stripped := Source;
+         Txt  : constant String := Src.Text (T.First .. T.Last);
+         J    : Natural := Txt'First;
+         Hold : Node := Fresh (N_Anon_Type);
+         Es   : Id_Vectors.Vector;
+      begin
+         while J <= Txt'Last loop
+            if Txt (J) = '\' then
+               J := J + 2;
+            elsif Txt (J) = ''' and then J < Txt'Last
+              and then Txt (J + 1) = '('
+              and then (J = Txt'First
+                        or else not Strip.Is_Ident_Char
+                                      (Txt (J - 1)))
+            then
+               declare
+                  Depth : Natural := 0;
+                  K     : Natural := J + 1;
+               begin
+                  loop
+                     exit when K > Txt'Last;
+                     if Txt (K) = '(' then
+                        Depth := Depth + 1;
+                     elsif Txt (K) = ')' then
+                        Depth := Depth - 1;
+                        exit when Depth = 0;
+                     end if;
+                     K := K + 1;
+                  end loop;
+                  if K > Txt'Last then
+                     Fail ("an inline expression operand is not"
+                           & " closed");
+                  end if;
+                  declare
+                     A : constant Positive := J + 2;
+                     B : constant Natural := K - 1;
+                     O : Strip.Origin_Array (1 .. B - A + 1);
+                  begin
+                     for X in A .. B loop
+                        O (X - A + 1) := Src.Origin (X);
+                     end loop;
+                     Es.Append
+                       (Parse_Sub_Expression
+                          ((Source => Src.Source,
+                            Text   => new String'(Txt (A .. B)),
+                            Origin => new Strip.Origin_Array'(O))));
+                  end;
+                  J := K + 1;
+               end;
+            else
+               J := J + 1;
+            end if;
+         end loop;
+         if not Es.Is_Empty then
+            Hold.List := Make_List (Es);
+            N.C := Add (Hold);
+         end if;
+      end;
+   end Read_Inline_Operands;
+
+   function Parse_Global_Instruct return Node_Id is
+      N : Node := Fresh (N_Instruct);
+   begin
+      Advance;
+      if Peek /= T_Instruct_Text then
+         Fail ("expected the instruction text of an instruct block");
+      end if;
+      N.Text := Ada.Strings.Unbounded.To_Unbounded_String (Current_Text);
+      N.Name := Idents.Intern ("global");
+      Read_Inline_Operands (N);
+      Advance;
+      return Add (N);
+   end Parse_Global_Instruct;
 
    function Parse_Block return Node_Id is
       N     : Node := Fresh (N_Block);
@@ -424,6 +505,7 @@ package body Statements is
                end if;
                N.Text := Ada.Strings.Unbounded.To_Unbounded_String
                  (Current_Text);
+               Read_Inline_Operands (N);
                Advance;
                if Skip (K_With) then
                   Expect (P_LBrace);

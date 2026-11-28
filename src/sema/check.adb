@@ -1849,6 +1849,25 @@ package body Check is
          when N_Binary =>
             declare
                A, B : Big_Integer;
+               T    : constant Type_Id := Type_Id (R.Ty);
+
+               --  결과를 그 정수 타입의 값으로 감싼다 (§6.5.1, §6.6)
+               function Wrap (X : Big_Integer) return Big_Integer is
+               begin
+                  if T = No_Type or else not Is_Int (T) then
+                     return X;
+                  end if;
+                  declare
+                     W : constant Natural := 8 * Get (T).Cells;
+                     M : constant Big_Integer := To_Big_Integer (2) ** W;
+                     Y : Big_Integer := X mod M;
+                  begin
+                     if Get (T).Signed and then Y >= M / 2 then
+                        Y := Y - M;
+                     end if;
+                     return Y;
+                  end;
+               end Wrap;
             begin
                if R.Op in P_Plus | P_Minus | P_Star | P_Slash | P_Percent
                  and then Fold (R.A, A) and then Fold (R.B, B)
@@ -1859,11 +1878,94 @@ package body Check is
                      when P_Star  => V := A * B;
                      when others =>
                         if B = 0 then
-                           Error (E, "division by zero");
-                           return False;
+                           V := 0;   --  a / 0 = 0 (§6.5.1)
+                        else
+                           V := (if R.Op = P_Slash then A / B else A rem B);
                         end if;
-                        V := (if R.Op = P_Slash then A / B else A rem B);
                   end case;
+                  V := Wrap (V);
+                  return True;
+               elsif R.Op in P_Shl | P_Shr | P_Amp | P_Pipe | P_Caret
+                 and then Fold (R.A, A) and then Fold (R.B, B)
+                 and then T /= No_Type and then Is_Int (T)
+               then
+                  declare
+                     W  : constant Natural := 8 * Get (T).Cells;
+                     M  : constant Big_Integer := To_Big_Integer (2) ** W;
+                     UA : constant Big_Integer := A mod M;
+                     UB : constant Big_Integer := B mod M;
+                     R2 : Big_Integer := 0;
+                     Bit : Big_Integer := 1;
+                  begin
+                     case R.Op is
+                        when P_Shl | P_Shr =>
+                           --  음수면 반대 방향, W 이상이면 W (§6.6.2)
+                           declare
+                              K : constant Integer :=
+                                (if B > To_Big_Integer (W) then W
+                                 elsif B < -To_Big_Integer (W) then -W
+                                 else To_Integer (B));
+                              Left : constant Boolean :=
+                                (R.Op = P_Shl) = (K >= 0);
+                              N2   : constant Natural := abs K;
+                           begin
+                              if Left then
+                                 V := Wrap (A * To_Big_Integer (2) ** N2);
+                              elsif Get (T).Signed then
+                                 --  산술 자리 옮김: 아래로 내림
+                                 V := A / To_Big_Integer (2) ** N2;
+                                 if A < 0
+                                   and then A mod To_Big_Integer (2) ** N2 /= 0
+                                 then
+                                    V := V - 1;
+                                 end if;
+                              else
+                                 V := UA / To_Big_Integer (2) ** N2;
+                              end if;
+                           end;
+                        when others =>
+                           for I in 1 .. W loop
+                              declare
+                                 X : constant Boolean :=
+                                   (UA / Bit) mod 2 = 1;
+                                 Y : constant Boolean :=
+                                   (UB / Bit) mod 2 = 1;
+                                 Z : constant Boolean :=
+                                   (case R.Op is
+                                      when P_Amp  => X and Y,
+                                      when P_Pipe => X or Y,
+                                      when others => X xor Y);
+                              begin
+                                 if Z then
+                                    R2 := R2 + Bit;
+                                 end if;
+                              end;
+                              Bit := Bit * 2;
+                           end loop;
+                           V := Wrap (R2);
+                     end case;
+                  end;
+                  return True;
+               end if;
+            end;
+         when N_Cast =>
+            --  정수 사이 캐스트는 감싼다 (§6.9.2)
+            declare
+               A : Big_Integer;
+               T : constant Type_Id := Type_Id (R.Ty);
+            begin
+               if not R.Flags (F_Reinterpret) and then T /= No_Type
+                 and then Is_Int (T) and then Fold (R.A, A)
+               then
+                  declare
+                     W : constant Natural := 8 * Get (T).Cells;
+                     M : constant Big_Integer := To_Big_Integer (2) ** W;
+                  begin
+                     V := A mod M;
+                     if Get (T).Signed and then V >= M / 2 then
+                        V := V - M;
+                     end if;
+                  end;
                   return True;
                end if;
             end;
@@ -8520,8 +8622,12 @@ package body Check is
       Positional : Natural := 0;
       Taken_Index : array (0 .. 63) of Boolean := [others => False];
       Next_Seq : Natural := 0;
+      Inline_I : Natural := 0;
+      Values   : Unbounded_String;   --  '(expr)의 값들, 쉼표로
    begin
-      Require_Airside (N, "an inline instruct block");
+      if Idents.Image (R.Name) /= "global" then
+         Require_Airside (N, "an inline instruct block");
+      end if;
       for I in 1 .. R.List.Count loop
          declare
             It   : constant Node_Id := Item (R.List, I);
@@ -8638,8 +8744,42 @@ package body Check is
                   K : Natural := J + 1;
                begin
                   if K <= Text'Last and then Text (K) = '(' then
-                     Unimplemented (N, "inline expression operands of"
-                                    & " instruct blocks (§6.12)");
+                     --  '(expr): 번역 시점의 정수 값을 텍스트에 (§6.12)
+                     declare
+                        Depth : Natural := 0;
+                     begin
+                        loop
+                           exit when K > Text'Last;
+                           if Text (K) = '(' then
+                              Depth := Depth + 1;
+                           elsif Text (K) = ')' then
+                              Depth := Depth - 1;
+                              exit when Depth = 0;
+                           end if;
+                           K := K + 1;
+                        end loop;
+                        K := K + 1;
+                        Inline_I := Inline_I + 1;
+                        if R.C /= No_Node
+                          and then Inline_I <= Get (R.C).List.Count
+                        then
+                           declare
+                              E  : constant Node_Id :=
+                                Item (Get (R.C).List, Inline_I);
+                              ET : constant Type_Id := Check_Expr (E, No_Type);
+                              V  : Big_Integer;
+                           begin
+                              if Kind (ET) /= Ty_Error and then not Is_Int (ET)
+                              then
+                                 Error (E, "an inline expression operand"
+                                        & " needs an integer value (§6.12)");
+                              elsif Kind (ET) /= Ty_Error and then Fold (E, V)
+                              then
+                                 Append (Values, To_String (V) & ",");
+                              end if;
+                           end;
+                        end if;
+                     end;
                   elsif K <= Text'Last and then Text (K) = '?' then
                      if Mode /= 'P' then
                         Error (N, "'? takes a positional constraint, and"
@@ -8684,6 +8824,9 @@ package body Check is
          end loop;
          if Mode = 'P' and then Next_Seq > Positional then
             Error (N, "a '? takes no positional constraint");
+         end if;
+         if R.C /= No_Node then
+            Nodes (Positive (R.C)).Text := Values;
          end if;
       end;
    end Check_Instruct;
@@ -9729,6 +9872,10 @@ package body Check is
    begin
       for I in 1 .. U.List.Count loop
          Set_Context (Item (U.List, I));
+         if Kind (Item (U.List, I)) = N_Instruct then
+            --  전역 instruct 블록 (§4.14)
+            Check_Instruct (Item (U.List, I));
+         end if;
          if Kind (Item (U.List, I)) = N_Impl then
             declare
                Imp : constant Node := Get (Item (U.List, I));

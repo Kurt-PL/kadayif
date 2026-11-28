@@ -168,4 +168,72 @@ package body Host_Asm is
       end;
    end Assemble;
 
+   procedure Assemble_Object
+     (Text : String;
+      Obj  : String;
+      Ok   : out Boolean;
+      Why  : out Unbounded_String)
+   is
+      Src  : constant String := Obj & ".s";
+      Log  : constant String := Obj & ".log";
+      F    : Ada.Text_IO.File_Type;
+      Args : GNAT.OS_Lib.Argument_List :=
+        [new String'("-arch"), new String'("arm64"), new String'(Src),
+         new String'("-o"), new String'(Obj)];
+      Done : Boolean;
+      Code : Integer;
+      Assembler : constant GNAT.OS_Lib.String_Access :=
+        GNAT.OS_Lib.Locate_Exec_On_Path ("as");
+   begin
+      Ok := False;
+      Why := Null_Unbounded_String;
+      if GNAT.OS_Lib."=" (Assembler, null) then
+         Why := To_Unbounded_String ("no assembler of the translation machine"
+                                     & " is found");
+         return;
+      end if;
+      Ada.Text_IO.Create (F, Ada.Text_IO.Out_File, Src);
+      Ada.Text_IO.Put_Line (F, ".text");
+      Ada.Text_IO.Put_Line (F, Text);
+      Ada.Text_IO.Close (F);
+      GNAT.OS_Lib.Spawn (Assembler.all, Args, Log, Done, Code,
+                         Err_To_Out => True);
+      for A of Args loop
+         GNAT.OS_Lib.Free (A);
+      end loop;
+      if not Done or else Code /= 0 then
+         declare
+            L : Ada.Text_IO.File_Type;
+         begin
+            Ada.Text_IO.Open (L, Ada.Text_IO.In_File, Log);
+            while not Ada.Text_IO.End_Of_File (L) loop
+               declare
+                  Line : constant String := Ada.Text_IO.Get_Line (L);
+                  K    : constant Natural :=
+                    Index (To_Unbounded_String (Line), "error: ");
+               begin
+                  if Length (Why) = 0 and then K > 0 then
+                     Why := To_Unbounded_String (Line (K + 7 .. Line'Last));
+                  end if;
+               end;
+            end loop;
+            Ada.Text_IO.Close (L);
+         exception
+            when others => null;
+         end;
+         if Length (Why) = 0 then
+            Why := To_Unbounded_String ("the instruction text does not"
+                                        & " assemble");
+         end if;
+      else
+         Ok := True;
+      end if;
+      if Ada.Directories.Exists (Log) then
+         Ada.Directories.Delete_File (Log);
+      end if;
+      if Ada.Directories.Exists (Src) then
+         Ada.Directories.Delete_File (Src);
+      end if;
+   end Assemble_Object;
+
 end Host_Asm;
