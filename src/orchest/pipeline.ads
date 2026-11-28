@@ -7,6 +7,7 @@ package Pipeline is
    type Stop_After is
      (Analysis,     --  -y: 4단계까지
       Instructions, --  -S: 어셈블리 텍스트
+      Object_File,  --  -c: 오브젝트와 인터페이스 원천 (Output & ".kr")
       Artefact);    --  실행 파일
 
    --  성공하면 True. 실패하면 출력을 남기지 않는다 (§2.8.1).

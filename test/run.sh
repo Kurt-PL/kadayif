@@ -30,5 +30,16 @@ for src in test/cases/*.kr; do
         else echo "FAIL $src: output differs"; diff "$name.expected" "$T/out"; fail=$((fail + 1)); fi
     fi
 done
+# test/multi/NAME/: 여러 파일을 쓰는 시험. build.sh를 사본 디렉터리에서
+# 번역기 경로를 인자로 실행해 표준 출력을 expected와 비교한다.
+KA=$(pwd)/bin/kadayif
+for d in test/multi/*/; do
+    name=$(basename "$d")
+    rm -rf "$T/m_$name"; cp -R "$d" "$T/m_$name"
+    (cd "$T/m_$name" && sh build.sh "$KA") > "$T/out" 2> "$T/err"
+    [ "$1" = --update ] && cp "$T/out" "$d/expected"
+    if cmp -s "$T/out" "$d/expected"; then pass=$((pass + 1))
+    else echo "FAIL $d: output differs"; diff "$d/expected" "$T/out"; cat "$T/err"; fail=$((fail + 1)); fi
+done
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

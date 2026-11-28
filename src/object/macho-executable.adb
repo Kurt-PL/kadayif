@@ -468,10 +468,19 @@ package body MachO.Executable is
                         T : Natural;
                         W : Unsigned_32 := Word_At (Code, R.Offset);
                      begin
-                        if R.Kind in Got_Page21 | Got_Load12 then
+                        if R.Kind in Got_Page21 | Got_Load12
+                          and then not Obj.Symbols (R.Target).Defined
+                        then
                            --  가져온 것의 GOT 칸
                            T := Data_Off
                              + 8 * (Imports.Find_Index (R.Target) - 1);
+                        elsif R.Kind in Got_Page21 | Got_Load12 then
+                           --  다른 오브젝트에서 온 정의: GOT를 거치지 않고
+                           --  ldr를 add로 바꾼다 (GOT relaxation)
+                           T := Addr_Of (R.Target);
+                           if R.Kind = Got_Load12 then
+                              W := 16#9100_0000# or (W and 16#3FF#);
+                           end if;
                         elsif Obj.Symbols (R.Target).Defined then
                            T := Addr_Of (R.Target);
                         else
@@ -484,7 +493,10 @@ package body MachO.Executable is
                            when Page21 | Got_Page21 =>
                               W := E.Patch_Page (W, T / 4096 - P / 4096);
                            when Got_Load12 =>
-                              W := E.Patch_Imm12 (W, (T mod 4096) / 8);
+                              W := E.Patch_Imm12
+                                (W, (if Obj.Symbols (R.Target).Defined
+                                     then T mod 4096
+                                     else (T mod 4096) / 8));
                            when Page_Off12 =>
                               W := E.Patch_Imm12 (W, T mod 4096);
                            when Abs64 =>

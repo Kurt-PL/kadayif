@@ -475,9 +475,23 @@ package body Emit is
          and then Symbols.Get (Symbol_Id (Get (N).Sym)).Kind = Sym_Static);
 
       --  외부 이름이 있으면 그것 (§4.2.2, §4.16)
+      --  pub static은 다른 번역 단위가 #extern으로 가리킬 수 있게 외부
+      --  심볼 ks_이름으로 (KCSS §6.2)
+      function Pub_Static (Sym : Natural) return Boolean is
+        (Symbols.Get (Symbol_Id (Sym)).Decl /= 0
+         and then Get (Node_Id (Symbols.Get (Symbol_Id (Sym)).Decl)).Kind
+                  = N_Static
+         and then Get (Node_Id (Symbols.Get (Symbol_Id (Sym)).Decl)).Flags
+                    (F_Pub)
+         and then not Get (Node_Id (Symbols.Get (Symbol_Id (Sym)).Decl))
+                        .Flags (F_Const));
+
       function Static_Label (Sym : Natural) return String is
         (if Length (Symbols.Get (Symbol_Id (Sym)).Link_Name) > 0
          then Asm_Symbol (To_String (Symbols.Get (Symbol_Id (Sym)).Link_Name))
+         elsif Pub_Static (Sym)
+         then Asm_Symbol ("ks_" & Idents.Image (Symbols.Get
+                                                  (Symbol_Id (Sym)).Name))
          else Data_Label ("kstatic" & Img (Sym)));
 
       --  이름이 가리키는 permanent object: (T impl P)::c에서 T가 열린
@@ -507,7 +521,8 @@ package body Emit is
 
       function Static_Global (Sym : Natural) return Boolean is
         (Sym /= 0
-         and then Length (Symbols.Get (Symbol_Id (Sym)).Link_Name) > 0);
+         and then (Length (Symbols.Get (Symbol_Id (Sym)).Link_Name) > 0
+                   or else Pub_Static (Sym)));
 
       --  번역 시점 평가의 뿌리가 담기는 곳 (§6.11)
       function Root_Label (N : Node_Id) return String is

@@ -18,8 +18,19 @@ package MachO is
    Data_Section  : constant String := ".section __DATA,__data";
    Ptr_Data_Section : constant String := ".section __DATA_CONST,__const";
 
-   --  arm64 MH_OBJECT 파일. 쓸 수 없으면 False.
+   --  arm64 MH_OBJECT 파일 (KCSS -c의 object representation). 쓸 수 없으면
+   --  False.
    function Write_Object (Obj : Sections.Object; Path : String)
                           return Boolean;
+
+   --  Write_Object가 쓴 꼴의 MH_OBJECT를 읽는다. 읽을 수 없으면 False.
+   function Read_Object (Path : String; Obj : out Sections.Object)
+                         return Boolean;
+
+   --  From을 Into 뒤에 붙인다: 섹션은 16셀 정렬로 잇고, 정의된 지역 심볼은
+   --  Unit으로 이름을 가르며, 외부 심볼은 이름으로 잇는다. 같은 외부 심볼을
+   --  둘이 정의하면 진단을 내고 Ok는 거짓.
+   procedure Merge (Into : in out Sections.Object; From : Sections.Object;
+                    Unit : Positive; Ok : out Boolean);
 
 end MachO;

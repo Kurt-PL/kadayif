@@ -2,6 +2,8 @@ with Strip;
 with Ada.Command_Line;
 with Ada.Containers.Vectors;
 with Ada.Directories;
+with Ada.Strings.Fixed;
+with GNAT.OS_Lib;
 with Ada.Strings.Unbounded;
 with Ada.Text_IO;
 with Diagnostics;
@@ -20,10 +22,12 @@ package body CLI is
 
    procedure Usage is
    begin
-      IO.Put_Line ("usage: kadayif [options...] file.kr");
+      IO.Put_Line ("usage: kadayif [options...] pathname...");
+      IO.Put_Line ("  operands: file.kr, file.o, file.o.kr, file.dl");
       IO.Put_Line ("");
       IO.Put_Line ("Options marked * are not implemented yet and fail.");
-      IO.Put_Line ("  -c              *translate to an object representation");
+      IO.Put_Line ("  -c               translate each source to file.o and"
+                   & " file.o.kr");
       IO.Put_Line ("  -y               analyse only, no output");
       IO.Put_Line ("  -S               write instruction output (.s)");
       IO.Put_Line ("  -V               report version");
@@ -50,8 +54,8 @@ package body CLI is
       IO.Put_Line ("  -K version       KPLSS edition: 0.1");
       IO.Put_Line ("  -w name         *toggle a warning");
       IO.Put_Line ("  -v level        *least severity written");
-      IO.Put_Line ("  -F name         *set a flag");
-      IO.Put_Line ("  -U name         *unset a flag");
+      IO.Put_Line ("  -F name          set a flag");
+      IO.Put_Line ("  -U name          unset a flag");
       IO.Put_Line ("  -P prefix=path  *declare a path prefix");
    end Usage;
 
@@ -72,10 +76,12 @@ package body CLI is
    end Legal;
 
    procedure Run is
-      Check_Only, Assembly, Reported : Boolean := False;
+      Check_Only, Assembly, Reported, Compile : Boolean := False;
       Output  : Unbounded_String;
       Inputs  : Natural := 0;
-      Input   : Unbounded_String;
+      --  피연산자 (KCSS §5)와 하위 번역에 그대로 넘길 옵션
+      Sources, Objects, Faces : Libraries.String_Vectors.Vector;
+      Forward : Libraries.String_Vectors.Vector;
       I       : Positive := 1;
       Failed  : Boolean := False;
 
@@ -133,6 +139,7 @@ package body CLI is
                   when 'h' => Usage; Reported := True;
                   when 'o' => Output := To_Unbounded_String (Operand (Arg));
                   when 'T' =>
+                     Forward.Append ("-T" & Target_Name);
                      if Operand (Arg) /= Target_Name then
                         Halt ("unsupported target; supported: "
                               & Target_Name);
@@ -141,7 +148,7 @@ package body CLI is
                      if Operand (Arg) /= "0.1" then
                         Halt ("unsupported KPLSS edition; supported: 0.1");
                      end if;
-                  when 'c' => Unimplemented_Option (Arg, "§4.1");
+                  when 'c' => Compile := True;
                   when 'G' | 'g' | 'd' | 's' =>
                      Unimplemented_Option (Arg, "§4.3");
                   when 'e' =>
@@ -179,8 +186,14 @@ package body CLI is
                      Unimplemented_Option (Arg, "§4.11");
                   when 'F' | 'U' =>
                      --  환경이 주는 flag (KCSS §4.12, §10.8)
-                     Strip.Environment_Flag
-                       (Operand (Arg), Arg (Arg'First + 1) = 'F');
+                     declare
+                        Name : constant String := Operand (Arg);
+                     begin
+                        Strip.Environment_Flag
+                          (Name, Arg (Arg'First + 1) = 'F');
+                        Forward.Append (Arg (Arg'First .. Arg'First + 1)
+                                        & Name);
+                     end;
                   when 'P' =>
                      Unimplemented_Option (Arg, "§4.13");
                   when others =>
@@ -190,7 +203,40 @@ package body CLI is
                Unimplemented_Option ("- ", "§5, standard input");
             else
                Inputs := Inputs + 1;
-               Input := To_Unbounded_String (Arg);
+               declare
+                  function Ends (S : String) return Boolean is
+                    (Arg'Length > S'Length
+                     and then Arg (Arg'Last - S'Length + 1 .. Arg'Last) = S);
+               begin
+                  if (Ends (".o.kr") or else Ends (".sl.kr")
+                      or else Ends (".dl.kr"))
+                    and then not Check_Only
+                  then
+                     --  -y 아래에서는 원천 단위 그대로 (아래 Sub가 그리
+                     --  부른다)
+                     Faces.Append (Arg);
+                  elsif Ends (".kr") then
+                     Sources.Append (Arg);
+                  elsif Ends (".o") then
+                     Objects.Append (Arg);
+                  elsif Ends (".dl") then
+                     --  그 디렉터리에서 name.dl을 찾는 -l name처럼 (§4.9)
+                     Requests.Append
+                       (Request'(To_Unbounded_String
+                                   (Ada.Directories.Base_Name (Arg)),
+                                 Libraries.String_Vectors.To_Vector
+                                   (Ada.Directories.Containing_Directory
+                                      (Ada.Directories.Full_Name (Arg)), 1)));
+                  elsif Ends (".sl") or else Ends (".s") then
+                     Diagnostics.Report
+                       (Diagnostics.Error, "unimplemented: the operand '" & Arg
+                        & "' (static libraries and instruction output,"
+                        & " KCSS §5)");
+                     Failed := True;
+                  else
+                     Halt ("unsupported operand '" & Arg & "'; see -h");
+                  end if;
+               end;
             end if;
          end;
          I := I + 1;
@@ -203,11 +249,6 @@ package body CLI is
          return;
       elsif Inputs = 0 then
          Halt ("no input; see -h");
-      elsif Inputs > 1 then
-         Diagnostics.Report
-           (Diagnostics.Error,
-            "unimplemented: more than one pathname operand (KCSS §5)");
-         Failed := True;
       end if;
       for R of Requests loop
          declare
@@ -224,25 +265,122 @@ package body CLI is
          CL.Set_Exit_Status (CL.Failure);
          return;
       end if;
+      Link.Objects := Objects;
 
       declare
-         Path : constant String := To_String (Input);
-         Base : constant String := Ada.Directories.Base_Name (Path);
          Stop : constant Pipeline.Stop_After :=
            (if Check_Only then Pipeline.Analysis
             elsif Assembly then Pipeline.Instructions
+            elsif Compile then Pipeline.Object_File
             else Pipeline.Artefact);
-         Out_Path : constant String :=
-           (if Length (Output) > 0 then To_String (Output)
-            elsif Stop = Pipeline.Instructions then Base & ".s"
-            else "a.out");
+         Ok   : Boolean := True;
+
+         --  이 번역기를 다시 불러 원천 하나를 번역한다 (번역 단위마다 따로)
+         function Sub (Args : Libraries.String_Vectors.Vector)
+                       return Boolean is
+            use GNAT.OS_Lib;
+            Found : GNAT.OS_Lib.String_Access :=
+              (if Ada.Strings.Fixed.Index (CL.Command_Name, "/") > 0 then null
+               else Locate_Exec_On_Path (CL.Command_Name));
+            Self : constant String :=
+              (if Found = null then CL.Command_Name else Found.all);
+            List : Argument_List
+              (1 .. Natural (Forward.Length) + Natural (Args.Length));
+            K    : Natural := 0;
+            Good : Boolean;
+         begin
+            for F of Forward loop
+               K := K + 1;
+               List (K) := new String'(F);
+            end loop;
+            for A of Args loop
+               K := K + 1;
+               List (K) := new String'(A);
+            end loop;
+            Good := Spawn (Self, List) = 0;
+            for X of List loop
+               Free (X);
+            end loop;
+            Free (Found);
+            return Good;
+         end Sub;
+
+         function Object_Name (Src : String) return String is
+           (Ada.Directories.Base_Name (Src) & ".o");
+
+         function Args (A, B, C, D : String := "")
+                        return Libraries.String_Vectors.Vector is
+            R : Libraries.String_Vectors.Vector;
+            procedure Put (X : String) is
+            begin
+               if X /= "" then
+                  R.Append (X);
+               end if;
+            end Put;
+         begin
+            Put (A);
+            Put (B);
+            Put (C);
+            Put (D);
+            return R;
+         end Args;
       begin
-         if Ada.Directories.Extension (Path) /= "kr" then
-            Diagnostics.Report
-              (Diagnostics.Error,
-               "unimplemented: operands other than file.kr (KCSS §5)");
-            CL.Set_Exit_Status (CL.Failure);
-         elsif not Pipeline.Translate (Path, Out_Path, Stop, Link) then
+         --  인터페이스 원천은 원천 단위로 번역하고 링크하지 않는다 (§5)
+         for F of Faces loop
+            Ok := Sub (Args ("-y", F)) and then Ok;
+         end loop;
+         if Sources.Is_Empty
+           and then (Stop /= Pipeline.Artefact or else Objects.Is_Empty)
+         then
+            if Faces.Is_Empty then
+               Halt ("no source operand; see -h");
+               Ok := False;
+            end if;
+         elsif Stop = Pipeline.Object_File
+           or else (Natural (Sources.Length) > 1
+                    and then Stop /= Pipeline.Artefact)
+         then
+            if Length (Output) > 0 and then Natural (Sources.Length) > 1 then
+               Halt ("-o names one output, but there are several source"
+                     & " operands");
+               Ok := False;
+            elsif Natural (Sources.Length) = 1 then
+               Ok := Ok and then Pipeline.Translate
+                 (Sources.First_Element,
+                  (if Length (Output) > 0 then To_String (Output)
+                   elsif Stop = Pipeline.Object_File
+                   then Object_Name (Sources.First_Element)
+                   elsif Stop = Pipeline.Instructions
+                   then Ada.Directories.Base_Name (Sources.First_Element)
+                        & ".s"
+                   else ""),
+                  Stop, Link);
+            else
+               for S of Sources loop
+                  Ok := Sub (Args ((case Stop is
+                                      when Pipeline.Analysis => "-y",
+                                      when Pipeline.Instructions => "-S",
+                                      when others => "-c"), S)) and then Ok;
+               end loop;
+            end if;
+         else
+            --  링크: 둘째 원천부터는 -c처럼 따로 번역한 오브젝트로. 그
+            --  .o와 .o.kr은 작업 디렉터리에 남는다 (KCSS §3: 남는지는
+            --  정하지 않는다). 첫 원천이 그 인터페이스를 #add할 수 있게
+            --  먼저 번역한다.
+            for K in 2 .. Natural (Sources.Length) loop
+               Ok := Sub (Args ("-c", Sources (K))) and then Ok;
+               Link.Objects.Append (Object_Name (Sources (K)));
+            end loop;
+            if Ok then
+               Ok := Pipeline.Translate
+                 ((if Sources.Is_Empty then "" else Sources.First_Element),
+                  (if Length (Output) > 0 then To_String (Output)
+                   else "a.out"),
+                  Stop, Link);
+            end if;
+         end if;
+         if not Ok then
             CL.Set_Exit_Status (CL.Failure);
          end if;
       end;

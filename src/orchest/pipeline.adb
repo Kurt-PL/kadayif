@@ -24,6 +24,8 @@ with Sections;
 with Source_Map;
 with Strip;
 with Targets;
+with Types;
+with Symbols;
 
 package body Pipeline is
 
@@ -47,7 +49,27 @@ package body Pipeline is
      (Obj : Sections.Object; Output : String; Opts : Linker.Options)
       return Boolean
    is
+      All_Obj : Sections.Object := Obj;
+      Unit    : Positive := 1;
    begin
+      for P of Opts.Objects loop
+         declare
+            O  : Sections.Object;
+            Ok : Boolean;
+         begin
+            if not MachO.Read_Object (P, O) then
+               Diagnostics.Report
+                 (Diagnostics.Error, "cannot read the object representation '"
+                  & P & "'");
+               return False;
+            end if;
+            Unit := Unit + 1;
+            MachO.Merge (All_Obj, O, Unit, Ok);
+            if not Ok then
+               return False;
+            end if;
+         end;
+      end loop;
       --  디버깅용: KURT_KEEP_OBJECT가 가리키는 경로에 오브젝트를 남긴다
       if Ada.Environment_Variables.Exists ("KURT_KEEP_OBJECT")
         and then not MachO.Write_Object
@@ -56,7 +78,7 @@ package body Pipeline is
          Diagnostics.Report (Diagnostics.Warning,
                              "cannot write KURT_KEEP_OBJECT");
       end if;
-      return Linker.Link (Obj, Output, Targets.AArch64_Apple, Opts);
+      return Linker.Link (All_Obj, Output, Targets.AArch64_Apple, Opts);
    end Link;
 
    --  번역 시점 평가 (§6.11): 상수로 접히지 않는 뿌리를 평가하는 도우미를
@@ -280,16 +302,235 @@ package body Pipeline is
       end loop;
    end Load_Imports;
 
+   --  인터페이스 원천 (KPLSS §10.10, KCSS §6.2): pub 서브루틴은 #extern
+   --  블록의 원형으로 (#symbol로 이 오브젝트의 심볼에), pub 타입과 상수는
+   --  그 선언을 다시 적는다. 다시 적을 수 없는 것은 미구현으로 알린다.
+   function Interface_Source
+     (Unit : AST.Node_Id; Id : Source_Map.Source_Id; Stem : String;
+      Ok   : out Boolean) return String
+   is
+      use Ada.Strings.Unbounded;
+      use type AST.Node_Kind;
+      use type AST.Node_Id;
+      use type Types.Type_Kind;
+      Txt   : constant Source_Map.Text_Access := Source_Map.Text (Id);
+      Decls : Unbounded_String;
+      Protos : Unbounded_String;
+      L     : constant AST.List_Id := AST.Nodes (Positive (Unit)).List;
+
+      procedure Refuse (N : AST.Node_Id; What : String) is
+      begin
+         Diagnostics.Unimplemented
+           (AST.Nodes (Positive (N)).Pos,
+            "interface sources of " & What & " (KCSS §6.2)");
+         Ok := False;
+      end Refuse;
+
+      --  항목의 끝: 깊이 0의 ';', 또는 깊이 0으로 돌아오는 '}' 뒤에 with가
+      --  오지 않으면 그 '}'
+      function Item_End (Start : Positive) return Positive is
+         Depth : Natural := 0;
+         K     : Positive := Start;
+      begin
+         while K <= Txt'Last loop
+            case Txt (K) is
+               when '"' =>
+                  K := K + 1;
+                  while K <= Txt'Last and then Txt (K) /= '"' loop
+                     if Txt (K) = '\' then
+                        K := K + 1;
+                     end if;
+                     K := K + 1;
+                  end loop;
+               when '/' =>
+                  if K < Txt'Last and then Txt (K + 1) = '/' then
+                     while Txt (K) /= ASCII.LF loop
+                        K := K + 1;
+                     end loop;
+                  end if;
+               when '(' | '[' | '{' =>
+                  Depth := Depth + 1;
+               when ')' | ']' =>
+                  Depth := Depth - 1;
+               when '}' =>
+                  Depth := Depth - 1;
+                  if Depth = 0 then
+                     declare
+                        J : Positive := K + 1;
+                     begin
+                        while J <= Txt'Last
+                          and then Txt (J) in ' ' | ASCII.HT | ASCII.LF
+                                            | ASCII.CR
+                        loop
+                           J := J + 1;
+                        end loop;
+                        if not (J + 3 <= Txt'Last
+                                and then Txt (J .. J + 3) = "with")
+                        then
+                           return K;
+                        end if;
+                     end;
+                  end if;
+               when ';' =>
+                  if Depth = 0 then
+                     return K;
+                  end if;
+               when others =>
+                  null;
+            end case;
+            K := K + 1;
+         end loop;
+         return Txt'Last;
+      end Item_End;
+
+      function Generic_Sym (N : AST.Node_Id) return Boolean is
+        (AST.Nodes (Positive (N)).Sym /= 0
+         and then not Types.Get
+           (Types.Type_Id (Symbols.Get
+              (Symbols.Symbol_Id (AST.Nodes (Positive (N)).Sym)).Ty))
+           .Generics.Is_Empty);
+      --  impl의 대상이 이 단위의 pub 타입인가 (그 이름의 경로)
+      function Pub_Target (T : AST.Node_Id) return Boolean is
+         TR : constant AST.Node := AST.Nodes (Positive (T));
+      begin
+         if TR.Kind /= AST.N_Path or else TR.List.Count /= 1 then
+            return TR.Kind = AST.N_Path;   --  모르면 보수적으로
+         end if;
+         for J in 1 .. L.Count loop
+            declare
+               X : constant AST.Node := AST.Nodes (Positive (AST.Item (L, J)));
+            begin
+               if X.Kind in AST.N_Struct | AST.N_Enum | AST.N_Contract
+                          | AST.N_Type_Alias
+                 and then Idents."=" (X.Name, AST.Nodes (Positive
+                   (AST.Item (TR.List, 1))).Name)
+               then
+                  return X.Flags (AST.F_Pub);
+               end if;
+            end;
+         end loop;
+         return False;
+      end Pub_Target;
+   begin
+      Ok := True;
+      for I in 1 .. L.Count loop
+         declare
+            N : constant AST.Node_Id := AST.Item (L, I);
+            R : constant AST.Node := AST.Nodes (Positive (N));
+            P : constant Natural := R.Pos.Offset;
+            Pub : constant Boolean := R.Flags (AST.F_Pub);
+         begin
+            if Source_Map."/=" (R.Pos.Source, Id) then
+               null;   --  #add가 더한 항목
+            elsif R.Kind = AST.N_Fn and then Pub then
+               if Generic_Sym (N) then
+                  Refuse (N, "generic subroutines");
+               elsif R.D /= AST.No_Node then
+                  Refuse (N, "variadic definitions");
+               else
+                  declare
+                     S    : constant Symbols.Symbol :=
+                       Symbols.Get (Symbols.Symbol_Id (R.Sym));
+                     Link : constant String :=
+                       (if Length (S.Link_Name) = 0
+                        then "kf_" & Idents.Image (S.Name)
+                        else To_String (S.Link_Name));
+                     B    : constant Natural :=
+                       AST.Nodes (Positive (R.B)).Pos.Offset;
+                  begin
+                     Append (Protos, "    #symbol """ & Link & """ pub "
+                             & Ada.Strings.Fixed.Trim
+                                 (Txt (P .. B - 1), Ada.Strings.Both)
+                             & ";" & ASCII.LF);
+                  end;
+               end if;
+            elsif R.Kind in AST.N_Struct | AST.N_Enum | AST.N_Contract
+                          | AST.N_Type_Alias
+              and then Pub
+            then
+               if R.Kind = AST.N_Type_Alias and then R.P /= AST.No_Node then
+                  Refuse (N, "generic declarations");
+               elsif R.Kind /= AST.N_Type_Alias and then R.Sym /= 0
+                 and then Types.Kind (Types.Type_Id (Symbols.Get
+                   (Symbols.Symbol_Id (R.Sym)).Ty)) = Types.Ty_Composite
+                 and then not Types.Composites
+                   (Types.Get (Types.Type_Id (Symbols.Get
+                      (Symbols.Symbol_Id (R.Sym)).Ty)).Composite)
+                   .Generics.Is_Empty
+               then
+                  Refuse (N, "generic declarations");
+               else
+                  Append (Decls, "pub " & Txt (P .. Item_End (P)) & ASCII.LF);
+               end if;
+            elsif R.Kind = AST.N_Static and then Pub then
+               if R.Flags (AST.F_Const) then
+                  Append (Decls, "pub " & Txt (P .. Item_End (P)) & ASCII.LF);
+               else
+                  declare
+                     E : Positive := P;
+                  begin
+                     while Txt (E) /= '=' and then Txt (E) /= ';' loop
+                        E := E + 1;
+                     end loop;
+                     Append (Protos, "    #symbol ""ks_"
+                             & Idents.Image (R.Name) & """ pub "
+                             & Ada.Strings.Fixed.Trim
+                                 (Txt (P .. E - 1), Ada.Strings.Both)
+                             & ";" & ASCII.LF);
+                  end;
+               end if;
+            elsif R.Kind = AST.N_Extern and then Pub then
+               Append (Decls, "#extern pub " & Txt (P .. Item_End (P))
+                       & ASCII.LF);
+            elsif R.Kind = AST.N_Protocol and then Pub then
+               Refuse (N, "protocols");
+            elsif R.Kind in AST.N_Module | AST.N_Use | AST.N_Add and then Pub
+            then
+               Refuse (N, "re-exported namespaces");
+            elsif R.Kind = AST.N_Impl then
+               --  pub 타입의 implantation은 그 타입을 쓰는 쪽에 필요하다
+               declare
+                  Has_Pub : Boolean := False;
+               begin
+                  for J in 1 .. R.List.Count loop
+                     if AST.Nodes (Positive (AST.Item (R.List, J))).Flags
+                          (AST.F_Pub)
+                     then
+                        Has_Pub := True;
+                     end if;
+                  end loop;
+                  if Has_Pub or else Pub_Target (R.A) then
+                     Refuse (N, "implantations for pub types");
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      return "// interface source of " & Stem & ".kr (kadayif -c, KCSS §6.2)"
+        & ASCII.LF & To_String (Decls)
+        & "#extern pub " & Stem & " {" & ASCII.LF & To_String (Protos)
+        & "}" & ASCII.LF;
+   end Interface_Source;
+
    function Translate
      (Input  : String;
       Output : String;
       Stop   : Stop_After;
       Link   : Linker.Options) return Boolean
    is
-      Id   : constant Source_Map.Source_Id := Source_Map.Load (Input);
+      Id   : constant Source_Map.Source_Id :=
+        (if Input = "" then Source_Map.No_Source
+         else Source_Map.Load (Input));
       Unit : AST.Node_Id;
    begin
-      if Id = Source_Map.No_Source then
+      if Input = "" then
+         --  원천 없이 오브젝트만 링크한다
+         declare
+            Empty : Sections.Object;
+         begin
+            return Pipeline.Link (Empty, Output, Link);
+         end;
+      elsif Id = Source_Map.No_Source then
          Diagnostics.Report (Diagnostics.Halt, "cannot read '" & Input & "'");
          return False;
       end if;
@@ -407,6 +648,23 @@ package body Pipeline is
             return Write_File (Output, Emit.Text (M, Obj));
          end if;
          M.Write_Code (Obj);
+         if Stop = Object_File then
+            declare
+               Ok   : Boolean;
+               Stem : constant String :=
+                 Ada.Directories.Base_Name (Output);
+               Text : constant String := Interface_Source (Unit, Id, Stem, Ok);
+            begin
+               if not Ok then
+                  return False;
+               elsif not MachO.Write_Object (Obj, Output) then
+                  Diagnostics.Report
+                    (Diagnostics.Halt, "cannot write '" & Output & "'");
+                  return False;
+               end if;
+               return Write_File (Output & ".kr", Text);
+            end;
+         end if;
          return Pipeline.Link (Obj, Output, Link);
       end;
    end Translate;

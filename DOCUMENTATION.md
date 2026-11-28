@@ -148,4 +148,12 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
   - flag 식은 `!` > `and` > `xor` > `or` 순으로 묶이고, 이항 연산자는 왼쪽부터 결합합니다.
   - 환경 flag: `-F name`과 `-U name`(KCSS §4.12)을 적은 차례대로 적용해, 원천 단위마다 첫 줄 앞의 `#flag`/`#unflag`처럼 둡니다.
   - §10.9의 제약(지시어는 줄의 첫 요소, block branch 지시어 뒤에 다른 문자가 없을 것, 짝 없는 `#flag_endif`·`#flag_else`, `#flag_else` 뒤의 `#flag_else_if`, `#`로 끝난 마지막 line branch, 닫히지 않은 block chain)을 진단합니다.
+- 분리 번역 `-c` (KCSS §4.1, §5, §6.2):
+  - `kadayif -c file.kr`는 `file.o`(arm64 MH_OBJECT: __text, __TEXT,__const, __data, __DATA,__const의 네 섹션과 재배치)와 인터페이스 원천 `file.o.kr`을 작업 디렉터리에 씁니다. `-o x`면 `x`와 `x.kr`입니다.
+  - 인터페이스 원천: pub 서브루틴과 pub static은 `#extern pub <file> { #symbol "…" pub fn …; }`의 원형으로 씁니다(§10.5대로 airside). pub 타입·상수·`#extern`은 그 선언을 다시 적습니다. pub static은 외부 심볼 `ks_이름`이 됩니다.
+    - 미구현으로 알리는 것: 제네릭 선언(KCSS는 `#add pub`으로 다시 내보내라고 합니다), pub 타입의 implantation, protocol, 재수출 이름공간(`pub` module·use·#add), 가변 정의.
+  - 피연산자: `file.kr`, `file.o`, `file.o.kr`(원천 단위로 번역하고 링크하지 않습니다), `file.dl`(그 디렉터리의 `-l`처럼). `.sl`과 `.s`는 미구현입니다.
+    - 원천이 여럿이면 둘째부터 이 번역기를 다시 불러 `-c`로 번역합니다(번역 단위마다 프로세스 하나). 그 `.o`와 `.o.kr`은 작업 디렉터리에 남고, 첫 원천은 그 뒤에 번역합니다.
+  - 링크: 오브젝트를 읽어 섹션을 16셀 정렬로 잇습니다. 정의된 지역 심볼은 단위마다 이름을 가르고, 외부 심볼은 이름으로 잇습니다(같은 외부 심볼을 둘이 정의하면 오류). 다른 오브젝트에 정의된 것을 GOT로 읽는 참조는 실행 파일을 쓸 때 직접 참조로 바꿉니다(`ldr` → `add`).
+  - 기존 실행 시험 83개를 `-c` 뒤 오브젝트 링크로 다시 돌려 보니 78개가 같았고, 5개는 위의 인터페이스 미구현으로 거부했습니다. `test/multi/`는 여러 파일 시험입니다(`build.sh`).
 
