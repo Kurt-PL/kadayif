@@ -585,17 +585,28 @@ package body Pipeline is
                        Loaded, Extra);
          --  binary128·binary256을 쓰면 그 연산을 Kurt로 쓴 런타임 단위를
          --  함께 번역한다 (실행 파일 옆의 ../runtime)
-         for Fmt in 1 .. 2 loop
+         --  64비트를 넘는 정수를 쓰면 그 포화·확장 연산과 부동소수점 변환의
+         --  런타임 단위도 (kwide.kr)
+         for Fmt in 1 .. 3 loop
             declare
                Q : constant Idents.Ident :=
-                 Idents.Intern (if Fmt = 1 then "fe15s112" else "fe19s236");
+                 Idents.Intern (case Fmt is
+                                   when 1 => "fe15s112",
+                                   when 2 => "fe19s236",
+                                   when others => "ui16");
                File : constant String :=
-                 (if Fmt = 1 then "kfloat128.kr" else "kfloat256.kr");
+                 (case Fmt is
+                     when 1 => "kfloat128.kr",
+                     when 2 => "kfloat256.kr",
+                     when others => "kwide.kr");
                Uses : Boolean := False;
             begin
                for N of AST.Nodes loop
                   if AST."=" (N.Kind, AST.N_Segment)
-                    and then Idents."=" (N.Name, Q)
+                    and then (Idents."=" (N.Name, Q)
+                              or else (Fmt = 3
+                                       and then Idents.Image (N.Name)
+                                                in "si16" | "ui32" | "si32"))
                   then
                      Uses := True;
                   end if;

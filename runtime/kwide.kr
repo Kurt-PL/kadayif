@@ -1,0 +1,223 @@
+// 128·256비트 정수 (§5.3.2)의 포화 연산(§6.5.2), 확장 연산(§6.5.3), 부동소수점
+// 변환(§6.9.3, §6.9.4). pipeline이 ui16·si16·ui32·si32를 쓰는 번역 단위에 더한다.
+// tools/genwide.py의 출력이다: 손으로 고치지 말고 생성기를 고칠 것.
+
+fn kw_mul8(a: ui8, b: ui8) -> ui16 { let .{ l, h } = a *@ b; return ((h as ui16) << 64) | (l as ui16); }
+fn kw_wmul_u16(a: ui16, b: ui16) -> .{ui16, ui16} {
+    let a0 = a as ui8;
+    let a1 = (a >> 64) as ui8;
+    let b0 = b as ui8;
+    let b1 = (b >> 64) as ui8;
+    let mut lo = kw_mul8(a0, b0);
+    let mut hi = kw_mul8(a1, b1);
+    let m1 = kw_mul8(a0, b1);
+    let m2 = kw_mul8(a1, b0);
+    let t1 = lo + (m1 << 64);
+    hi = hi + (m1 >> 64) + (if t1 < lo then 1~ui16 else 0);
+    lo = t1;
+    let t2 = lo + (m2 << 64);
+    hi = hi + (m2 >> 64) + (if t2 < lo then 1~ui16 else 0);
+    lo = t2;
+    return .{ lo, hi };
+}
+fn kw_mul16w(a: ui16, b: ui16) -> ui32 {
+    let .{ l, h } = kw_wmul_u16(a, b);
+    return ((h as ui32) << 128) | (l as ui32);
+}
+fn kw_wmul_s16(a: si16, b: si16) -> .{si16, si16} {
+    let .{ lo, hi } = kw_wmul_u16(a as ui16, b as ui16);
+    let mut h = hi;
+    if a < 0 { h = h - (b as ui16); }
+    if b < 0 { h = h - (a as ui16); }
+    return .{ lo as si16, h as si16 };
+}
+fn kw_wadd_u16(a: ui16, b: ui16) -> .{ui16, ui16} {
+    let lo = a + b;
+    return .{ lo, if lo < a then 1~ui16 else 0 };
+}
+fn kw_wadd_s16(a: si16, b: si16) -> .{si16, si16} {
+    let lo = (a as ui16) + (b as ui16);
+    let c = if lo < (a as ui16) then 1~si16 else 0;
+    return .{ lo as si16, (a >> 127) + (b >> 127) + c };
+}
+fn kw_max_s16() -> si16 { return ((1~ui16 << 127) - 1) as si16; }
+fn kw_min_s16() -> si16 { return (1~ui16 << 127) as si16; }
+fn kw_sadd_u16(a: ui16, b: ui16) -> ui16 { let s = a + b; return if s < a then !0~ui16 else s; }
+fn kw_ssub_u16(a: ui16, b: ui16) -> ui16 { return if b > a then 0~ui16 else a - b; }
+fn kw_smul_u16(a: ui16, b: ui16) -> ui16 {
+    let .{ lo, hi } = kw_wmul_u16(a, b);
+    return if hi != 0 then !0~ui16 else lo;
+}
+fn kw_sdiv_u16(a: ui16, b: ui16) -> ui16 { return if b == 0 then 0~ui16 else a / b; }
+fn kw_sadd_s16(a: si16, b: si16) -> si16 {
+    let s = ((a as ui16) + (b as ui16)) as si16;
+    if (a ^ b) >= 0 and (s ^ a) < 0 {
+        return if a >= 0 then kw_max_s16() else kw_min_s16();
+    }
+    return s;
+}
+fn kw_ssub_s16(a: si16, b: si16) -> si16 {
+    let s = ((a as ui16) - (b as ui16)) as si16;
+    if (a ^ b) < 0 and (s ^ a) < 0 {
+        return if a >= 0 then kw_max_s16() else kw_min_s16();
+    }
+    return s;
+}
+fn kw_smul_s16(a: si16, b: si16) -> si16 {
+    let .{ lo, hi } = kw_wmul_s16(a, b);
+    if hi != (lo >> 127) {
+        return if hi < 0 then kw_min_s16() else kw_max_s16();
+    }
+    return lo;
+}
+fn kw_sdiv_s16(a: si16, b: si16) -> si16 {
+    if b == 0 { return 0; }
+    if a == kw_min_s16() and b == -1 { return kw_max_s16(); }
+    return a / b;
+}
+fn kw_wmul_u32(a: ui32, b: ui32) -> .{ui32, ui32} {
+    let a0 = a as ui16;
+    let a1 = (a >> 128) as ui16;
+    let b0 = b as ui16;
+    let b1 = (b >> 128) as ui16;
+    let mut lo = kw_mul16w(a0, b0);
+    let mut hi = kw_mul16w(a1, b1);
+    let m1 = kw_mul16w(a0, b1);
+    let m2 = kw_mul16w(a1, b0);
+    let t1 = lo + (m1 << 128);
+    hi = hi + (m1 >> 128) + (if t1 < lo then 1~ui32 else 0);
+    lo = t1;
+    let t2 = lo + (m2 << 128);
+    hi = hi + (m2 >> 128) + (if t2 < lo then 1~ui32 else 0);
+    lo = t2;
+    return .{ lo, hi };
+}
+fn kw_wmul_s32(a: si32, b: si32) -> .{si32, si32} {
+    let .{ lo, hi } = kw_wmul_u32(a as ui32, b as ui32);
+    let mut h = hi;
+    if a < 0 { h = h - (b as ui32); }
+    if b < 0 { h = h - (a as ui32); }
+    return .{ lo as si32, h as si32 };
+}
+fn kw_wadd_u32(a: ui32, b: ui32) -> .{ui32, ui32} {
+    let lo = a + b;
+    return .{ lo, if lo < a then 1~ui32 else 0 };
+}
+fn kw_wadd_s32(a: si32, b: si32) -> .{si32, si32} {
+    let lo = (a as ui32) + (b as ui32);
+    let c = if lo < (a as ui32) then 1~si32 else 0;
+    return .{ lo as si32, (a >> 255) + (b >> 255) + c };
+}
+fn kw_max_s32() -> si32 { return ((1~ui32 << 255) - 1) as si32; }
+fn kw_min_s32() -> si32 { return (1~ui32 << 255) as si32; }
+fn kw_sadd_u32(a: ui32, b: ui32) -> ui32 { let s = a + b; return if s < a then !0~ui32 else s; }
+fn kw_ssub_u32(a: ui32, b: ui32) -> ui32 { return if b > a then 0~ui32 else a - b; }
+fn kw_smul_u32(a: ui32, b: ui32) -> ui32 {
+    let .{ lo, hi } = kw_wmul_u32(a, b);
+    return if hi != 0 then !0~ui32 else lo;
+}
+fn kw_sdiv_u32(a: ui32, b: ui32) -> ui32 { return if b == 0 then 0~ui32 else a / b; }
+fn kw_sadd_s32(a: si32, b: si32) -> si32 {
+    let s = ((a as ui32) + (b as ui32)) as si32;
+    if (a ^ b) >= 0 and (s ^ a) < 0 {
+        return if a >= 0 then kw_max_s32() else kw_min_s32();
+    }
+    return s;
+}
+fn kw_ssub_s32(a: si32, b: si32) -> si32 {
+    let s = ((a as ui32) - (b as ui32)) as si32;
+    if (a ^ b) < 0 and (s ^ a) < 0 {
+        return if a >= 0 then kw_max_s32() else kw_min_s32();
+    }
+    return s;
+}
+fn kw_smul_s32(a: si32, b: si32) -> si32 {
+    let .{ lo, hi } = kw_wmul_s32(a, b);
+    if hi != (lo >> 255) {
+        return if hi < 0 then kw_min_s32() else kw_max_s32();
+    }
+    return lo;
+}
+fn kw_sdiv_s32(a: si32, b: si32) -> si32 {
+    if b == 0 { return 0; }
+    if a == kw_min_s32() and b == -1 { return kw_max_s32(); }
+    return a / b;
+}
+// 정수 → 부동소수점 (§6.9.3): 크기 mag, 부호 neg를 지수 te, 유효숫자 ts 비트의
+// 형식으로 한 번만 반올림 (RNE). 결과는 그 형식의 비트.
+fn kw_to_float(mag: ui32, neg: ui1, te4: ui4, ts4: ui4) -> ui8 {
+    let te = te4 as ui8;
+    let ts = ts4 as ui8;
+    let sign = (neg as ui8) << (te + ts);
+    if mag == 0 { return sign; }
+    let mut l: ui32 = 0;
+    let mut x = mag;
+    while x != 0 { x = x >> 1; l = l + 1; }
+    let bias = ((1~ui8 << (te - 1)) - 1) as ui32;
+    let t1 = (ts as ui32) + 1;
+    let mut e = l - 1;
+    let mut m: ui32 = 0;
+    if l <= t1 {
+        m = mag << (t1 - l);
+    } else {
+        let sh = l - t1;
+        m = mag >> sh;
+        let rem = mag & ((1~ui32 << sh) - 1);
+        let half = 1~ui32 << (sh - 1);
+        if rem > half or (rem == half and (m & 1) == 1) { m = m + 1; }
+        if m == (1~ui32 << t1) { m = m >> 1; e = e + 1; }
+    }
+    if e > bias {
+        return sign | (((1~ui8 << te) - 1) << ts);
+    }
+    return sign | (((e + bias) as ui8) << ts) | ((m as ui8) - (1~ui8 << ts));
+}
+// 부동소수점 → 정수 (§6.9.4): 0 쪽으로 자르고, 넘치면 포화, NaN은 0.
+// 결과는 bits 비트 정수의 2의 보수 비트 (ui32 아래쪽).
+fn kw_from_float(f: ui8, te4: ui4, ts4: ui4, bits4: ui4, signed: ui1) -> ui32 {
+    let te = te4 as ui8;
+    let ts = ts4 as ui8;
+    let bits = bits4 as ui32;
+    let neg = ((f >> (te + ts)) & 1) as ui1;
+    let ef = ((f >> ts) & ((1~ui8 << te) - 1)) as ui32;
+    let frac = (f & ((1~ui8 << ts) - 1)) as ui32;
+    let emax = ((1~ui8 << te) - 1) as ui32;
+    let bias = ((1~ui8 << (te - 1)) - 1) as ui32;
+    let t = ts as ui32;
+    let maxu: ui32 = if signed == 1 then (1~ui32 << (bits - 1)) - 1
+                     else if bits == 256 then !0~ui32 else (1~ui32 << bits) - 1;
+    let minmag: ui32 = if signed == 1 then 1~ui32 << (bits - 1) else 0;
+    if ef == emax {
+        if frac != 0 { return 0; }
+        return if neg == 1 then 0~ui32 - minmag else maxu;
+    }
+    if ef < bias { return 0; }   // |f| < 1, 부정규 포함
+    let e = ef - bias;
+    let m = frac | (1~ui32 << t);
+    let mut mag: ui32 = 0;
+    let mut over: ui1 = 0;
+    if e >= t {
+        if e - t >= 256 or (m << (e - t)) >> (e - t) != m { over = 1; }
+        else { mag = m << (e - t); }
+    } else {
+        mag = m >> (t - e);
+    }
+    if neg == 1 {
+        if over == 1 or mag > minmag { return 0~ui32 - minmag; }
+        return 0~ui32 - mag;
+    }
+    if over == 1 or mag > maxu { return maxu; }
+    return mag;
+}
+fn kw_u16_to_f(v: ui16, te: ui4, ts: ui4) -> ui8 { return kw_to_float(v as ui32, 0, te, ts); }
+fn kw_s16_to_f(v: si16, te: ui4, ts: ui4) -> ui8 {
+    return if v < 0 then kw_to_float(0~ui32 - ((v as si32) as ui32), 1, te, ts)
+           else kw_to_float(v as ui32, 0, te, ts);
+}
+fn kw_u32_to_f(v: ui32, te: ui4, ts: ui4) -> ui8 { return kw_to_float(v, 0, te, ts); }
+fn kw_s32_to_f(v: si32, te: ui4, ts: ui4) -> ui8 {
+    return if v < 0 then kw_to_float(0~ui32 - (v as ui32), 1, te, ts)
+           else kw_to_float(v as ui32, 0, te, ts);
+}
+fn kw_f_to_16(f: ui8, te: ui4, ts: ui4, signed: ui1) -> ui16 { return kw_from_float(f, te, ts, 128, signed) as ui16; }
+fn kw_f_to_32(f: ui8, te: ui4, ts: ui4, signed: ui1) -> ui32 { return kw_from_float(f, te, ts, 256, signed); }

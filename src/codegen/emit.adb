@@ -249,6 +249,8 @@ package body Emit is
    Drop_Temps   : Slot_Maps.Map;  --  버리는 스칼라 값을 소멸할 자리
    --  소멸자가 있는 임시값을 맞추는 구성 (§8.7): 그 값을 담는 숨은 바인딩
    Scrut_Syms   : Slot_Maps.Map;
+   --  넓은 정수의 복합 대입 가운데 따로 계산하는 것: 대입 → 그 이항식
+   Compound_Bins : Slot_Maps.Map;
    Ret_Slot     : Natural := 0;   --  소멸하는 동안 반환값을 둘 곳
    Raw_Target   : Node_Id := No_Node;
    Callee_Slots : Slot_Maps.Map;  --  포인터를 거친 호출의 피호출 값
@@ -658,6 +660,24 @@ package body Emit is
          return I <= Natural (Ps.Length) and then Types.Is_Open (Ps (I));
       end Lowered_By_Reference;
 
+      function Base_Op (Op : Token_Kind) return Token_Kind is
+        (case Op is
+           when P_Plus_Eq       => P_Plus,
+           when P_Minus_Eq      => P_Minus,
+           when P_Star_Eq       => P_Star,
+           when P_Slash_Eq      => P_Slash,
+           when P_Percent_Eq    => P_Percent,
+           when P_Amp_Eq        => P_Amp,
+           when P_Pipe_Eq       => P_Pipe,
+           when P_Caret_Eq      => P_Caret,
+           when P_Shl_Eq        => P_Shl,
+           when P_Shr_Eq        => P_Shr,
+           when P_Plus_Pipe_Eq  => P_Plus_Pipe,
+           when P_Minus_Pipe_Eq => P_Minus_Pipe,
+           when P_Star_Pipe_Eq  => P_Star_Pipe,
+           when P_Slash_Pipe_Eq => P_Slash_Pipe,
+           when others          => Op);
+
       --  소멸자가 있는 임시값을 맞추면 그 값을 숨은 바인딩에 둔다: 갈래가
       --  가져가거나, 구성을 떠날 때(return·break 포함) 소멸한다 (§8.7)
       procedure Hidden_Scrutinee (E : Node_Id) is
@@ -799,6 +819,25 @@ package body Emit is
                   then
                      Node_Temps.Include (N, Object_Slot (Type_Of (R.A)));
                      Wide_Scratch.Include (N, Object_Slot (Type_Of (R.A)));
+                     if Base_Op (R.Op) not in P_Plus | P_Minus | P_Star
+                                             | P_Slash | P_Percent | P_Amp
+                                             | P_Pipe | P_Caret
+                     then
+                        --  a op= b를 a op b로 계산해 옮긴다
+                        declare
+                           B : Node := R;
+                           X : Node_Id;
+                        begin
+                           B.Kind := N_Binary;
+                           B.Op := Base_Op (R.Op);
+                           B.Ty := Get (R.A).Ty;
+                           X := Add (B);
+                           Compound_Bins.Include (N, Natural (X));
+                           Node_Temps.Include (X, Object_Slot (Type_Of (R.A)));
+                           Wide_Scratch.Include
+                             (X, Object_Slot (Type_Of (R.A)));
+                        end;
+                     end if;
                   end if;
                when N_Binary =>
                   if R.A /= No_Node and then Kind (Type_Of (R.A)) = Ty_Int
@@ -1394,23 +1433,6 @@ package body Emit is
       end Convert;
 
       --  대입 연산자의 연산
-      function Base_Op (Op : Token_Kind) return Token_Kind is
-        (case Op is
-           when P_Plus_Eq       => P_Plus,
-           when P_Minus_Eq      => P_Minus,
-           when P_Star_Eq       => P_Star,
-           when P_Slash_Eq      => P_Slash,
-           when P_Percent_Eq    => P_Percent,
-           when P_Amp_Eq        => P_Amp,
-           when P_Pipe_Eq       => P_Pipe,
-           when P_Caret_Eq      => P_Caret,
-           when P_Shl_Eq        => P_Shl,
-           when P_Shr_Eq        => P_Shr,
-           when P_Plus_Pipe_Eq  => P_Plus_Pipe,
-           when P_Minus_Pipe_Eq => P_Minus_Pipe,
-           when P_Star_Pipe_Eq  => P_Star_Pipe,
-           when P_Slash_Pipe_Eq => P_Slash_Pipe,
-           when others          => Op);
 
       function Frem_Label (T : Type_Id) return String is
         ("kfrem_" & Img (Types.Get (T).Exp_Bits) & "_"
@@ -5031,6 +5053,11 @@ package body Emit is
       end Wide_Call;
 
       --  넓은 정수의 이항 연산 (§6.5, §6.6, §6.7)
+      --  kwide.kr의 서브루틴으로 (포화·확장 연산, 부동소수점 변환)
+      procedure Wide_Runtime_Binary (N : Node_Id; R : Temp; Name : String;
+                                     T, RT : Type_Id);
+      procedure Wide_Float_Cast (N : Node_Id; R : Temp);
+
       procedure Wide_Binary (N : Node_Id; R : Temp) is
          Rec : constant Node := Get (N);
          T   : constant Type_Id := Type_Of (Rec.A);
@@ -5059,6 +5086,21 @@ package body Emit is
                Wide_Call ((if Sg then W_Div_S else W_Div_U), T, R,
                           Wide_Scratch (N), Node_Temps (N));
                Frame_Addr (R, Node_Temps (N));
+            when P_Plus_Pipe | P_Minus_Pipe | P_Star_Pipe | P_Slash_Pipe
+               | P_Plus_At | P_Star_At =>
+               --  포화 (§6.5.2)·확장 (§6.5.3): kwide.kr
+               Wide_Runtime_Binary
+                 (N, R,
+                  "kw_" & (case Op is
+                             when P_Plus_Pipe  => "sadd",
+                             when P_Minus_Pipe => "ssub",
+                             when P_Star_Pipe  => "smul",
+                             when P_Slash_Pipe => "sdiv",
+                             when P_Plus_At    => "wadd",
+                             when others       => "wmul")
+                  & "_" & (if Sg then "s" else "u")
+                  & Img (Types.Get (T).Cells),
+                  T, Type_Of (N));
             when P_Eq_Eq | P_Ne | P_Lt | P_Gt | P_Le | P_Ge =>
                Wide_Call ((if Sg then W_Cmp_S else W_Cmp_U), T, R, 0);
                M.Load_Immediate (R + 1, 0);
@@ -5426,6 +5468,58 @@ package body Emit is
          Restore_Below (R);
       end Quad_Cast;
 
+      procedure Wide_Runtime_Binary (N : Node_Id; R : Temp; Name : String;
+                                     T, RT : Type_Id) is
+         K : Natural := 0;
+      begin
+         --  피연산자의 주소는 R, R + 1에 있다
+         Check_Temp (N, R + 2);
+         Save_Below (R);
+         Put_Wide (T, R, K, R + 2);
+         Put_Wide (T, R + 1, K, R + 2);
+         Result_Wide (RT, N, R);
+         Call_Runtime (Name, N);
+         Take_Wide (RT, N, R);
+         Restore_Below (R);
+      end Wide_Runtime_Binary;
+
+      --  64비트를 넘는 정수와 64비트 이하 부동소수점 사이 (§6.9.3, §6.9.4)
+      procedure Wide_Float_Cast (N : Node_Id; R : Temp) is
+         Rec : constant Node := Get (N);
+         S   : constant Type_Id := Type_Of (Rec.A);
+         T   : constant Type_Id := Type_Of (N);
+         K   : Natural := 0;
+         procedure Imm_Arg (V : Natural) is
+         begin
+            M.Load_Immediate (R + 1, Interfaces.Unsigned_64 (V));
+            M.Move_To_Argument (K, R + 1);
+            K := K + 1;
+         end Imm_Arg;
+      begin
+         Check_Temp (N, R + 2);
+         Value (Rec.A, R);
+         Save_Below (R);
+         if Is_Wide (S) then
+            Put_Wide (S, R, K, R + 1);
+            Imm_Arg (Types.Get (T).Exp_Bits);
+            Imm_Arg (Types.Get (T).Sig_Bits);
+            Call_Runtime ("kw_" & (if Types.Get (S).Signed then "s" else "u")
+                          & Img (Types.Get (S).Cells) & "_to_f", N);
+            M.Move_From_Result (R);
+            M.Normalize (R, (Types.Get (T).Cells, False));
+         else
+            M.Move_To_Argument (0, R);
+            K := 1;
+            Imm_Arg (Types.Get (S).Exp_Bits);
+            Imm_Arg (Types.Get (S).Sig_Bits);
+            Imm_Arg ((if Types.Get (T).Signed then 1 else 0));
+            Result_Wide (T, N, R + 1);
+            Call_Runtime ("kw_f_to_" & Img (Types.Get (T).Cells), N);
+            Take_Wide (T, N, R);
+         end if;
+         Restore_Below (R);
+      end Wide_Float_Cast;
+
       --  다형 본문의 수 연산 (§9.5.2): 산술 디스크립터로 수 타입을 가려 그
       --  타입의 연산을 하는 보조 루틴 kpoly_N을 부른다. (x0 결과 자리,
       --  x1·x2 피연산자의 자리, x3 산술 디스크립터). 비교는 x0에 0/1.
@@ -5725,10 +5819,10 @@ package body Emit is
            and then (Is_Wide (T) or else Is_Wide (Type_Of (Rec.A)))
          then
             if Is_Float (T) or else Is_Float (Type_Of (Rec.A)) then
-               Unimplemented (N, "conversions between floating radix point"
-                              & " numbers and integers wider than 64 bits");
+               Wide_Float_Cast (N, R);
+            else
+               Wide_Cast (N, R);
             end if;
-            Wide_Cast (N, R);
             return;
          end if;
          if Rec.Kind = N_Unary and then Rec.Op = P_Star
@@ -6618,12 +6712,30 @@ package body Emit is
          end loop;
       end Gen_Instruct;
 
+      function Simple_Place (E : Node_Id) return Boolean is
+        (case Kind (E) is
+            when N_Name  => True,
+            when N_Field => Simple_Place (Get (E).A),
+            when N_Unary => Get (E).Op = P_Star
+                            and then Kind (Get (E).A) = N_Name,
+            when others  => False);
+
       procedure Assign (N : Node_Id) is
          Rec   : constant Node := Get (N);
          Place : constant Node := Get (Rec.A);
          T     : constant Type_Id := Type_Of (Rec.A);
       begin
-         if Is_Wide (T) and then Rec.Op /= P_Eq then
+         if Compound_Bins.Contains (N) then
+            --  a op= b: 앞 피연산자를 두 번 읽으므로 부작용 없는 자리만
+            if not Simple_Place (Rec.A) then
+               Unimplemented (N, "'" & Spelling (Rec.Op) & "' through this"
+                              & " place on integers wider than 64 bits");
+            end if;
+            Value (Node_Id (Compound_Bins.Element (N)), 0);
+            Address (Rec.A, 1);
+            M.Copy_Memory (1, 0, KSA.Size (T));
+            return;
+         elsif Is_Wide (T) and then Rec.Op /= P_Eq then
             --  넓은 정수의 복합 대입: 따로 둔 자리에 계산해 옮긴다
             declare
                Op : constant Token_Kind := Base_Op (Rec.Op);
@@ -7194,6 +7306,7 @@ package body Emit is
          Consumed.Clear;
          Drop_Temps.Clear;
          Scrut_Syms.Clear;
+         Compound_Bins.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;
@@ -7651,6 +7764,7 @@ package body Emit is
          Consumed.Clear;
          Drop_Temps.Clear;
          Scrut_Syms.Clear;
+         Compound_Bins.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;
@@ -7956,6 +8070,7 @@ package body Emit is
          Consumed.Clear;
          Drop_Temps.Clear;
          Scrut_Syms.Clear;
+         Compound_Bins.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;

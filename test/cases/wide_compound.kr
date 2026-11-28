@@ -1,0 +1,9 @@
+// 넓은 정수의 복합 대입: <<=, >>=, +|=, -|=, *|=
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn h(x: ui16) { let a = (x >> 64) as ui8; let b = x as ui8; airside { io::printf("%016lx%016lx\n\0".ptr, a, b); } }
+struct w { v: ui16 }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut a = 5~ui16; a <<= 100; h(a); a >>= 99; h(a); a +|= 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff; h(a); a -|= 7; h(a);
+    let mut s = w.{ .v = 3 }; s.v *|= 2; s.v <<= 1; h(s.v);
+    return 0;
+}

@@ -1,0 +1,22 @@
+// 넓은 정수의 포화·확장 연산, 부동소수점 변환, 복합 대입
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn h(x: ui16) { let a = (x >> 64) as ui8; let b = x as ui8; airside { io::printf("%016lx%016lx\n\0".ptr, a, b); } }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fff0~ui16;
+    let b = 0x20~ui16;
+    h(a +| b); h(b -| a); h(a *| b); h(a /| 0);
+    let s = -5~si16;
+    h((s *| 3) as ui16);
+    let .{ l, g } = a *@ b;
+    h(l); h(g);
+    let .{ l2, g2 } = a +@ b;
+    h(l2); h(g2);
+    let f = (a as fe11s52);
+    let i = (-1.5e30~fe11s52) as si16;
+    let j = (1.0e40~fe8s23) as ui16;
+    airside { io::printf("%g %g\n\0".ptr, f, (s as fe8s23) as fe11s52); }
+    h(i as ui16); h(j);
+    let big = 0x8000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0001~ui32;
+    airside { io::printf("%g\n\0".ptr, big as fe11s52); }
+    return 0;
+}
