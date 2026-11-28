@@ -1,0 +1,18 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+protocol weigh { fn weight(&self) -> si4; }
+struct box[T] { v: T }
+impl box[ui1] as weigh { fn weight(&self) -> si4 { return self.v as si4 * 10; } }
+impl box[ui4] as weigh { fn weight(&self) -> si4 { return self.v as si4 * 1000; } }
+fn w[T](b: &box[T]) -> si4 with impl box[T] as weigh { return b.weight() + 1; }
+fn outer[U](b: &box[U]) -> si4 with impl box[U] as weigh {
+    let p: fn[T](b: &box[T]) -> si4 with impl box[T] as weigh = w;
+    return p(b) * 2;
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let b = box.{ .v = 4~ui1 };
+    let c = box.{ .v = 3~ui4 };
+    let p: fn[T](b: &box[T]) -> si4 with impl box[T] as weigh = w;
+    let q: fn[U](b: &box[U]) -> si4 with impl box[U] as weigh = outer;
+    airside { io::printf("%d %d %d %d\n\0".ptr, w(&b), p(&b), q(&b), q(&c)); }
+    return 0;
+}

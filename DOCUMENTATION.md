@@ -205,4 +205,8 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - 정적 라이브러리와 instruction output(KCSS §5, §4.9):
   - `name.sl`은 `kc -c` 오브젝트를 `ar`로 묶은 것입니다(구현 정의의 도구는 시스템의 `ar`). `-l name`이나 피연산자로 주면 그 구성원을 모두 링크합니다. 시스템의 `libname.a`도 같이 읽지만, 이 링크 편집기가 모르는 재배치를 가진 구성원은 미구현으로 알립니다.
   - `file.s`(`kc -S`의 출력)는 호스트 어셈블러로 조립해 링크합니다.
+- subject bound(§9.4.2):
+  - protocol 항목도 subject bound를 가질 수 있습니다. 주체나 protocol 인자에 selftype을 쓰면 오류입니다.
+  - lowered 진입점은 zone 3의 3층(subject bound마다 주체의 type 디스크립터와 protocol 디스크립터)을 받습니다. 부르는 쪽은 서브루틴의 타입이 지닌 subject bound를 이 호출의 인자로 바꿔 넘기고, 4층(둘러싼 protocol의 매개변수)은 그 뒤에 둡니다.
+  - subject bound는 서브루틴 타입의 일부입니다. 포인터 타입에 `with impl … as …`를 쓸 수 있고, 맞지 않는 포인터에 담으면 오류입니다. 예전에는 받아들인 뒤 잘못된 코드를 냈습니다.
 

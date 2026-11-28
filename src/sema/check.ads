@@ -1,3 +1,4 @@
+with Ada.Containers.Vectors;
 --  의미 분석 (§10.2의 3, 4단계)
 --
 --  Collect가 선언을 모으고, Analyse가 서브루틴 본문을 검사한다.
@@ -56,6 +57,15 @@ package Check is
 
    --  서브루틴 선언 N에 subject bound가 있는가 (§9.4.2)
    function Has_Subjects (N : AST.Node_Id) return Boolean;
+
+   --  서브루틴 선언 N의 subject bound들, 선언 차례 (§9.4.2, zone 3의 3층)
+   type Subject_Pair is record
+      T : Types.Type_Id;
+      P : Natural;
+   end record;
+   package Subject_Pair_Vectors is new Ada.Containers.Vectors
+     (Positive, Subject_Pair);
+   function Subjects_Of (N : AST.Node_Id) return Subject_Pair_Vectors.Vector;
 
    --  값으로 쓴 제네릭 서브루틴인가 (lowered 진입점이 필요하다)
    function Is_Lowered_Value (S : Symbols.Symbol_Id) return Boolean;

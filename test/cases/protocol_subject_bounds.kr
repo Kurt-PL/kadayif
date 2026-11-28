@@ -1,0 +1,21 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+protocol weigh { fn weight(&self) -> si4; }
+struct box[T] { v: T }
+impl box[ui1] as weigh { fn weight(&self) -> si4 { return self.v as si4 * 10; } }
+impl box[ui2] as weigh { fn weight(&self) -> si4 { return self.v as si4 * 100; } }
+protocol scale {
+    fn by[T](&self, b: &box[T]) -> si4 with impl box[T] as weigh;
+}
+struct k { f: si4 }
+impl k as scale {
+    fn by[T](&self, b: &box[T]) -> si4 with impl box[T] as weigh { return self.f * b.weight(); }
+}
+fn use_dyn(s: &dyn scale, b: &box[ui2]) -> si4 { return s.by(b); }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = k.{ .f = 3 };
+    let b1 = box.{ .v = 2~ui1 };
+    let b2 = box.{ .v = 5~ui2 };
+    airside { io::printf("%d %d\n\0".ptr, x.by(&b1), x.by(&b2)); }
+    airside { io::printf("%d\n\0".ptr, use_dyn(&x, &b2)); }
+    return 0;
+}

@@ -103,6 +103,8 @@ package Types is
       Routes         : Route_Vectors.Vector;
       --  Ty_Fn: 제네릭 서브루틴의 타입 매개변수 (Ty_Param들)
       Generics       : Type_Vectors.Vector;
+      --  Ty_Fn: subject bound (§9.4.2), 주체와 protocol 심볼 번호를 번갈아
+      Subjects       : Type_Vectors.Vector;
    end record;
 
    ---------------------------------------------------------------------

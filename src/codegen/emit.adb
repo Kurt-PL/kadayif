@@ -359,6 +359,13 @@ package body Emit is
       function Bound_Key (P : Type_Id; K : Positive) return Long_Long_Integer
       is (Long_Long_Integer (P) * 1024 + Long_Long_Integer (K));
 
+      --  subject bound (§9.4.2): 주체의 type 디스크립터와 (주체, protocol)의
+      --  protocol 디스크립터 자리 (zone 3의 3층)
+      Env_Sub_Tyd : Env_Maps.Map;
+      Env_Sub_Prd : Bound_Slot_Maps.Map;
+      function Sub_Key (T : Type_Id; P : Natural) return Long_Long_Integer
+      is (Long_Long_Integer (T) * 2 ** 24 + Long_Long_Integer (P));
+
       --  lowered 본문의 열린 복합 타입: 진입 때 실행 중에 배치한 결과를 둔
       --  자리 (크기, 정렬, 필드 오프셋들). 차례는 안쪽 타입부터.
       Layout_Slots : Env_Maps.Map;
@@ -674,6 +681,24 @@ package body Emit is
         (if Is_Proto_Call (N) then Check.Proto_Args (Callee_Sym (N))
          else Types.Type_Vectors.Empty_Vector);
 
+      --  부르는 서브루틴의 subject bound 수 (zone 3의 3층, 칸은 둘씩)
+      function Subject_Count (N : Node_Id) return Natural is
+      begin
+         if not Direct_Call (N) then
+            return Natural (Types.Get (Raw_Type (Get (N).A)).Subjects.Length)
+              / 2;
+         end if;
+         declare
+            S : constant Symbol_Id :=
+              (if Is_Proto_Call (N) then Template_Item (Callee_Sym (N))
+               else Callee_Sym (N));
+         begin
+            return (if Symbols.Get (S).Decl = 0 then 0
+                    else Natural (Check.Subjects_Of
+                                    (Node_Id (Symbols.Get (S).Decl)).Length));
+         end;
+      end Subject_Count;
+
       function Declared_Params (N : Node_Id) return Types.Type_Vectors.Vector
       is
       begin
@@ -808,7 +833,8 @@ package body Emit is
                           (8 * (R.List.Count + 1
                                 + Zone3_Count (Types.Get (Raw_Type (R.A))
                                                  .Generics)
-                                + Zone3_Count (Proto_Level (N))), 8));
+                                + Zone3_Count (Proto_Level (N))
+                                + 2 * Subject_Count (N)), 8));
                      for I in 1 .. R.List.Count loop
                         if Lowered_By_Reference (N, I)
                           or else Is_Aggregate (Type_Of (Item (R.List, I)))
@@ -2797,6 +2823,11 @@ package body Emit is
                end if;
             end;
          end if;
+         if Env_Sub_Prd.Contains (Sub_Key (A, Code)) then
+            --  받은 subject bound의 protocol 디스크립터
+            M.Load_Frame (Dst, Env_Sub_Prd (Sub_Key (A, Code)), Word);
+            return;
+         end if;
          Unimplemented (At_N, "the descriptor of " & Types.Image (A)
                         & " for a lowered invocation (§4.10.1)");
       end Bound_Desc;
@@ -2811,6 +2842,8 @@ package body Emit is
             M.Data_Address (Dst, Type_Desc (A));
          elsif Kind (A) = Ty_Param and then Env_Tyd.Contains (A) then
             M.Load_Frame (Dst, Env_Tyd (A), Word);
+         elsif Env_Sub_Tyd.Contains (A) then
+            M.Load_Frame (Dst, Env_Sub_Tyd (A), Word);
          else
             Unimplemented (At_N, "assembled type descriptors of "
                            & Types.Image (A) & " (§4.10.1)");
@@ -2819,6 +2852,47 @@ package body Emit is
 
       --  lowered 호출. Target_Label이 비면 Callee_Slots의 포인터를, Prd가
       --  참이면 protocol 디스크립터에서 얻은 진입점을 부른다.
+      --  부르는 서브루틴의 subject bound를 이 호출의 인자로 (§9.4.2)
+      function Call_Subjects
+        (N : Node_Id; Gens, Args : Types.Type_Vectors.Vector)
+         return Check.Subject_Pair_Vectors.Vector is
+         R : Check.Subject_Pair_Vectors.Vector;
+      begin
+         if not Direct_Call (N) then
+            --  포인터의 타입이 subject bound를 지닌다
+            declare
+               FT : constant Type_Rec := Types.Get (Raw_Type (Get (N).A));
+            begin
+               for I in 1 .. Natural (FT.Subjects.Length) / 2 loop
+                  R.Append
+                    (Check.Subject_Pair'
+                       (Sub (Types.Substitute (FT.Subjects (2 * I - 1),
+                                               Gens, Args)),
+                        Check.Substitute_Protocol
+                          (Natural (FT.Subjects.Element (2 * I)), Gens,
+                           Args)));
+               end loop;
+            end;
+            return R;
+         end if;
+         declare
+            S : constant Symbol_Id :=
+              (if Is_Proto_Call (N) then Template_Item (Callee_Sym (N))
+               else Callee_Sym (N));
+         begin
+            if Symbols.Get (S).Decl = 0 then
+               return R;
+            end if;
+            for X of Check.Subjects_Of (Node_Id (Symbols.Get (S).Decl)) loop
+               R.Append
+                 (Check.Subject_Pair'
+                    (Sub (Types.Substitute (X.T, Gens, Args)),
+                     Check.Substitute_Protocol (X.P, Gens, Args)));
+            end loop;
+         end;
+         return R;
+      end Call_Subjects;
+
       procedure Lowered_Invoke (N : Node_Id; R : Temp; Want_Result : Boolean;
                                 Target_Label : String;
                                 Gens, Args : Types.Type_Vectors.Vector;
@@ -2829,7 +2903,12 @@ package body Emit is
       is
          Rec   : constant Node := Get (N);
          Count : constant Natural := Rec.List.Count;
-         Z3    : constant Natural := Zone3_Count (Gens);
+         Subs  : constant Check.Subject_Pair_Vectors.Vector :=
+           Call_Subjects (N, Gens, Args);
+         --  4층(둘러싼 protocol의 매개변수)은 3층(subject bound) 뒤에
+         N_Trail : constant Natural := Natural (Proto_Level (N).Length);
+         Z3    : constant Natural :=
+           Zone3_Count (Gens) + 2 * Natural (Subs.Length);
          Base  : constant Natural := Lowered_Slots (N);
          Total : constant Natural := 1 + Count + Z3;
          Infos : Calling.Arg_Array (1 .. Total);
@@ -2915,8 +2994,29 @@ package body Emit is
                Vals.Append (Slot);
                K := K + 1;
             end Put;
+            procedure Put_Subjects is
+            begin
+               for X of Subs loop
+                  declare
+                     procedure F (Dst : Temp) is
+                     begin
+                        Type_Desc_Into (X.T, Dst, N);
+                     end F;
+                     procedure FP (Dst : Temp) is
+                     begin
+                        Bound_Desc (X.T, X.P, Dst, N);
+                     end FP;
+                  begin
+                     Put (F'Access);
+                     Put (FP'Access);
+                  end;
+               end loop;
+            end Put_Subjects;
          begin
             for I in 1 .. Natural (Gens.Length) loop
+               if I = Natural (Gens.Length) - N_Trail + 1 then
+                  Put_Subjects;
+               end if;
                declare
                   G : constant Type_Id := Gens (I);
                   A : constant Type_Id := Args (I);
@@ -2961,6 +3061,9 @@ package body Emit is
                   end if;
                end;
             end loop;
+            if N_Trail = 0 then
+               Put_Subjects;
+            end if;
          end;
          --  자리를 정해 넣는다: 모두 고정 매개변수. %void와 디스크립터는
          --  Word, 닫힌 zone 2 매개변수는 그 타입대로 (§4.10.2)
@@ -7808,7 +7911,10 @@ package body Emit is
            Without (FT.Generics, Fixed_Params);
          Count : constant Natural := Rec.List.Count;
          Lead  : constant Natural := (if Self_Level then 2 else 0);
-         Z3    : constant Natural := Lead + Zone3_Count (Gens) + Trail;
+         Subs  : constant Check.Subject_Pair_Vectors.Vector :=
+           Check.Subjects_Of (N);
+         Z3    : constant Natural :=
+           Lead + Zone3_Count (Gens) + 2 * Natural (Subs.Length) + Trail;
          Total : constant Natural := 1 + Count + Z3;
          Infos : Calling.Arg_Array (1 .. Total);
          Locs  : Calling.Location_Array (1 .. Total);
@@ -7819,10 +7925,6 @@ package body Emit is
            (if Shape_Of = No_Symbol then Types.Type_Vectors.Empty_Vector
             else Types.Get (Type_Id (Symbols.Get (Shape_Of).Ty)).Params);
       begin
-         if Check.Has_Subjects (N) then
-            Unimplemented (N, "lowered entries of subroutines with subject"
-                           & " bounds (§4.10.2)");
-         end if;
          Poly_Mode := True;
          Lowered_Body_Mode := True;
          Cur_Params := Fixed_Params;
@@ -7838,6 +7940,8 @@ package body Emit is
          Env_Tyd.Clear;
          Env_Dep.Clear;
          Env_Bound.Clear;
+         Env_Sub_Tyd.Clear;
+         Env_Sub_Prd.Clear;
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
@@ -7869,6 +7973,14 @@ package body Emit is
                   Z3_Slots.Append (Env_Bound (Bound_Key (G, K)));
                end loop;
             end if;
+         end loop;
+         for X of Subs loop
+            --  3층: subject bound마다 주체의 tyd와 protocol 디스크립터
+            Env_Sub_Tyd.Include (Sub (X.T), Allocate_Slot (8, 8));
+            Z3_Slots.Append (Env_Sub_Tyd (Sub (X.T)));
+            Env_Sub_Prd.Include (Sub_Key (Sub (X.T), X.P),
+                                 Allocate_Slot (8, 8));
+            Z3_Slots.Append (Env_Sub_Prd (Sub_Key (Sub (X.T), X.P)));
          end loop;
          for K in 1 .. Trail loop
             --  고정한 protocol 매개변수의 디스크립터 (4층, 쓰지 않는다)

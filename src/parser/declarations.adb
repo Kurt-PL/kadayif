@@ -122,6 +122,8 @@ package body Declarations is
      (Open  : Token_Kind := P_LBracket;
       Close : Token_Kind := P_RBracket) return Node_Id;
 
+   function Parse_With return Node_Id;
+
    function Parse_Type return Node_Id is
    begin
       case Peek is
@@ -258,6 +260,20 @@ package body Declarations is
                end if;
                if Peek = K_Routes then
                   N.C := Parse_Routes;
+               end if;
+               if Peek = K_With
+                 and then (Peek (1) = K_Impl
+                           or else (Peek (1) = P_LBrace
+                                    and then Peek (2) = K_Impl))
+               then
+                  --  포인터 타입의 subject bound (§9.4.2)
+                  declare
+                     W  : constant Node_Id := Parse_With;
+                     Id : constant Node_Id := Add (N);
+                  begin
+                     Fn_Withs.Include (Id, W);
+                     return Id;
+                  end;
                end if;
                return Add (N);
             end;
@@ -460,8 +476,6 @@ package body Declarations is
 
    --  protocol 본문 안: 본문 없는 원형도 받는다 (§9.3)
    In_Protocol : Boolean := False;
-
-   function Parse_With return Node_Id;
 
    function Parse_Subroutine (Is_Proto : Boolean; Pub : Boolean)
                               return Node_Id

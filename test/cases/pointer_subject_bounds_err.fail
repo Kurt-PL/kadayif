@@ -1,0 +1,1 @@
+error - expected 'fn[T](&box[T]) -> si4', found 'fn[T](&box[T]) -> si4 with 1 subject bound' at test/cases/pointer_subject_bounds_err.kr on 9:39

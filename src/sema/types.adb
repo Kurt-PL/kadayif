@@ -49,7 +49,8 @@ package body Types is
               and then L.Airside = R.Airside
               and then L.Invocation = R.Invocation
               and then L.Default_Routes = R.Default_Routes
-              and then L.Routes = R.Routes;
+              and then L.Routes = R.Routes
+              and then L.Subjects = R.Subjects;
       end case;
    end Same;
 
@@ -454,7 +455,13 @@ package body Types is
                     & (if R.Airside then "airside " else "") & "fn"
                     & (if Length (G) > 0 then "[" & To_String (G) & "]"
                        else "")
-                    & "(" & To_String (Params) & ") -> " & Image (R.Ret);
+                    & "(" & To_String (Params) & ") -> " & Image (R.Ret)
+                    & (if R.Subjects.Is_Empty then ""
+                       else " with" & Natural'Image
+                              (Natural (R.Subjects.Length) / 2)
+                            & " subject bound"
+                            & (if Natural (R.Subjects.Length) > 2 then "s"
+                               else ""));
                end;
             end;
       end case;
@@ -650,6 +657,12 @@ package body Types is
             end loop;
             if R.Kind = Ty_Fn then
                R.Ret := Substitute (R.Ret, Params, Args);
+               for I in 1 .. Natural (R.Subjects.Length) loop
+                  if I mod 2 = 1 then
+                     R.Subjects.Replace_Element
+                       (I, Substitute (R.Subjects (I), Params, Args));
+                  end if;
+               end loop;
             end if;
          when Ty_Composite =>
             declare

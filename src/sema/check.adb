@@ -2,7 +2,6 @@ with Ada.Containers.Indefinite_Ordered_Maps;
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Indefinite_Ordered_Sets;
 with Ada.Containers.Ordered_Sets;
-with Ada.Containers.Vectors;
 with Ada.Containers;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
@@ -302,6 +301,18 @@ package body Check is
 
    function Has_Subjects (N : AST.Node_Id) return Boolean is
      (Fn_Subjects.Contains (N) and then not Fn_Subjects (N).Is_Empty);
+
+   function Subjects_Of (N : AST.Node_Id) return Subject_Pair_Vectors.Vector
+   is
+      R : Subject_Pair_Vectors.Vector;
+   begin
+      if Fn_Subjects.Contains (N) then
+         for X of Fn_Subjects (N) loop
+            R.Append (Subject_Pair'(X.T, X.P));
+         end loop;
+      end if;
+      return R;
+   end Subjects_Of;
 
    function Is_Lowered_Value (S : Symbols.Symbol_Id) return Boolean is
      (Lowered_Values.Contains (Natural (S)));
@@ -2101,6 +2112,32 @@ package body Check is
    --  let·static의 타입 주석 안에서만 '?'를 받는다 (§5.12)
    Allow_Holes : Boolean := False;
 
+   --  타입 노드가 selftype을 쓰는가
+   function Mentions_Selftype (T : Node_Id) return Boolean is
+   begin
+      if T = No_Node then
+         return False;
+      end if;
+      declare
+         R : constant Node := Get (T);
+      begin
+         if R.Kind = N_Segment
+           and then Idents.Image (R.Name) = "selftype"
+         then
+            return True;
+         end if;
+         if Mentions_Selftype (R.A) or else Mentions_Selftype (R.B) then
+            return True;
+         end if;
+         for I in 1 .. R.List.Count loop
+            if Mentions_Selftype (Item (R.List, I)) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end;
+   end Mentions_Selftype;
+
    function Fn_Type (N : Node_Id; Airside : Boolean) return Type_Id;
 
    function Resolve_Type (N : Node_Id) return Type_Id is
@@ -2331,6 +2368,12 @@ package body Check is
          P := Substitute (P, From, To);
       end loop;
       FT.Ret := Substitute (FT.Ret, From, To);
+      for I in 1 .. Natural (FT.Subjects.Length) loop
+         if I mod 2 = 1 then
+            FT.Subjects.Replace_Element
+              (I, Substitute (FT.Subjects (I), From, To));
+         end if;
+      end loop;
       FT.Generics := To;
       return Make (FT);
    end Canonical_Fn;
@@ -2395,9 +2438,12 @@ package body Check is
                     and then Get (Current_Selftype).Owner < 1_000_000_000
                     and then Get (Current_Selftype).Index = 0
                     and then In_Protocol_Body
+                    and then (Mentions_Selftype (WR.A)
+                              or else Mentions_Selftype (WR.B))
                   then
-                     Unimplemented (WI, "subject bounds of protocol items"
-                                    & " (§9.4.2)");
+                     Error (WI, "selftype shall not occur free in the subject"
+                            & " of a subject bound of a protocol item, or in"
+                            & " a generic argument of its protocol (§9.4.2)");
                   else
                      declare
                         T : constant Type_Id := Resolve_Type (WR.A);
@@ -2433,6 +2479,10 @@ package body Check is
                end;
             end loop;
             Fn_Subjects.Include (N, Subs);
+            for X of Subs loop
+               Rec.Subjects.Append (X.T);
+               Rec.Subjects.Append (Type_Id (X.P));
+            end loop;
          end;
       end if;
       Pop_Generics (Rec.Generics);
@@ -3356,32 +3406,6 @@ package body Check is
       end if;
       return No_Symbol;
    end Blanket_Const;
-
-   --  타입 노드가 selftype을 쓰는가
-   function Mentions_Selftype (T : Node_Id) return Boolean is
-   begin
-      if T = No_Node then
-         return False;
-      end if;
-      declare
-         R : constant Node := Get (T);
-      begin
-         if R.Kind = N_Segment
-           and then Idents.Image (R.Name) = "selftype"
-         then
-            return True;
-         end if;
-         if Mentions_Selftype (R.A) or else Mentions_Selftype (R.B) then
-            return True;
-         end if;
-         for I in 1 .. R.List.Count loop
-            if Mentions_Selftype (Item (R.List, I)) then
-               return True;
-            end if;
-         end loop;
-         return False;
-      end;
-   end Mentions_Selftype;
 
    --  protocol impl 블록 (§9.4)
    procedure Declare_Protocol_Impl_1 (N : Node_Id;
