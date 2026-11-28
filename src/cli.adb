@@ -3,6 +3,8 @@ with Ada.Characters.Handling;
 with Ada.Command_Line;
 with Ada.Containers.Vectors;
 with Ada.Directories;
+with Ada.Environment_Variables;
+with Host_Asm;
 with Ada.Strings.Fixed;
 with GNAT.OS_Lib;
 with Ada.Strings.Unbounded;
@@ -76,6 +78,31 @@ package body CLI is
       IO.Put_Line ("It is provided ""as is"", without warranty of any kind;"
                    & " the authors are not liable for any damages.");
    end Legal;
+
+   function Read_Text (Path : String) return String is
+      use Ada.Text_IO;
+      F : File_Type;
+      R : Unbounded_String;
+   begin
+      Open (F, In_File, Path);
+      while not End_Of_File (F) loop
+         Append (R, Get_Line (F) & ASCII.LF);
+      end loop;
+      Close (F);
+      return To_String (R);
+   exception
+      when others =>
+         Diagnostics.Report (Diagnostics.Halt, "cannot read '" & Path & "'");
+         return "";
+   end Read_Text;
+
+   function Temp_Name (Leaf : String) return String is
+     ((if Ada.Environment_Variables.Exists ("TMPDIR")
+       then Ada.Environment_Variables.Value ("TMPDIR") else "/tmp")
+      & "/kadayif-" & Ada.Strings.Fixed.Trim
+          (Integer'Image (GNAT.OS_Lib.Pid_To_Integer
+                            (GNAT.OS_Lib.Current_Process_Id)),
+           Ada.Strings.Left) & "-" & Leaf);
 
    procedure Run is
       Check_Only, Assembly, Reported, Compile : Boolean := False;
@@ -395,12 +422,26 @@ package body CLI is
                                  Libraries.String_Vectors.To_Vector
                                    (Ada.Directories.Containing_Directory
                                       (Ada.Directories.Full_Name (Arg)), 1)));
-                  elsif Ends (".sl") or else Ends (".s") then
-                     Diagnostics.Report
-                       (Diagnostics.Error, "unimplemented: the operand '" & Arg
-                        & "' (static libraries and instruction output,"
-                        & " KCSS §5)");
-                     Failed := True;
+                  elsif Ends (".sl") then
+                     Objects.Append (Arg);
+                  elsif Ends (".s") then
+                     --  instruction output (kc -S): 호스트 어셈블러로
+                     declare
+                        Txt : constant String := Read_Text (Arg);
+                        Obj : constant String :=
+                          Temp_Name (Ada.Directories.Base_Name (Arg) & ".o");
+                        Ok  : Boolean;
+                        Why : Unbounded_String;
+                     begin
+                        Host_Asm.Assemble_Object (Txt, Obj, Ok, Why);
+                        if Ok then
+                           Objects.Append (Obj);
+                        else
+                           Diagnostics.Report
+                             (Diagnostics.Error, Arg & ": " & To_String (Why));
+                           Failed := True;
+                        end if;
+                     end;
                   else
                      Halt ("unsupported operand '" & Arg & "'; see -h");
                   end if;
@@ -423,7 +464,11 @@ package body CLI is
             Lib : Libraries.Library;
          begin
             if Libraries.Find (To_String (R.Name), R.Dirs, Mode, Lib) then
-               Link.Libraries.Append (Lib);
+               if Lib.Static then
+                  Objects.Append (To_String (Lib.Path));
+               else
+                  Link.Libraries.Append (Lib);
+               end if;
             else
                Failed := True;
             end if;

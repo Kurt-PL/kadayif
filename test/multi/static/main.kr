@@ -1,0 +1,12 @@
+#add "geo.sl.kr" as geo;
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn helper(a: si8) -> si8 { return a + 1; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = geo::pt.{ .x = 1, .y = 2 };
+    let b = geo::pt.{ .x = 3, .y = 4 };
+    let d = airside { express geo::geo::dot(a, b); };
+    let e = airside { express geo::geo::area(1.5, 4.0); };
+    let c = airside { express geo::geo::calls; };
+    airside { io::printf("%ld %g %ld %ld %ld\n\0".ptr, d, e, c, geo::scale, helper(1)); }
+    return 0;
+}

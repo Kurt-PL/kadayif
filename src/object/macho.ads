@@ -1,3 +1,4 @@
+with Ada.Containers.Vectors;
 --  Mach-O: 어셈블리 지시어, 심볼 표기, 오브젝트 파일 쓰기
 with Sections;
 
@@ -26,6 +27,14 @@ package MachO is
    --  Write_Object가 쓴 꼴의 MH_OBJECT를 읽는다. 읽을 수 없으면 False.
    function Read_Object (Path : String; Obj : out Sections.Object)
                          return Boolean;
+
+   package Object_Vectors is new Ada.Containers.Vectors
+     (Positive, Sections.Object, Sections."=");
+
+   --  ar 묶음(name.sl, libname.a)의 오브젝트들. 읽을 수 없는 구성원이
+   --  있으면 False.
+   function Read_Archive (Path : String; Objs : out Object_Vectors.Vector)
+                          return Boolean;
 
    --  From을 Into 뒤에 붙인다: 섹션은 16셀 정렬로 잇고, 정의된 지역 심볼은
    --  Unit으로 이름을 가르며, 외부 심볼은 이름으로 잇는다. 같은 외부 심볼을

@@ -1,4 +1,3 @@
-with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Fixed;
 with Diagnostics;
@@ -303,11 +302,107 @@ package body MachO is
       end;
    end Write_Object;
 
+   function Parse_Object (Bytes : Byte_Vectors.Vector;
+                          Obj   : out Sections.Object) return Boolean;
+
+   function Read_File (Path : String; Bytes : out Byte_Vectors.Vector)
+                       return Boolean is
+      use Ada.Streams.Stream_IO;
+      F : File_Type;
+      B : Byte;
+   begin
+      Bytes.Clear;
+      Open (F, In_File, Path);
+      while not End_Of_File (F) loop
+         Byte'Read (Stream (F), B);
+         Bytes.Append (B);
+      end loop;
+      Close (F);
+      return True;
+   exception
+      when others =>
+         return False;
+   end Read_File;
+
    function Read_Object (Path : String; Obj : out Sections.Object)
                          return Boolean
    is
-      use Ada.Streams.Stream_IO;
       Bytes : Byte_Vectors.Vector;
+   begin
+      Obj := (others => <>);
+      return Read_File (Path, Bytes) and then Parse_Object (Bytes, Obj);
+   end Read_Object;
+
+   function Read_Archive (Path : String; Objs : out Object_Vectors.Vector)
+                          return Boolean
+   is
+      Bytes : Byte_Vectors.Vector;
+      P     : Natural := 8;
+      function Field (Off, Len : Natural) return String is
+         R : String (1 .. Len);
+      begin
+         for I in 0 .. Len - 1 loop
+            R (I + 1) := Character'Val (Bytes (Off + I));
+         end loop;
+         return R;
+      end Field;
+   begin
+      Objs.Clear;
+      if not Read_File (Path, Bytes) or else Natural (Bytes.Length) < 8
+        or else Field (0, 8) /= "!<arch>" & ASCII.LF
+      then
+         return False;
+      end if;
+      while P + 60 <= Natural (Bytes.Length) loop
+         declare
+            Name : constant String := Field (P, 16);
+            Size : constant Natural :=
+              Natural'Value (Ada.Strings.Fixed.Trim (Field (P + 48, 10),
+                                                     Ada.Strings.Both));
+            Data : Natural := P + 60;
+            Len  : Natural := Size;
+            Nm   : Unbounded_String :=
+              To_Unbounded_String (Ada.Strings.Fixed.Trim (Name,
+                                                           Ada.Strings.Both));
+         begin
+            if Name (1 .. 3) = "#1/" then
+               --  BSD: 이름은 자료 앞에
+               declare
+                  NL : constant Natural :=
+                    Natural'Value (Ada.Strings.Fixed.Trim
+                                     (Name (4 .. 16), Ada.Strings.Both));
+               begin
+                  Nm := To_Unbounded_String (Field (Data, NL));
+                  Data := Data + NL;
+                  Len := Size - NL;
+               end;
+            end if;
+            if Index (Nm, "__.SYMDEF") = 0 then
+               declare
+                  M : Byte_Vectors.Vector;
+                  O : Sections.Object;
+               begin
+                  for I in 0 .. Len - 1 loop
+                     M.Append (Bytes (Data + I));
+                  end loop;
+                  if not Parse_Object (M, O) then
+                     return False;
+                  end if;
+                  Objs.Append (O);
+               end;
+            end if;
+            P := P + 60 + Size + (Size mod 2);
+         end;
+      end loop;
+      return True;
+   exception
+      when others =>
+         return False;
+   end Read_Archive;
+
+   function Parse_Object (Bytes : Byte_Vectors.Vector;
+                          Obj   : out Sections.Object) return Boolean
+   is
 
       function B (At_Off : Natural) return Unsigned_32 is
         (Unsigned_32 (Byte'(Bytes.Element (At_Off))));
@@ -341,20 +436,6 @@ package body MachO is
       Rels : array (1 .. 255) of Rel_Sec;
    begin
       Obj := (others => <>);
-      declare
-         F : File_Type;
-         B : Byte;
-      begin
-         Open (F, In_File, Path);
-         while not End_Of_File (F) loop
-            Byte'Read (Stream (F), B);
-            Bytes.Append (B);
-         end loop;
-         Close (F);
-      exception
-         when others =>
-            return False;
-      end;
       if Natural (Bytes.Length) < Header_Size
         or else U32 (0) /= MH_MAGIC_64 or else U32 (4) /= CPU_TYPE_ARM64
         or else N32 (12) /= MH_OBJECT
@@ -491,7 +572,7 @@ package body MachO is
    exception
       when others =>
          return False;
-   end Read_Object;
+   end Parse_Object;
 
    procedure Merge (Into : in out Sections.Object; From : Sections.Object;
                     Unit : Positive; Ok : out Boolean)

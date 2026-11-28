@@ -54,6 +54,32 @@ package body Pipeline is
       Unit    : Positive := 1;
    begin
       for P of Opts.Objects loop
+         if P'Length > 3
+           and then (P (P'Last - 2 .. P'Last) = ".sl"
+                     or else P (P'Last - 1 .. P'Last) = ".a")
+         then
+            --  정적 라이브러리: 그 구성원을 모두 (KCSS §4.9)
+            declare
+               Os : MachO.Object_Vectors.Vector;
+               Ok : Boolean;
+            begin
+               if not MachO.Read_Archive (P, Os) then
+                  Diagnostics.Report
+                    (Diagnostics.Error, "unimplemented: the members of the"
+                     & " static library '" & P & "' that this link editor"
+                     & " cannot read (KCSS §4.9)");
+                  return False;
+               end if;
+               for O of Os loop
+                  Unit := Unit + 1;
+                  MachO.Merge (All_Obj, O, Unit, Ok);
+                  if not Ok then
+                     return False;
+                  end if;
+               end loop;
+            end;
+            goto Next;
+         end if;
          declare
             O  : Sections.Object;
             Ok : Boolean;
@@ -70,6 +96,7 @@ package body Pipeline is
                return False;
             end if;
          end;
+         <<Next>>
       end loop;
       --  디버깅용: KURT_KEEP_OBJECT가 가리키는 경로에 오브젝트를 남긴다
       if Ada.Environment_Variables.Exists ("KURT_KEEP_OBJECT")

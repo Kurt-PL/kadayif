@@ -368,14 +368,10 @@ package body Libraries is
                then
                   Lib.Path := To_Unbounded_String (Path);
                   case Kind is
-                     when 2 =>
-                        Fail ("unimplemented: Kurt static libraries ("
-                              & Path & ", KCSS §4.9)");
-                        return False;
-                     when 5 =>
-                        Fail ("unimplemented: static system libraries ("
-                              & Path & ", KCSS §4.9)");
-                        return False;
+                     when 2 | 5 =>
+                        --  ar 묶음: 링크할 때 그 오브젝트를 읽는다
+                        Lib.Static := True;
+                        return True;
                      when others =>
                         begin
                            --  name.dl은 kc -G가 쓴 Mach-O 동적 라이브러리다

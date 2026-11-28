@@ -27,6 +27,8 @@ package Libraries is
       --  내보내는 심볼을 다 알지 못한다(다른 라이브러리를 다시
       --  내보내거나, 스텁을 찾지 못한 경우)
       Partial      : Boolean := False;
+      --  정적 라이브러리 (name.sl, libname.a): 그 오브젝트를 링크에 더한다
+      Static       : Boolean := False;
    end record;
 
    package Library_Vectors is new Ada.Containers.Vectors (Positive, Library);
