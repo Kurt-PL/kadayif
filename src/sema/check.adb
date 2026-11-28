@@ -4303,6 +4303,9 @@ package body Check is
             return R.Op in P_Plus | P_Minus | P_Star | P_Slash | P_Percent
                          | P_Amp | P_Pipe | P_Caret
               and then Undetermined (R.A) and then Undetermined (R.B);
+         when N_Cast =>
+            --  e as ?: 대상은 checking이 정한다 (§5.12)
+            return Kind (R.B) = N_Infer_Type;
          when others =>
             return False;
       end case;
@@ -5849,6 +5852,9 @@ package body Check is
       Sym     : Symbol_Id;
       Assign  : Node_Id;
       Checked : Boolean;  --  뒤 피연산자를 이미 검사했다(발산식)
+      --  뒤 피연산자가 다른 group의 보류 중인 바인딩을 가리켜 그 타입을
+      --  기다린다 (§5.12)
+      Waiting : Boolean := False;
    end record;
    package Pending_Vectors is new Ada.Containers.Vectors
      (Positive, Pending_Assign);
@@ -5894,6 +5900,30 @@ package body Check is
       end if;
       return Get (Item (Get (Get (N).A).List, 1)).Name;
    end Simple_Name;
+
+   --  타입 노드에 ?가 들어 있는가 (부분 주석, §5.12)
+   function Has_Infer (T : Node_Id) return Boolean is
+   begin
+      if T = No_Node then
+         return False;
+      end if;
+      declare
+         R : constant Node := Get (T);
+      begin
+         if R.Kind = N_Infer_Type then
+            return True;
+         end if;
+         if Has_Infer (R.A) or else Has_Infer (R.B) then
+            return True;
+         end if;
+         for I in 1 .. R.List.Count loop
+            if Has_Infer (Item (R.List, I)) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end;
+   end Has_Infer;
 
    procedure Collect_Untyped (Body_N : Node_Id) is
       Visible : Id_Vectors.Vector;  --  보이는 그런 바인딩의 let
@@ -5950,8 +5980,11 @@ package body Check is
                         It : constant Node_Id := Item (R.List, I);
                      begin
                         Walk (It);
-                        if Kind (It) = N_Let and then Get (It).A = No_Node
+                        if Kind (It) = N_Let
+                          and then (Get (It).A = No_Node
+                                    or else Has_Infer (Get (It).A))
                           and then Get (It).B = No_Node
+                          and then Get (It).P = No_Node
                         then
                            Visible.Append (It);
                            Untyped.Append (It);
@@ -6054,17 +6087,56 @@ package body Check is
       and then Symbols.Get (S).Ty = 0
       and then not Literal_Bindings.Contains (Natural (S)));
 
+   --  식 E가 타입이 보류 중인 바인딩을 가리키는가
+   function Mentions_Pending (E : Node_Id) return Boolean is
+   begin
+      if E = No_Node or else Kind (E) in Type_Node | N_Fn then
+         return False;
+      end if;
+      declare
+         R : constant Node := Get (E);
+      begin
+         if R.Kind = N_Name and then Simple_Name (E) /= Idents.No_Ident
+           and then Is_Pending (Names.Lookup (Simple_Name (E)))
+         then
+            return True;
+         end if;
+         if Mentions_Pending (R.A) or else Mentions_Pending (R.B)
+           or else Mentions_Pending (R.C)
+         then
+            return True;
+         end if;
+         for I in 1 .. R.List.Count loop
+            if Mentions_Pending (Item (R.List, I)) then
+               return True;
+            end if;
+         end loop;
+      end;
+      return False;
+   end Mentions_Pending;
+
    function Group_Of_Symbol (S : Symbol_Id) return Node_Id is
      (Group_Of (Node_Id (Symbols.Get (S).Decl)));
 
    --  보류한 바인딩의 group 전체의 타입을 T로 정하고 미뤄 둔 대입을
    --  검사한다. 아직 선언하지 않은 구성원은 선언할 때 이 타입을 얻는다.
+   package Partial_Maps is new Ada.Containers.Ordered_Maps (Node_Id, Type_Id);
+   Partial_Lets : Partial_Maps.Map;
+
    procedure Resolve_Pending (S : Symbol_Id; T : Type_Id) is
       Rep : constant Node_Id := Group_Of_Symbol (S);
       I   : Positive := 1;
    begin
       Group_Types.Include (Rep, T);
       for L of Untyped loop
+         if Group_Of (L) = Rep and then Partial_Lets.Contains (L)
+           and then Kind (T) /= Ty_Error
+           and then not Fills (Partial_Lets (L), T)
+         then
+            Error (L, "the type " & Quote (T) & " that the assignments give"
+                   & " does not fill the annotation "
+                   & Quote (Partial_Lets (L)));
+         end if;
          if Group_Of (L) = Rep and then Get (L).Sym /= 0
            and then Is_Pending (Symbol_Id (Get (L).Sym))
          then
@@ -6082,6 +6154,37 @@ package body Check is
                   Check_Against (Get (P.Assign).B, T);
                end if;
                Pending.Delete (I);
+            end;
+         else
+            I := I + 1;
+         end if;
+      end loop;
+      --  이 group을 기다리던 대입: 이제 뒤 피연산자의 타입이 정해지면 그
+      --  group의 타입을 정한다
+      I := 1;
+      while I <= Pending.Last_Index loop
+         if Pending (I).Waiting
+           and then not Mentions_Pending (Get (Pending (I).Assign).B)
+         then
+            declare
+               P  : constant Pending_Assign := Pending (I);
+               TB : Type_Id;
+            begin
+               Pending.Delete (I);
+               TB := Check_Expr (Get (P.Assign).B, No_Type);
+               if Kind (TB) = Ty_Never then
+                  Pending.Append (Pending_Assign'(P.Sym, P.Assign, True,
+                                                  False));
+               elsif Is_Pending (P.Sym) then
+                  Resolve_Pending (P.Sym, TB);
+                  Set_Type (Get (P.Assign).A, TB);
+               else
+                  Set_Type (Get (P.Assign).A,
+                            Type_Id (Symbols.Get (P.Sym).Ty));
+                  Check_Against (Get (P.Assign).B,
+                                 Type_Id (Symbols.Get (P.Sym).Ty));
+               end if;
+               I := 1;   --  연쇄로 목록이 바뀌었다
             end;
          else
             I := I + 1;
@@ -6108,19 +6211,23 @@ package body Check is
       Nodes (Positive (R.A)).Sym := Natural (S);
       if Info_Of (N).Excluded then
          --  공통 타입에서 빠진다. 타입이 정해진 뒤 검사한다.
-         Unimplemented (N, "an assignment whose operand names a binding"
-                        & " of the group of the binding it stores into,"
-                        & " before the type of that group is determined"
-                        & " (§5.12)");
+         Pending.Append (Pending_Assign'(S, N, False, False));
+      elsif Mentions_Pending (R.B) then
+         --  다른 group의 타입을 기다린다
+         Pending.Append (Pending_Assign'(S, N, False, True));
       elsif Undetermined (R.B) then
-         Pending.Append (Pending_Assign'(S, N, False));
+         Pending.Append (Pending_Assign'(S, N, False, False));
       else
          declare
-            T : constant Type_Id := Check_Expr (R.B, No_Type);
+            D : constant Node_Id := Node_Id (Symbols.Get (S).Decl);
+            T : constant Type_Id :=
+              (if Partial_Lets.Contains (D)
+               then Check_Expr (R.B, Partial_Lets (D))
+               else Check_Expr (R.B, No_Type));
          begin
             if Kind (T) = Ty_Never then
                --  발산식은 공통 타입에서 빠진다
-               Pending.Append (Pending_Assign'(S, N, True));
+               Pending.Append (Pending_Assign'(S, N, True, False));
             else
                Resolve_Pending (S, T);
                Set_Type (R.A, T);
@@ -6305,10 +6412,23 @@ package body Check is
       return Error_Type;
    end Check_Plain_Cast;
 
-   function Check_Cast (N : Node_Id) return Type_Id is
+   function Check_Cast (N : Node_Id; Expected : Type_Id := No_Type)
+                        return Type_Id is
       R      : constant Node := Get (N);
       Source : constant Type_Id := Check_Expr (R.A, No_Type);
    begin
+      if Kind (R.B) = N_Infer_Type
+        and then (not Is_Variant (Source) or else R.Flags (F_Reinterpret))
+      then
+         --  e as ?: 대상은 checking이 정한다 (§5.12)
+         if Expected = No_Type or else Is_Partial (Expected) then
+            Error (N, "the target type of this cast cannot be determined;"
+                   & " it needs an expected type (§5.12)");
+            return Error_Type;
+         end if;
+         Set_Type (R.B, Expected);
+         return Check_Plain_Cast (N, Source, Expected);
+      end if;
       if not Is_Variant (Source) or else R.Flags (F_Reinterpret) then
          return Check_Plain_Cast (N, Source, Resolve_Type (R.B));
       end if;
@@ -7942,14 +8062,90 @@ package body Check is
    end Check_Annotated;
 
    --  패턴이 식별자 하나가 아닌 let (§4.3)
+   --  패턴의 바인딩이 아직 비어 있다: 첫 저장이 초기화다 (§4.3)
+   procedure Mark_Deferred (P : Node_Id) is
+   begin
+      if P = No_Node then
+         return;
+      end if;
+      declare
+         R : constant Node := Get (P);
+      begin
+         if R.Kind in N_Pat_Ident | N_Pat_Bind | N_Pat_Field
+           and then R.Sym /= 0
+           and then Symbols.Get (Symbol_Id (R.Sym)).Kind = Sym_Local
+         then
+            Symbols.Table (R.Sym).Deferred := True;
+         end if;
+         Mark_Deferred (R.P);
+         for I in 1 .. R.List.Count loop
+            Mark_Deferred (Item (R.List, I));
+         end loop;
+      end;
+   end Mark_Deferred;
+
+   --  초기식 없는 let의 정합 타입 (§5.12)
+   function Matched_Type (P : Node_Id) return Type_Id is
+      R : constant Node := Get (P);
+   begin
+      case R.Kind is
+         when N_Pat_Composite =>
+            declare
+               V : constant Value_Target := Resolve_Value (P);
+            begin
+               case V.Kind is
+                  when V_Type | V_Variant =>
+                     if V.Ty = No_Type then
+                        Error (P, "the generic arguments of this path are"
+                               & " needed here (§5.12)");
+                        return Error_Type;
+                     end if;
+                     return V.Ty;
+                  when others =>
+                     Error (P, "this path names no type or variant");
+                     return Error_Type;
+               end case;
+            end;
+         when N_Pat_Anon =>
+            declare
+               Fields : Type_Vectors.Vector;
+            begin
+               for I in 1 .. R.List.Count loop
+                  Fields.Append (Matched_Type (Item (R.List, I)));
+                  if Kind (Fields.Last_Element) = Ty_Error then
+                     return Error_Type;
+                  end if;
+               end loop;
+               return Anon (Fields);
+            end;
+         when others =>
+            Error (P, "a let without an initializer whose pattern is not a"
+                   & " composite or anonymous struct pattern needs a type"
+                   & " annotation (§5.12)");
+            return Error_Type;
+      end case;
+   end Matched_Type;
+
    procedure Check_Let_Pattern (N : Node_Id) is
       R  : constant Node := Get (N);
       F0 : constant Natural := Diagnostics.Failures;
       T  : Type_Id;
    begin
       if R.B = No_Node then
-         Unimplemented (N, "deferred initialization through a pattern"
-                        & " (§4.3, §5.12)");
+         --  미룬 초기화 (§4.3, §5.12): 정합 타입은 주석, 아니면 패턴의
+         --  꼴이 정한다. 바인딩은 그 부분의 타입을 얻고 비어 있다.
+         T := (if R.A /= No_Node and then Annotation (R.A) /= No_Type
+               then Annotation (R.A) else Matched_Type (R.P));
+         if Kind (T) = Ty_Error then
+            return;
+         end if;
+         Check_Pattern (R.P, T, Follow => False);
+         Set_Type (N, T);
+         Mark_Deferred (R.P);
+         if Diagnostics.Failures = F0 and then not Irrefutable (R.P, T) then
+            Error (N, "a let without an initializer needs an irrefutable"
+                   & " pattern");
+         end if;
          return;
       elsif R.A /= No_Node and then Annotation (R.A) /= No_Type then
          T := Check_Annotated (R.B, Annotation (R.A));
@@ -7999,13 +8195,9 @@ package body Check is
       end if;
       if R.B = No_Node then
          --  지연 초기화 (§4.3)
-         if R.A /= No_Node and then Is_Partial (Annotation (R.A))
-           and then Annotation (R.A) /= No_Type
+         if R.A = No_Node or else Annotation (R.A) = No_Type
+           or else Is_Partial (Annotation (R.A))
          then
-            Unimplemented (N, "deferred initialization with a partly"
-                           & " inferred type (§5.12)");
-            T := Error_Type;
-         elsif R.A = No_Node or else Annotation (R.A) = No_Type then
             --  타입은 뒤따르는 대입에서 정해진다 (§5.12)
             declare
                Rep : constant Node_Id := Group_Of (N);
@@ -8060,6 +8252,13 @@ package body Check is
       Sym.Decl := Natural (N);
       Sym.Mutable := R.Flags (F_Mut);
       Sym.Deferred := R.B = No_Node;
+      if R.B = No_Node and then R.A /= No_Node
+        and then Annotation (R.A) /= No_Type
+        and then Is_Partial (Annotation (R.A))
+      then
+         --  부분 주석: 대입이 정하는 타입이 그 꼴을 채워야 한다 (§5.12)
+         Partial_Lets.Include (N, Annotation (R.A));
+      end if;
       Nodes (Positive (N)).Sym := Natural (Add (Sym));
       Nodes (Positive (N)).Ty := Natural (T);
       Names.Declare_Local (R.Name, Symbol_Id (Get (N).Sym));
@@ -8746,7 +8945,7 @@ package body Check is
          when N_Assign =>
             T := Check_Assign (N);
          when N_Cast =>
-            T := Check_Cast (N);
+            T := Check_Cast (N, Expected);
          when N_Intrinsic =>
             T := Check_Intrinsic (N);
          when N_Field =>

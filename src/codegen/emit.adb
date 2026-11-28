@@ -661,9 +661,8 @@ package body Emit is
       --  소멸자가 있는 임시값을 맞추면 그 값을 숨은 바인딩에 둔다: 갈래가
       --  가져가거나, 구성을 떠날 때(return·break 포함) 소멸한다 (§8.7)
       procedure Hidden_Scrutinee (E : Node_Id) is
-         T : constant Type_Id := Type_Of (E);
       begin
-         if E /= No_Node and then Needs_Destroy (T)
+         if E /= No_Node and then Needs_Destroy (Type_Of (E))
            and then not Object_Expr (E)
          then
             declare
@@ -672,9 +671,9 @@ package body Emit is
             begin
                S.Kind := Sym_Local;
                S.Name := Idents.Intern ("scrutinee");
-               S.Ty := Natural (T);
+               S.Ty := Natural (Type_Of (E));
                X := Symbols.Add (S);
-               Bind_Slot (Natural (X), T);
+               Bind_Slot (Natural (X), Type_Of (E));
                Flag_Slots.Include (Natural (X), Allocate_Slot (8, 8));
                Scrut_Syms.Include (E, Natural (X));
             end;
@@ -4370,6 +4369,9 @@ package body Emit is
          Else_L : constant Label := M.New_Label;
          Done_L : constant Label := M.New_Label;
       begin
+         if Rec.B = No_Node then
+            return;   --  미룬 초기화: 바인딩의 자리만 있다 (§4.3)
+         end if;
          Save_Scrutinee (Rec.B, Slot, 0);
          Load_Scrutinee (T, Slot, 0, N);
          Match_Pattern (Rec.P, T, 0, Is_Aggregate (T), Else_L);

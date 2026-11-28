@@ -377,7 +377,22 @@ package body Flow is
                end if;
 
             when N_Let =>
-               if R.P /= No_Node then
+               if R.P /= No_Node and then R.B = No_Node then
+                  --  패턴으로 미룬 초기화 (§4.3): 바인딩은 아직 비어 있다
+                  declare
+                     Syms : Symbol_Sets.Set;
+                  begin
+                     Pattern_Syms (R.P, Syms);
+                     if not S.Dead then
+                        for X of Syms loop
+                           S.Uninit.Include (X);
+                           S.Assigned.Exclude (X);
+                           S.Invalid.Exclude (X);
+                        end loop;
+                     end if;
+                  end;
+                  return;
+               elsif R.P /= No_Node then
                   --  패턴: 가져가는 부분이 있을 때만 옮긴다
                   if Takes (R.P) then
                      Walk (R.B, S);

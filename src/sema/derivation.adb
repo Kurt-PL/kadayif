@@ -1336,7 +1336,9 @@ package body Derivation is
             Pop_Scope;
 
          when N_Let =>
-            if R.P /= No_Node then
+            if R.P /= No_Node and then R.B = No_Node then
+               return;   --  패턴으로 미룬 초기화: 대입이 값을 준다 (§4.3)
+            elsif R.P /= No_Node then
                declare
                   V      : constant Natural := Lower (R.B);
                   T      : constant Type_Id := Type_Of (N);

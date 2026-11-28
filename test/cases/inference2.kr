@@ -1,0 +1,27 @@
+// 타입 추론 (§5.12): 다른 group을 기다리는 대입, 자기 group을 가리키는
+// 대입, e as ?, 패턴으로 미룬 초기화, 부분 주석의 미룬 초기화
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct pr { a: si4, b: si8 }
+struct un { si4, ui2 }
+fn h(x: fe11s52) -> fe11s52 { return x; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let mut x; let mut y; y = 3; x = y; y = 4~ui2;
+    let mut a0; let mut b0; let mut c; c = 1; b0 = c; a0 = b0; c = 7~si8;
+    let mut s; s = 1; s = s * 3; s = 2~ui4;
+    airside { io::printf("%u %ld %u\n\0".ptr, (x as ui4) * 100 + y as ui4, a0 + b0 + c, s); }
+    let k = 300~si4;
+    let k1: ui1 = k as ?;
+    let k2 = h(k as ?);
+    let k3: si8 = (k as ?) * 2;
+    airside { io::printf("%u %g %ld\n\0".ptr, k1 as ui4, k2, k3); }
+    let pr.{ .a, .b };
+    let un.{ p, ? };
+    let .{ d, e }: .{ ui1, fe11s52 };
+    a = 5; b = -2; p = 9; d = 1; e = 2.5;
+    let q: [?; 3];
+    q = [1~ui2, 2, 3];
+    let w: [ui1; ?];
+    w = [7, 8];
+    airside { io::printf("%d %ld %d %u %g %lu %lu\n\0".ptr, a, b, p, d as ui4, e, q.len, w.len); }
+    return 0;
+}
