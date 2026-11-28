@@ -1,0 +1,13 @@
+~1 ~2 | if
+~1 | block
+~1 | match
+~1 ~2 | call field
+~3 ~2 ~1 | nested field
+sink1 ~1 | argument
+~8 ~7 | return
+~4 sink3 ~3 | if let
+sink3 ~3 ~4 | guard pass
+~4 ~3 | guard fail
+~4 ~3 | temporary
+~4 sink3 ~3 | temporary taken
+~4 ~3 | leaving an arm

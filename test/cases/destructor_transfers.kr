@@ -1,0 +1,30 @@
+// 소멸자가 있는 값의 이전 (§8.7, §8.8): 갈래 값, 블록의 express, 임시값과
+// 중첩 필드, if-let과 guard가 가져가기, 임시 scrutinee
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct d { id: si4 } with destruct { airside { io::printf("~%d \0".ptr, self.id); } };
+struct pr { a: d, b: d }
+struct tr { p: pr, k: d }
+enum o { s { d, d }, n }
+fn mk(i: si4) -> d { return d.{ .id = i }; }
+fn mp() -> pr { return pr.{ .a = mk(1), .b = mk(2) }; }
+fn mo() -> o { return o::s.{ mk(3), mk(4) }; }
+fn sink(x: d) { airside { io::printf("sink%d \0".ptr, x.id); } }
+fn nl(t: %ui1) { airside { io::printf("| %s\n\0".ptr, t); } }
+fn pick(c: ui1, a: d, b: d) -> d { return if c == 1 then a else b; }
+fn early() -> si4 { match mo() { let o::s.{ q, ? } -> { return 1; }; ? -> {}; }; return 0; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    { let x = mk(1); let z = mk(2); let y = if argc > 0 then x else z; } nl("if\0".ptr);
+    { let x = mk(1); let y = { express x; }; } nl("block\0".ptr);
+    { let x = mk(1); let y = match argc { 1 -> x; ? -> mk(5); }; } nl("match\0".ptr);
+    { let y = mp().b; } nl("call field\0".ptr);
+    { let t = tr.{ .p = mp(), .k = mk(3) }; let y = t.p.a; } nl("nested field\0".ptr);
+    { let x = mk(1); sink(if argc > 0 then x else mk(4)); } nl("argument\0".ptr);
+    { let y = pick(1, mk(7), mk(8)); } nl("return\0".ptr);
+    { let v = o::s.{ mk(3), mk(4) }; if let o::s.{ q, ? } = v { sink(q); } } nl("if let\0".ptr);
+    { let v = o::s.{ mk(3), mk(4) }; match v { let o::s.{ q, r } if argc > 0 -> sink(q); ? -> {}; }; } nl("guard pass\0".ptr);
+    { let v = o::s.{ mk(3), mk(4) }; match v { let o::s.{ q, r } if argc > 5 -> sink(q); ? -> {}; }; } nl("guard fail\0".ptr);
+    { match mo() { o::n -> {}; ? -> {}; }; } nl("temporary\0".ptr);
+    { match mo() { let o::s.{ q, ? } -> sink(q); ? -> {}; }; } nl("temporary taken\0".ptr);
+    { let k = early(); } nl("leaving an arm\0".ptr);
+    return 0;
+}

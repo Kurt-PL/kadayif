@@ -173,4 +173,9 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - 블록 안의 항목(§4.1): `use`, `#add`, `#path`, `#extern`, trap handler도 받습니다. `use`가 들인 이름은 그 블록 안에서만 보입니다. module·impl·protocol처럼 local item이 아닌 것은 진단합니다.
 - 정적 자료 안에 가져온 심볼의 주소를 둘 수 있습니다(`static fp: airside fn(%ui1) -> si4 = c::puts;`, `static mut p = airside { express &c::x; };`). 실행 파일 작성기가 그 자리를 chained fixup의 bind로 채웁니다(__DATA_CONST와 __DATA 둘 다). 번역 시점 평가기는 `airside { express e; }`를 `e`로 봅니다.
 - 초기식 없는 `static`은 미구현이 아니라 문법 위반이라 오류로 알립니다(§4.5: 외부 객체는 `#extern` 블록에서 선언한다).
+- 소멸자가 있는 값의 이전(§8.7, §8.8):
+  - `if`·`match` 갈래의 값을 옮깁니다(갈래 끝에서 원천을 무효로). 블록의 `express`·`break` 값, 함수 인자와 반환값도 옮깁니다.
+  - 필드 경로: 바인딩이나 임시값(`mp().b`)에서 시작하는 중첩 필드(`t.p.a`)를 옮기면, 단계마다 경로 밖의 형제를 그 자리에서 역순으로 소멸하고 바깥 바인딩을 무효로 합니다.
+  - if-let 패턴도 match 갈래처럼 값을 가져갑니다. guard는 가져가기 전에 평가해서, 갈래를 고르지 않으면 아무것도 옮기지 않습니다.
+  - 소멸자가 있는 임시값을 맞추는 match·if-let·패턴 let은 그 값을 숨은 바인딩(자리와 플래그)에 둡니다. 갈래가 가져가지 않았으면 구성을 떠날 때 소멸합니다. `return`이나 `break`로 떠날 때는 기존 소멸 경로가 처리합니다.
 

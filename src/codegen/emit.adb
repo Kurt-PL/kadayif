@@ -247,6 +247,8 @@ package body Emit is
    Params_Live  : Nat_Vectors.Vector;  --  플래그 있는 매개변수
    Consumed     : Node_Sets.Set;  --  옮겨 가는 문맥이 허락한 식
    Drop_Temps   : Slot_Maps.Map;  --  버리는 스칼라 값을 소멸할 자리
+   --  소멸자가 있는 임시값을 맞추는 구성 (§8.7): 그 값을 담는 숨은 바인딩
+   Scrut_Syms   : Slot_Maps.Map;
    Ret_Slot     : Natural := 0;   --  소멸하는 동안 반환값을 둘 곳
    Raw_Target   : Node_Id := No_Node;
    Callee_Slots : Slot_Maps.Map;  --  포인터를 거친 호출의 피호출 값
@@ -656,6 +658,29 @@ package body Emit is
          return I <= Natural (Ps.Length) and then Types.Is_Open (Ps (I));
       end Lowered_By_Reference;
 
+      --  소멸자가 있는 임시값을 맞추면 그 값을 숨은 바인딩에 둔다: 갈래가
+      --  가져가거나, 구성을 떠날 때(return·break 포함) 소멸한다 (§8.7)
+      procedure Hidden_Scrutinee (E : Node_Id) is
+         T : constant Type_Id := Type_Of (E);
+      begin
+         if E /= No_Node and then Needs_Destroy (T)
+           and then not Object_Expr (E)
+         then
+            declare
+               S : Symbol;
+               X : Symbol_Id;
+            begin
+               S.Kind := Sym_Local;
+               S.Name := Idents.Intern ("scrutinee");
+               S.Ty := Natural (T);
+               X := Symbols.Add (S);
+               Bind_Slot (Natural (X), T);
+               Flag_Slots.Include (Natural (X), Allocate_Slot (8, 8));
+               Scrut_Syms.Include (E, Natural (X));
+            end;
+         end if;
+      end Hidden_Scrutinee;
+
       --  함수 본문의 let과 집합체 임시값에 프레임 자리를 준다
       procedure Allocate_Frame (N : Node_Id) is
       begin
@@ -676,6 +701,7 @@ package body Emit is
                      end if;
                   else
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
+                     Hidden_Scrutinee (R.B);
                   end if;
                when N_Pat_Ident | N_Pat_Bind | N_Pat_Field =>
                   if R.Sym /= 0
@@ -698,6 +724,7 @@ package body Emit is
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
                   end if;
+                  Hidden_Scrutinee (R.A);
                when N_While =>
                   if R.P /= No_Node or else R.D /= No_Node then
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
@@ -802,6 +829,7 @@ package body Emit is
                     or else R.D /= No_Node
                   then
                      Scrut_Slots.Include (N, Allocate_Slot (8, 8));
+                     Hidden_Scrutinee (R.A);
                   end if;
                when N_Unary =>
                   if R.Op = P_Minus
@@ -1968,32 +1996,64 @@ package body Emit is
         (Kind (E) = N_Name and then Get (E).Sym /= 0
          and then Flag_Slots.Contains (Get (E).Sym));
 
-      --  플래그를 가진 바인딩의 필드 (p.a): 옮기면 바깥 객체의 나머지를
-      --  곧 소멸하고 바깥 객체를 무효로 한다 (§8.7)
-      function Field_Flag (E : Node_Id) return Boolean is
-        (Kind (E) = N_Field and then Get (E).Sym /= 0
-         and then Owns_Flag (Get (E).A)
-         and then Kind (Type_Of (Get (E).A)) /= Ty_Ref
-         and then Splittable (Type_Of (Get (E).A)));
+      --  옮길 수 있는 필드 경로 (§8.7): 플래그를 가진 바인딩(p.a.b), 또는
+      --  곧 사라질 임시값(f().a)에서 시작해 참조를 거치지 않고 나눌 수 있는
+      --  구조체의 필드를 따라간다. 옮기면 경로 밖의 나머지를 곧 소멸하고
+      --  바깥 바인딩을 무효로 한다.
+      function Temp_Root (E : Node_Id) return Boolean is
+        (Kind (E) in N_Call | N_Construct | N_Anon
+         and then Node_Temps.Contains (E));
 
+      function Field_Path (E : Node_Id) return Boolean is
+        (Kind (E) = N_Field and then Get (E).Sym /= 0
+         and then Kind (Type_Of (Get (E).A)) /= Ty_Ref
+         and then Splittable (Type_Of (Get (E).A))
+         and then (Owns_Flag (Get (E).A) or else Temp_Root (Get (E).A)
+                   or else Field_Path (Get (E).A)));
+
+      function Path_Root (E : Node_Id) return Node_Id is
+        (if Kind (E) = N_Field then Path_Root (Get (E).A) else E);
+
+      --  경로 E의 바깥 단계부터 E에 들지 않는 형제를 소멸한다
       procedure Transfer_Field (E : Node_Id; R : Temp) is
-         Sym  : constant Natural := Get (Get (E).A).Sym;
-         T    : constant Type_Id := Type_Of (Get (E).A);
+         Root : constant Node_Id := Path_Root (E);
          Skip : constant Label := M.New_Label;
+         Steps : Id_Vectors.Vector;   --  바깥에서 안으로의 필드 식
+         X     : Node_Id := E;
+         Off   : Natural := 0;
       begin
-         --  바깥 객체가 아직 초기화되어 있으면
-         M.Load_Frame (R, Flag_Slots (Sym), Word);
-         M.Test_And_Branch (R, 0, True, Skip);
-         Set_Flag (Sym, False, R);
-         for I in reverse 1 .. Field_Count (T) loop
-            if I /= Get (E).Sym and then Needs_Destroy (Field_Type_Of (T, I))
-            then
-               Frame_Addr (R, Symbols.Get (Symbol_Id (Sym)).Slot);
-               if KSA.Field_Offset (T, I) > 0 then
-                  M.Add_Immediate (R, R, KSA.Field_Offset (T, I));
-               end if;
-               Destroy_Object (Field_Type_Of (T, I), R, R);
-            end if;
+         while Kind (X) = N_Field loop
+            Steps.Prepend (X);
+            X := Get (X).A;
+         end loop;
+         if Owns_Flag (Root) then
+            --  바깥 바인딩이 아직 초기화되어 있으면
+            M.Load_Frame (R, Flag_Slots (Get (Root).Sym), Word);
+            M.Test_And_Branch (R, 0, True, Skip);
+            Set_Flag (Get (Root).Sym, False, R);
+         end if;
+         for S of Steps loop
+            declare
+               T : constant Type_Id := Type_Of (Get (S).A);
+            begin
+               for I in reverse 1 .. Field_Count (T) loop
+                  if I /= Get (S).Sym
+                    and then Needs_Destroy (Field_Type_Of (T, I))
+                  then
+                     if Owns_Flag (Root) then
+                        Frame_Addr
+                          (R, Symbols.Get (Symbol_Id (Get (Root).Sym)).Slot);
+                     else
+                        Frame_Addr (R, Node_Temps (Root));
+                     end if;
+                     if Off + KSA.Field_Offset (T, I) > 0 then
+                        M.Add_Immediate (R, R, Off + KSA.Field_Offset (T, I));
+                     end if;
+                     Destroy_Object (Field_Type_Of (T, I), R, R);
+                  end if;
+               end loop;
+               Off := Off + KSA.Field_Offset (T, Get (S).Sym);
+            end;
          end loop;
          M.Place (Skip);
       end Transfer_Field;
@@ -2007,11 +2067,30 @@ package body Emit is
                when N_Call | N_Construct | N_Anon | N_Unwritten
                   | N_Array_Con =>
                   null;
+               when N_Block | N_Airside | N_Loop | N_While =>
+                  --  express·break가 그 자리에서 옮긴다 (§7.7, §7.8)
+                  null;
+               when N_If =>
+                  --  갈래의 값을 옮긴다 (갈래 끝에서 Release)
+                  if Get (E).B /= No_Node then
+                     Consume (Get (E).B);
+                  end if;
+                  if Get (E).C /= No_Node then
+                     Consume (Get (E).C);
+                  end if;
+               when N_Match =>
+                  for I in 1 .. Get (E).List.Count loop
+                     if Get (Item (Get (E).List, I)).B /= No_Node then
+                        Consume (Get (Item (Get (E).List, I)).B);
+                     end if;
+                  end loop;
                when N_Field =>
-                  if not Field_Flag (E) then
+                  if not Field_Path (E) then
                      Unimplemented (E, "transfers of values whose types have"
                                     & " destructors from this expression"
                                     & " (§8.8)");
+                  elsif Temp_Root (Path_Root (E)) then
+                     Consumed.Include (Path_Root (E));
                   end if;
                when N_Name =>
                   if not Owns_Flag (E) then
@@ -2037,7 +2116,7 @@ package body Emit is
       begin
          if Owns_Flag (E) and then Needs_Destroy (Type_Of (E)) then
             Set_Flag (Get (E).Sym, False, R);
-         elsif Field_Flag (E) and then Needs_Destroy (Type_Of (E)) then
+         elsif Field_Path (E) and then Needs_Destroy (Type_Of (E)) then
             Transfer_Field (E, R);
          end if;
       end Release;
@@ -3929,9 +4008,48 @@ package body Emit is
       end Match_Pattern;
 
       --  맞출 값을 자리에 둔다: 스칼라면 그 값, 집합체면 그 주소
+      function Slot_Of_Sym (X : Natural) return Natural is
+        (Symbols.Get (Symbol_Id (X)).Slot);
+
+      --  맞춤 구성을 떠난다: 가져가지 않은 임시 scrutinee를 소멸한다
+      procedure End_Scrutinee (E : Node_Id; R : Temp) is
+      begin
+         if Scrut_Syms.Contains (E) then
+            Destroy_If_Live (Scrut_Syms (E), R + 1);
+            for I in reverse Live.First_Index .. Live.Last_Index loop
+               if Live (I) = Scrut_Syms (E) then
+                  Live.Delete (I);
+                  exit;
+               end if;
+            end loop;
+         end if;
+      end End_Scrutinee;
+
       procedure Save_Scrutinee (E : Node_Id; Slot : Natural; R : Temp) is
          T : constant Type_Id := Type_Of (E);
       begin
+         if Scrut_Syms.Contains (E) then
+            --  임시값을 숨은 바인딩으로 옮긴다
+            declare
+               X : constant Natural := Scrut_Syms (E);
+            begin
+               Consume (E);
+               Value (E, R);
+               Check_Temp (E, R + 2);
+               if Class_Of (T) = Aggregate_Class then
+                  Frame_Addr (R + 1, Slot_Of_Sym (X));
+                  Copy_Of (R + 1, R, T);
+                  M.Store_Frame (R + 1, Slot, Word);
+               else
+                  M.Store_Frame (R, Slot_Of_Sym (X), Shape (E, T));
+                  M.Store_Frame (R, Slot, Shape (E, T));
+               end if;
+               Release (E, R + 1);
+               Set_Flag (X, True, R + 1);
+               Live.Append (X);
+            end;
+            return;
+         end if;
          if Needs_Destroy (T) and then Object_Expr (E) then
             --  객체를 맞출 뿐 옮기지 않는다 (가져가는 바인딩은 미구현)
             Consumed.Include (E);
@@ -3973,9 +4091,13 @@ package body Emit is
          end if;
          Value (E, R);
          if Is_Aggregate (T) and then Kind (Type_Of (E)) /= Ty_Never then
-            Check_Temp (N, R + 1);
+            Check_Temp (N, R + 2);
             Frame_Addr (R + 1, Node_Temps (N));
             Copy_Of (R + 1, R, T);
+         end if;
+         if Consumed.Contains (N) and then Kind (Type_Of (E)) /= Ty_Never then
+            Check_Temp (N, R + 2);
+            Release (E, R + 1);
          end if;
       end Arm_Value;
 
@@ -4113,13 +4235,15 @@ package body Emit is
             end case;
          end Mark;
       begin
-         if not Owns_Flag (Scrut) then
+         if not Owns_Flag (Scrut) and then not Scrut_Syms.Contains (Scrut)
+         then
             Unimplemented (P, "pattern bindings that take values out of this"
                            & " expression (§8.7)");
          end if;
          Rest_Of (P, ST, 0, Rest);
          Mark (P);
-         Set_Flag (Get (Scrut).Sym, False, R);
+         Set_Flag ((if Scrut_Syms.Contains (Scrut) then Scrut_Syms (Scrut)
+                    else Get (Scrut).Sym), False, R);
          for X of Rest loop
             Load_Scrutinee (ST, Slot, R, P);
             if X.Offset > 0 then
@@ -4144,10 +4268,8 @@ package body Emit is
                Load_Scrutinee (ST, Slot, R, N);
                Match_Pattern (Alt.P, ST, R, Is_Aggregate (ST), Next_L);
                if Alt.A /= No_Node then
-                  if Takes (Alt.P) then
-                     Unimplemented (Alt.A, "guards of alternatives whose"
-                                    & " patterns take values (§8.7)");
-                  end if;
+                  --  guard는 가져가기 전에: 바인딩의 자리에는 이미 값이
+                  --  있고, 갈래를 고르지 않으면 아무것도 옮기지 않는다
                   Branch (Alt.A, Next_L, When_Pass => False, R => R);
                end if;
                if Takes (Alt.P) then
@@ -4169,6 +4291,7 @@ package body Emit is
             end;
          end loop;
          M.Place (Done_L);
+         End_Scrutinee (Rec.A, R);
          Finish_Value (N, R, Want);
       end Gen_Match;
 
@@ -4197,10 +4320,6 @@ package body Emit is
       begin
          Save_Scrutinee (Rec.A, Slot, R);
          Load_Scrutinee (ST, Slot, R, N);
-         if Rec.Flags (F_Let) and then Takes (Rec.P) then
-            Unimplemented (Rec.P, "if-let patterns that take values whose"
-                           & " types have destructors (§8.7)");
-         end if;
          if Rec.Flags (F_Let) then
             Match_Pattern (Rec.P, ST, R, Is_Aggregate (ST), Else_L);
          else
@@ -4208,7 +4327,20 @@ package body Emit is
                           Else_L, N);
             Bind_Payload (Rec.P, ST, True, Slot, R);
          end if;
-         Arm_Value (N, Rec.B, R, Want);
+         if Rec.Flags (F_Let) and then Takes (Rec.P) then
+            --  match의 갈래처럼: 가져가고, 갈래를 떠날 때 바인딩을 소멸
+            declare
+               Mark : constant Natural := Natural (Live.Length);
+            begin
+               Check_Temp (N, R + 2);
+               Take (Rec.P, Rec.A, ST, Slot, R);
+               Arm_Value (N, Rec.B, R, Want);
+               Destroy_Down_To (Mark, R + 1);
+               Live.Set_Length (Ada.Containers.Count_Type (Mark));
+            end;
+         else
+            Arm_Value (N, Rec.B, R, Want);
+         end if;
          M.Jump (Done_L);
          M.Place (Else_L);
          if Rec.D /= No_Node then
@@ -4222,6 +4354,7 @@ package body Emit is
          end if;
          Arm_Value (N, Rec.C, R, Want);
          M.Place (Done_L);
+         End_Scrutinee (Rec.A, R);
          Finish_Value (N, R, Want);
       end Gen_If_Pattern;
 
@@ -4254,6 +4387,7 @@ package body Emit is
             Effect (Rec.C);
          end if;
          M.Place (Done_L);
+         End_Scrutinee (Rec.B, 0);
       end Gen_Let_Pattern;
 
       ------------------------------------------------------------------
@@ -6133,9 +6267,15 @@ package body Emit is
                   begin
                      Value (E, R);
                      if Is_Aggregate (T) and then not Check.Diverges (E) then
-                        Check_Temp (N, R + 1);
+                        Check_Temp (N, R + 2);
                         Frame_Addr (R + 1, Node_Temps (N));
                         Copy_Of (R + 1, R, T);
+                     end if;
+                     if Consumed.Contains (N) and then not Check.Diverges (E)
+                     then
+                        --  갈래의 값을 옮겼다 (§8.7)
+                        Check_Temp (N, R + 2);
+                        Release (E, R + 1);
                      end if;
                   end Arm;
                begin
@@ -7051,6 +7191,7 @@ package body Emit is
          Params_Live.Clear;
          Consumed.Clear;
          Drop_Temps.Clear;
+         Scrut_Syms.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;
@@ -7507,6 +7648,7 @@ package body Emit is
          Params_Live.Clear;
          Consumed.Clear;
          Drop_Temps.Clear;
+         Scrut_Syms.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;
@@ -7811,6 +7953,7 @@ package body Emit is
          Params_Live.Clear;
          Consumed.Clear;
          Drop_Temps.Clear;
+         Scrut_Syms.Clear;
          Value_Slots.Clear;
          Spill_Slots.Clear;
          Callee_Slots.Clear;
