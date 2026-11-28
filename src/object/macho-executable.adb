@@ -1,4 +1,5 @@
 with AArch64.Encode;
+with Ada.Containers.Indefinite_Vectors;
 with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
@@ -18,13 +19,190 @@ package body MachO.Executable is
    --  arm64 macOS의 가상 메모리 페이지와 코드 서명이 해시하는 페이지
    VM_Page   : constant := 16#4000#;
    Hash_Page : constant := 16#1000#;
-   Base      : constant Unsigned_64 := 16#1_0000_0000#;
+   --  이미지의 가상 주소 기준: 실행 파일은 __PAGEZERO 뒤, 동적 라이브러리는 0
+   Base      : Unsigned_64 := 16#1_0000_0000#;
 
    Dylinker : constant String := "/usr/lib/dyld";
 
    function Align (N, A : Natural) return Natural is ((N + A - 1) / A * A);
 
    package Index_Vectors is new Ada.Containers.Vectors (Positive, Positive);
+
+   --  export trie (dyld): 이름 → 이미지 기준 주소. 이름은 정렬되어 있다.
+   package Name_Vectors is new Ada.Containers.Indefinite_Vectors
+     (Positive, String);
+   package Nat_Vectors is new Ada.Containers.Vectors (Positive, Natural);
+
+   function Export_Trie
+     (Names : Name_Vectors.Vector; Addrs : Nat_Vectors.Vector)
+      return Byte_Vectors.Vector
+   is
+      type Edge is record
+         Label : Unbounded_String;
+         Child : Positive;
+      end record;
+      package Edge_Vectors is new Ada.Containers.Vectors (Positive, Edge);
+      type Trie_Node is record
+         Terminal : Boolean := False;
+         Addr     : Natural := 0;
+         Edges    : Edge_Vectors.Vector;
+         Offset   : Natural := 0;
+      end record;
+      package Node_Vectors is new Ada.Containers.Vectors
+        (Positive, Trie_Node);
+      Nodes : Node_Vectors.Vector;
+
+      function Nm (K : Positive) return String is (Names.Element (K));
+
+      function Uleb_Len (V : Natural) return Positive is
+         X : Natural := V;
+         L : Positive := 1;
+      begin
+         while X >= 128 loop
+            X := X / 128;
+            L := L + 1;
+         end loop;
+         return L;
+      end Uleb_Len;
+
+      --  Names (Lo .. Hi)는 앞 L 글자가 같다
+      function Build (Lo, Hi : Positive; L : Natural) return Positive is
+         Me : Trie_Node;
+         I  : Natural := Lo;
+         Id : Positive;
+      begin
+         Nodes.Append (Me);
+         Id := Nodes.Last_Index;
+         if Lo <= Hi and then Nm (Lo)'Length = L then
+            Me.Terminal := True;
+            Me.Addr := Addrs (Lo);
+            I := Lo + 1;
+         end if;
+         while I <= Hi loop
+            declare
+               C : constant Character := Nm (I) (Nm (I)'First + L);
+               J : Natural := I;
+               P : Natural;
+            begin
+               while J + 1 <= Hi
+                 and then Nm (J + 1)'Length > L
+                 and then Nm (J + 1) (Nm (J + 1)'First + L) = C
+               loop
+                  J := J + 1;
+               end loop;
+               --  그 무리의 가장 긴 공통 머리
+               P := L + 1;
+               loop
+                  exit when Nm (I)'Length <= P;
+                  declare
+                     Ok : Boolean := True;
+                  begin
+                     for K in I .. J loop
+                        if Nm (K)'Length <= P
+                          or else Nm (K) (Nm (K)'First + P)
+                                  /= Nm (I) (Nm (I)'First + P)
+                        then
+                           Ok := False;
+                        end if;
+                     end loop;
+                     exit when not Ok;
+                  end;
+                  P := P + 1;
+               end loop;
+               declare
+                  Child : constant Positive := Build (I, J, P);
+               begin
+                  Me.Edges.Append
+                    (Edge'(To_Unbounded_String
+                        (Nm (I) (Nm (I)'First + L
+                                    .. Nm (I)'First + P - 1)),
+                      Child));
+               end;
+               I := J + 1;
+            end;
+         end loop;
+         Nodes.Replace_Element (Id, Me);
+         return Id;
+      end Build;
+
+      function Size_Of (N : Trie_Node) return Natural is
+         S : Natural := 1;   --  자식 수
+      begin
+         if N.Terminal then
+            S := S + Uleb_Len (1 + Uleb_Len (N.Addr))
+              + 1 + Uleb_Len (N.Addr);
+         else
+            S := S + 1;
+         end if;
+         for E of N.Edges loop
+            S := S + Length (E.Label) + 1 + Uleb_Len (Nodes (E.Child).Offset);
+         end loop;
+         return S;
+      end Size_Of;
+
+      Out_B   : Byte_Vectors.Vector;
+      Changed : Boolean := True;
+      Root    : Positive;
+
+      procedure Uleb (V : Natural) is
+         X : Natural := V;
+      begin
+         loop
+            if X < 128 then
+               Out_B.Append (Byte (X));
+               exit;
+            end if;
+            Out_B.Append (Byte (X mod 128 + 128));
+            X := X / 128;
+         end loop;
+      end Uleb;
+   begin
+      if Names.Is_Empty then
+         Nodes.Append (Trie_Node'(others => <>));
+         Root := 1;
+      else
+         Root := Build (1, Natural (Names.Length), 0);
+      end if;
+      pragma Assert (Root = 1);
+      --  자리를 정한다: 크기가 바뀌지 않을 때까지
+      while Changed loop
+         Changed := False;
+         declare
+            Off : Natural := 0;
+         begin
+            for I in Nodes.First_Index .. Nodes.Last_Index loop
+               if Nodes (I).Offset /= Off then
+                  declare
+                     N : Trie_Node := Nodes (I);
+                  begin
+                     N.Offset := Off;
+                     Nodes.Replace_Element (I, N);
+                     Changed := True;
+                  end;
+               end if;
+               Off := Off + Size_Of (Nodes (I));
+            end loop;
+         end;
+      end loop;
+      for N of Nodes loop
+         if N.Terminal then
+            Uleb (1 + Uleb_Len (N.Addr));
+            Out_B.Append (0);   --  EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+            Uleb (N.Addr);
+         else
+            Out_B.Append (0);
+         end if;
+         Out_B.Append (Byte (N.Edges.Length));
+         for E of N.Edges loop
+            for Ch of To_String (E.Label) loop
+               Out_B.Append (Byte (Character'Pos (Ch)));
+            end loop;
+            Out_B.Append (0);
+            Uleb (Nodes (E.Child).Offset);
+         end loop;
+      end loop;
+      return Out_B;
+   end Export_Trie;
 
    function Write
      (Obj        : Sections.Object;
@@ -33,8 +211,12 @@ package body MachO.Executable is
       Identifier : String;
       Dylibs     : Libraries.Library_Vectors.Vector;
       Rpaths     : Libraries.String_Vectors.Vector;
-      Strip      : Boolean := False) return Boolean
+      Strip      : Boolean := False;
+      Dylib      : Boolean := False;
+      Install    : String := "") return Boolean
    is
+      --  동적 라이브러리에는 __PAGEZERO가 없다: 세그먼트 번호가 하나 당겨진다
+      Z    : constant Natural := (if Dylib then 1 else 0);
       Buf  : Byte_Vectors.Vector;
       Code : Byte_Vectors.Vector := Obj.Contents (Text);
 
@@ -179,6 +361,7 @@ package body MachO.Executable is
       is (Align (Header + Text'Length + 1, 8));
 
    begin
+      Base := (if Dylib then 0 else 16#1_0000_0000#);
       for R of Obj.Relocs loop
          if not Obj.Symbols (R.Target).Defined then
             --  가져온 서브루틴의 주소(adrp/add)는 그 stub을 가리킨다
@@ -225,7 +408,7 @@ package body MachO.Executable is
          end;
       end loop;
 
-      if Entry_Sym = 0 then
+      if Entry_Sym = 0 and then not Dylib then
          Diagnostics.Report
            (Diagnostics.Error,
             "link edit failed: no entry point '" & Entry_Name & "'");
@@ -239,22 +422,25 @@ package body MachO.Executable is
          Has_Data : constant Boolean := N_Imp > 0 or else Has_PD;
          Has_RW   : constant Boolean := Size (Obj, Sections.Data) > 0;
          N_Segs   : constant Natural :=
-           3 + (if Has_Data then 1 else 0) + (if Has_RW then 1 else 0);
+           3 - Z + (if Has_Data then 1 else 0) + (if Has_RW then 1 else 0);
 
          Dylinker_Cmd : constant Natural :=
-           Align (12 + Dylinker'Length + 1, 8);
+           (if Dylib then Path_Command (24, Install)
+            else Align (12 + Dylinker'Length + 1, 8));
          Dylib_Cmds   : constant Natural :=
            [for L of Dylibs => Path_Command
               (24, To_String (L.Install_Name))]'Reduce ("+", 0);
          Rpath_Cmds   : constant Natural :=
            [for R of Rpaths => Path_Command (12, R)]'Reduce ("+", 0);
          N_Cmds : constant Natural :=
-           N_Segs + 7 + Natural (Dylibs.Length) + Natural (Rpaths.Length);
+           N_Segs + 7 + Natural (Dylibs.Length) + Natural (Rpaths.Length)
+           + (if Dylib then 1 else 0);   --  LC_UUID
          Cmds : constant Natural :=
-           72 + (72 + 3 * 80)
+           (if Dylib then 0 else 72) + (72 + 3 * 80)
            + (if Has_Data then 72 + 80 + (if Has_PD then 80 else 0) else 0)
            + (if Has_RW then 72 + 80 else 0) + 72
-           + 16 + 24 + 80 + Dylinker_Cmd + 24 + 24 + Dylib_Cmds + Rpath_Cmds
+           + 16 + 24 + 80 + Dylinker_Cmd + 24 + (if Dylib then 16 else 24)
+           + Dylib_Cmds + Rpath_Cmds + (if Dylib then 24 else 0)
            + 16;
 
          --  __TEXT: 헤더, 로드 명령, __text, __stubs, __const
@@ -294,7 +480,7 @@ package body MachO.Executable is
          RW_Fix       : constant Boolean :=
            (for some R of Obj.Relocs =>
               R.Kind = Abs64 and then R.Section = Sections.Data);
-         RW_Index     : constant Natural := (if Has_Data then 3 else 2);
+         RW_Index     : constant Natural := (if Has_Data then 3 else 2) - Z;
          RW_Info      : constant Natural := Align (Seg_Info + Seg_Size, 8);
          RW_Pages     : constant Natural := RW_Seg / VM_Page;
          RW_Size      : constant Natural :=
@@ -319,7 +505,8 @@ package body MachO.Executable is
 
             --  심볼 표: 지역, 정의된 외부(이름 순), 가져온 것
             Locals, Externals : Index_Vectors.Vector;
-            Header_Name : constant String := "__mh_execute_header";
+            Header_Name : constant String :=
+              (if Dylib then "__mh_dylib_header" else "__mh_execute_header");
             N_Syms : Natural;
 
             function Name_Of (I : Positive) return String is
@@ -349,7 +536,31 @@ package body MachO.Executable is
               + Natural (Externals.Length) + N_Imp;
 
             declare
-               Sym_Off  : constant Natural := LE_Off + Fixups_Size;
+               --  동적 라이브러리가 내보내는 것: 정의된 외부 심볼 (이름 순)
+               function Export_Addr (I : Positive) return Natural is
+                 (Obj.Symbols (I).Offset
+                  + (case Obj.Symbols (I).Section is
+                       when Text  => Text_Off,
+                       when Const => Const_Off,
+                       when Sections.Data => RW_Off,
+                       when Ptr_Data => PD_Off));
+               function Make_Trie return Byte_Vectors.Vector is
+                  Ns : Name_Vectors.Vector;
+                  As : Nat_Vectors.Vector;
+               begin
+                  if Dylib then
+                     for I of Externals loop
+                        Ns.Append (Name_Of (I));
+                        As.Append (Export_Addr (I));
+                     end loop;
+                  end if;
+                  return Export_Trie (Ns, As);
+               end Make_Trie;
+               Trie     : constant Byte_Vectors.Vector := Make_Trie;
+               Trie_Off : constant Natural := LE_Off + Fixups_Size;
+               Trie_Len : constant Natural :=
+                 (if Dylib then Align (Natural (Trie.Length), 8) else 0);
+               Sym_Off  : constant Natural := Trie_Off + Trie_Len;
                Ind_Off  : constant Natural := Sym_Off + 16 * N_Syms;
                Str_Off  : constant Natural := Ind_Off + 8 * N_Imp;
 
@@ -517,14 +728,19 @@ package body MachO.Executable is
                U32 (Unsigned_32'(16#FEED_FACF#));
                U32 (Unsigned_32'(16#0100_000C#));
                U32 (Natural'(0));
-               U32 (Natural'(2));                     --  MH_EXECUTE
+               --  MH_EXECUTE 또는 MH_DYLIB
+               U32 (Natural'(if Dylib then 6 else 2));
                U32 (N_Cmds);
                U32 (Cmds);
-               --  NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
-               U32 (Unsigned_32'(16#0020_0085#));
+               --  NOUNDEFS | DYLDLINK | TWOLEVEL | PIE, 또는
+               --  NOUNDEFS | DYLDLINK | TWOLEVEL | NO_REEXPORTED_DYLIBS
+               U32 (Unsigned_32'(if Dylib then 16#0010_0085#
+                                 else 16#0020_0085#));
                U32 (Natural'(0));
 
-               Segment ("__PAGEZERO", 0, Base, 0, 0, 0, 0);
+               if not Dylib then
+                  Segment ("__PAGEZERO", 0, Base, 0, 0, 0, 0);
+               end if;
                Segment ("__TEXT", Base, Unsigned_64 (Text_Seg), 0, Text_Seg,
                         5, 3);
                Section ("__text", "__TEXT", Text_Off, Text_Len, 2,
@@ -585,14 +801,24 @@ package body MachO.Executable is
                   U32 (Natural'(0));
                end loop;
 
-               --  LC_LOAD_DYLINKER
+               --  LC_LOAD_DYLINKER, 또는 동적 라이브러리면 LC_ID_DYLIB
                declare
                   Start : constant Natural := Natural (Buf.Length);
                begin
-                  U32 (Natural'(16#E#));
-                  U32 (Dylinker_Cmd);
-                  U32 (Natural'(12));
-                  Text_Bytes (Dylinker);
+                  if Dylib then
+                     U32 (Natural'(16#D#));
+                     U32 (Dylinker_Cmd);
+                     U32 (Natural'(24));
+                     U32 (Natural'(2));
+                     U32 (Natural'(16#1_0000#));
+                     U32 (Natural'(16#1_0000#));
+                     Text_Bytes (Install);
+                  else
+                     U32 (Natural'(16#E#));
+                     U32 (Dylinker_Cmd);
+                     U32 (Natural'(12));
+                     Text_Bytes (Dylinker);
+                  end if;
                   Pad_To (Start + Dylinker_Cmd);
                end;
 
@@ -604,11 +830,46 @@ package body MachO.Executable is
                U32 (Natural'(16#000F_0000#));
                U32 (Natural'(0));
 
-               --  LC_MAIN
-               U32 (Unsigned_32'(16#8000_0028#));
-               U32 (Natural'(24));
-               U64 (Addr_Of (Entry_Sym));
-               U64 (Natural'(0));
+               if Dylib then
+                  --  LC_UUID: dyld가 동적 라이브러리에 요구한다. 코드의
+                  --  해시에서 (버전 4 꼴로)
+                  declare
+                     function Code_Text return String is
+                        R : String (1 .. Natural (Code.Length));
+                     begin
+                        for K in R'Range loop
+                           R (K) := Character'Val (Code (K - 1));
+                        end loop;
+                        return R;
+                     end Code_Text;
+                     H : constant String :=
+                       GNAT.SHA256.Digest (String'(Code_Text));
+                     function Hex (K : Natural) return Natural is
+                       (Natural'Value ("16#" & H (H'First + 2 * K
+                                                  .. H'First + 2 * K + 1)
+                                       & "#"));
+                  begin
+                     U32 (Natural'(16#1B#));
+                     U32 (Natural'(24));
+                     for K in 0 .. 15 loop
+                        U8 ((case K is
+                               when 6 => Hex (K) mod 16 + 16#40#,
+                               when 8 => Hex (K) mod 64 + 16#80#,
+                               when others => Hex (K)));
+                     end loop;
+                  end;
+                  --  LC_DYLD_EXPORTS_TRIE
+                  U32 (Unsigned_32'(16#8000_0033#));
+                  U32 (Natural'(16));
+                  U32 (Trie_Off);
+                  U32 (Natural (Trie.Length));
+               else
+                  --  LC_MAIN
+                  U32 (Unsigned_32'(16#8000_0028#));
+                  U32 (Natural'(24));
+                  U64 (Addr_Of (Entry_Sym));
+                  U64 (Natural'(0));
+               end if;
 
                --  LC_LOAD_DYLIB: 순번은 이 순서로 1부터
                for L of Dylibs loop
@@ -771,7 +1032,7 @@ package body MachO.Executable is
                Pad_To (LE_Off + 32);
                U32 (N_Segs);
                for S in 0 .. N_Segs - 1 loop
-                  U32 ((if Has_Data and then S = 2 then Seg_Info - 32
+                  U32 ((if Has_Data and then S = 2 - Z then Seg_Info - 32
                         elsif RW_Fix and then S = RW_Index then RW_Info - 32
                         else 0));
                end loop;
@@ -832,6 +1093,12 @@ package body MachO.Executable is
                for K in 1 .. N_Imp loop
                   Text_Bytes (Import_Name (K) & ASCII.NUL);
                end loop;
+               if Dylib then
+                  Pad_To (Trie_Off);
+                  for B of Trie loop
+                     Buf.Append (B);
+                  end loop;
+               end if;
                Pad_To (Sym_Off);
 
                --  nlist_64

@@ -1,0 +1,6 @@
+pub struct pt { x: si8, y: si8 }
+pub const scale: si8 = 10;
+pub static mut calls: si8 = 0;
+fn helper(a: si8) -> si8 { return a * scale; }
+pub fn dot(a: pt, b: pt) -> si8 { airside { calls = calls + 1; } return helper(a.x * b.x + a.y * b.y); }
+pub fn area(w: fe11s52, h: fe11s52) -> fe11s52 { airside { calls = calls + 1; } return w * h; }

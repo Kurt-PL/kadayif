@@ -368,10 +368,6 @@ package body Libraries is
                then
                   Lib.Path := To_Unbounded_String (Path);
                   case Kind is
-                     when 1 =>
-                        Fail ("unimplemented: Kurt dynamic libraries ("
-                              & Path & ", KCSS §4.9)");
-                        return False;
                      when 2 =>
                         Fail ("unimplemented: Kurt static libraries ("
                               & Path & ", KCSS §4.9)");
@@ -382,7 +378,8 @@ package body Libraries is
                         return False;
                      when others =>
                         begin
-                           if (if Kind = 3 then Load_Dylib (Path, Lib)
+                           --  name.dl은 kc -G가 쓴 Mach-O 동적 라이브러리다
+                           if (if Kind in 1 | 3 then Load_Dylib (Path, Lib)
                                else Load_Tbd (Path, Lib))
                            then
                               return True;

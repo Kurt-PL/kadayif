@@ -18,6 +18,8 @@ package Linker is
       --  진입점 심볼 (꾸미기 전 이름)
       Entry_Point : Ada.Strings.Unbounded.Unbounded_String :=
         Ada.Strings.Unbounded.To_Unbounded_String ("main");
+      --  -G: 동적 라이브러리 (KCSS §4.3)
+      Dylib     : Boolean := False;
       --  -s: 지역 심볼을 남기지 않는다 (KCSS §4.3)
       Strip     : Boolean := False;
       --  -Q size: 산출물 크기의 상한 (바이트, 0이면 없다, KCSS §4.7)

@@ -35,7 +35,7 @@ package body CLI is
       IO.Put_Line ("  -a               report legal status");
       IO.Put_Line ("  -h               report usage");
       IO.Put_Line ("  -o outfile       name the output file");
-      IO.Put_Line ("  -G              *produce a dynamic library");
+      IO.Put_Line ("  -G               produce a dynamic library (file.dl)");
       IO.Put_Line ("  -g               position-independent code (always)");
       IO.Put_Line ("  -d               debugging information (symbol table)");
       IO.Put_Line ("  -s               strip local symbols");
@@ -239,7 +239,8 @@ package body CLI is
                      end if;
                   when 'c' => Compile := True;
                   when 'G' =>
-                     Unimplemented_Option (Arg, "§4.3, dynamic libraries");
+                     --  동적 라이브러리 (KCSS §4.3): -g를 함께 뜻한다
+                     Link.Dylib := True;
                   when 'g' =>
                      --  이 구현의 코드는 늘 위치 독립이다 (adrp, rebase)
                      Forward.Append ("-g");
@@ -434,6 +435,14 @@ package body CLI is
       end if;
       Link.Objects := Objects;
       Link.Strip := Strip_Syms and then not Debug;   --  -d가 이긴다 (§4.14)
+      if Link.Dylib and then Strip_Syms then
+         --  KCSS §4.3이 이 문구를 요구한다
+         Diagnostics.Report
+           (Diagnostics.Warning, "-s ignored: you asked to strip the symbols"
+            & " from a dynamic library, which would leave nothing to link"
+            & " against. That was a foolish combination.");
+         Link.Strip := False;
+      end if;
 
       declare
          Stop : constant Pipeline.Stop_After :=

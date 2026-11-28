@@ -60,7 +60,9 @@ package body Linker is
          Identifier => Ada.Directories.Simple_Name (Output),
          Dylibs     => Dylibs,
          Rpaths     => Opts.Rpaths,
-         Strip      => Opts.Strip)
+         Strip      => Opts.Strip,
+         Dylib      => Opts.Dylib,
+         Install    => Ada.Directories.Full_Name (Output))
         and then Within_Limit;
    end Link;
 

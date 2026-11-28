@@ -20,6 +20,10 @@ package MachO.Executable is
       Dylibs     : Libraries.Library_Vectors.Vector;
       Rpaths     : Libraries.String_Vectors.Vector;
       --  -s (KCSS §4.3): 지역 심볼을 심볼 표에 남기지 않는다
-      Strip      : Boolean := False) return Boolean;
+      Strip      : Boolean := False;
+      --  -G (KCSS §4.3): 이름 Install의 동적 라이브러리. 진입점이 없고
+      --  정의된 외부 심볼을 내보낸다.
+      Dylib      : Boolean := False;
+      Install    : String := "") return Boolean;
 
 end MachO.Executable;

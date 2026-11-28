@@ -818,7 +818,20 @@ package body Pipeline is
                return Write_File (Output & ".kr", Text);
             end;
          end if;
-         return Pipeline.Link (Obj, Output, Link);
+         if not Pipeline.Link (Obj, Output, Link) then
+            return False;
+         elsif Link.Dylib then
+            --  동적 라이브러리의 인터페이스 원천 (KCSS §6.2): file.dl.kr
+            declare
+               Ok   : Boolean;
+               Text : constant String :=
+                 Interface_Source (Unit, Id, Ada.Directories.Base_Name
+                                               (Output), Ok);
+            begin
+               return Ok and then Write_File (Output & ".kr", Text);
+            end;
+         end if;
+         return True;
       end;
    end Translate;
 
