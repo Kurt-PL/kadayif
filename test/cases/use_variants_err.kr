@@ -1,0 +1,5 @@
+enum colour { red }
+struct s { a: si4 }
+use colour::green;
+use s::nothing;
+fn g() -> si4 { { use colour::red; } return red as si4; }

@@ -1,35 +1,20 @@
-#extern io {
-    variadic fn printf(%ui1) -> si4;
+enum colour { red, green, blue } with copyable;
+fn f() -> si4 {
+    use colour::green;
+    #extern lc { fn abs(x: si4) -> si4; }
+    let g = green as si4;
+    return g + airside { express lc::abs(-40); };
 }
-
-fn show(v: saddr) {
-    airside { io::printf("%ld\n\0".ptr, v); }
+fn h() -> si4 {
+    let green = 100~si4;   // 바깥 use는 여기 없다
+    return green;
 }
-
-fn helper() -> si4 { return 1~si4; }
-
-fn outer(x: si4) -> si4 {
-    // 블록 안의 항목 (§4.1): 이 블록에서만 보인다
-    struct pair { a: si4, b: si4 } with copyable;
-    type num = si4;
-    const base: num = 100~si4;
-    fn helper() -> si4 { return 2~si4; }          // 바깥의 helper를 가린다
-    fn sum(p: pair) -> num { return p.a + p.b + base + helper(); }
-    let p = pair.{ .a = x, .b = 3~si4 };
-    return sum(p);
-}
-
-fn other() -> si4 {
-    fn helper() -> si4 { return 3~si4; }          // 다른 블록의 같은 이름
-    {
-        fn deeper() -> si4 { return helper() * 10~si4; }
-        return deeper();
-    }
-}
-
 extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
-    show(outer(4~si4) as saddr);                  // 109
-    show(helper() as saddr);                      // 1
-    show(other() as saddr);                       // 30
+    {
+        use colour::*;
+        let b = blue as si4;
+        #extern io { variadic fn printf(%ui1) -> si4; }
+        airside { io::printf("%d %d %d\n\0".ptr, f(), h(), b); }
+    }
     return 0;
 }

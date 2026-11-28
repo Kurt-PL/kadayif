@@ -1296,7 +1296,92 @@ package body Check is
       end;
    end Alias_Type;
 
+   ---------------------------------------------------------------------
+   --  use가 variant나 implanted item에 붙인 이름 (§4.13.2): 그 이름은 use가
+   --  고른 경로를 뜻한다. 이름공간과 이름 → 경로 노드.
+
+   package Use_Alias_Maps is new Ada.Containers.Indefinite_Ordered_Maps
+     (String, Node_Id);
+   package Id_Name_Vectors is new Ada.Containers.Vectors
+     (Positive, Idents.Ident, Idents."=");
+   Use_Aliases : Use_Alias_Maps.Map;
+
+   function Alias_Key (Space : Symbol_Id; Name : Idents.Ident) return String
+   is (Natural'Image (Natural (Space)) & ":" & Idents.Image (Name));
+
+   --  블록 안의 use (§4.1): 그 블록 안에서만
+   function Block_Alias_Key (B : Node_Id; Name : Idents.Ident) return String
+   is ("B" & Natural'Image (Natural (B)) & ":" & Idents.Image (Name));
+
+   --  지금 열려 있는 블록 (안쪽이 끝)
+   Alias_Blocks : Id_Vectors.Vector;
+
+   --  경로의 첫 단계가 보통 이름으로는 아무것도 가리키지 않고 use 별칭이면
+   --  그 경로로 펼친다 (지역 바인딩이 별칭을 가린다)
+   procedure Expand_Use (Path_N : Node_Id) is
+      P : constant Node := Get (Path_N);
+   begin
+      if P.Kind /= N_Path or else P.List.Count = 0
+        or else Kind (Item (P.List, 1)) /= N_Segment
+        or else Names.Lookup (Get (Item (P.List, 1)).Name) /= No_Symbol
+      then
+         return;
+      end if;
+      declare
+         First : constant Node := Get (Item (P.List, 1));
+         Space : Symbol_Id := Names.Current_Namespace;
+         Key   : Unbounded_String;
+      begin
+         for B of reverse Alias_Blocks loop
+            if Use_Aliases.Contains (Block_Alias_Key (B, First.Name)) then
+               Key := To_Unbounded_String (Block_Alias_Key (B, First.Name));
+               exit;
+            end if;
+         end loop;
+         loop
+            if Length (Key) = 0
+              and then Use_Aliases.Contains (Alias_Key (Space, First.Name))
+            then
+               Key := To_Unbounded_String (Alias_Key (Space, First.Name));
+            end if;
+            if Length (Key) > 0 then
+               declare
+                  A    : constant Node :=
+                    Get (Use_Aliases (To_String (Key)));
+                  Segs : Id_Vectors.Vector;
+               begin
+                  for I in 1 .. A.List.Count loop
+                     declare
+                        X : Node := Get (Item (A.List, I));
+                     begin
+                        if I = A.List.Count then
+                           X.List := First.List;   --  제네릭 인자는 그대로
+                        end if;
+                        X.Pos := First.Pos;
+                        Segs.Append (Add (X));
+                     end;
+                  end loop;
+                  for I in 2 .. P.List.Count loop
+                     Segs.Append (Item (P.List, I));
+                  end loop;
+                  Nodes (Positive (Path_N)).List := Make_List (Segs);
+               end;
+               return;
+            end if;
+            exit when not Parent_Of.Contains (Space);
+            Space := Parent_Of (Space);
+         end loop;
+      end;
+   end Expand_Use;
+
+   function Resolve_Path_Type_1 (N : Node_Id) return Type_Id;
    function Resolve_Path_Type (N : Node_Id) return Type_Id is
+   begin
+      Expand_Use (N);
+      return Resolve_Path_Type_1 (N);
+   end Resolve_Path_Type;
+
+   function Resolve_Path_Type_1 (N : Node_Id) return Type_Id is
       Path : constant Node := Get (N);
    begin
       if Path.List.Count > 1 then
@@ -1436,7 +1521,7 @@ package body Check is
          Error (N, "unknown type '" & Name & "'");
          return Error_Type;
       end;
-   end Resolve_Path_Type;
+   end Resolve_Path_Type_1;
 
    function Ref_Tribe (Op : Token_Kind) return Tribe is
      (case Op is
@@ -2325,6 +2410,7 @@ package body Check is
          Names.Pop_Scope;
       end loop;
       Context_Chain := Want;
+      Alias_Blocks := Want;
       for B of Want loop
          Names.Push_Scope;
          Declare_Block_Locals (B);
@@ -3383,6 +3469,72 @@ package body Check is
 
    Uses_Done : Node_Sets.Set;
 
+   function Has_Variant (T : Type_Id; M : Idents.Ident) return Boolean is
+     (Kind (T) = Ty_Composite and then Is_Variant (T)
+      and then (for some V of Info (T).Variants => V.Name = M));
+
+   --  이름 Name을 경로 Prefix(와 Child)의 별칭으로 지금 이름공간에
+   procedure Add_Use_Alias (N, E : Node_Id; Name : Idents.Ident;
+                            Prefix : Node_Id;
+                            Child : Idents.Ident := Idents.No_Ident) is
+      K : constant String :=
+        (if Get (N).Flags (F_Local)
+         then Block_Alias_Key (Chain_Of (N).Last_Element, Name)
+         else Alias_Key (Names.Current_Namespace, Name));
+      P : Node := Get (Prefix);
+   begin
+      if Names.Clash (Name) /= No_Symbol or else Use_Aliases.Contains (K) then
+         --  '*'는 이미 있는 이름을 건너뛴다
+         if Child = Idents.No_Ident then
+            Names.Report_Clash (Get (E).Pos, Name);
+         end if;
+         return;
+      end if;
+      if Child /= Idents.No_Ident then
+         declare
+            Segs : Id_Vectors.Vector;
+            C    : Node := Get (Item (P.List, P.List.Count));
+         begin
+            for I in 1 .. P.List.Count loop
+               Segs.Append (Item (P.List, I));
+            end loop;
+            C.Name := Child;
+            C.List := Empty_List;
+            Segs.Append (Add (C));
+            P.List := Make_List (Segs);
+         end;
+      end if;
+      Use_Aliases.Include (K, Add (P));
+   end Add_Use_Alias;
+
+   --  T에 inherent impl이 준 항목의 이름들
+   function Inherent_Names (T : Type_Id) return Id_Name_Vectors.Vector is
+      R : Id_Name_Vectors.Vector;
+      U : constant Node := Get (Root_Unit);
+   begin
+      for I in 1 .. U.List.Count loop
+         declare
+            X : constant Node := Get (Item (U.List, I));
+         begin
+            if X.Kind = N_Impl and then X.B = No_Node then
+               for J in 1 .. X.List.Count loop
+                  declare
+                     It : constant Node := Get (Item (X.List, J));
+                  begin
+                     if It.Name /= Idents.No_Ident
+                       and then Impl_Items.Contains (Item_Key (T, It.Name))
+                       and then not R.Contains (It.Name)
+                     then
+                        R.Append (It.Name);
+                     end if;
+                  end;
+               end loop;
+            end if;
+         end;
+      end loop;
+      return R;
+   end Inherent_Names;
+
    procedure Resolve_Uses (Unit : Node_Id; Final : Boolean) is
       U        : constant Node := Get (Unit);
       Progress : Boolean := True;
@@ -3401,12 +3553,33 @@ package body Check is
          for I in 2 .. Path.List.Count loop
             if S = No_Symbol then
                return False;
-            elsif Symbols.Get (S).Kind /= Sym_Namespace then
-               if Final then
-                  Unimplemented (E, "use of variants and implanted items"
-                                 & " (§4.13.2)");
-                  return True;
+            elsif Symbols.Get (S).Kind = Sym_Type
+              and then I = Path.List.Count
+            then
+               --  T::v, T::item: variant나 implanted item (§4.13.2)
+               if not Final then
+                  return False;
                end if;
+               declare
+                  T  : constant Type_Id := Type_Id (Symbols.Get (S).Ty);
+                  M  : constant Idents.Ident := Get (Item (Path.List, I)).Name;
+                  Am : Boolean := False;
+               begin
+                  if not (Has_Variant (T, M)
+                          or else Impl_Items.Contains (Item_Key (T, M))
+                          or else Blanket_Item (T, M, Am) /= No_Symbol)
+                  then
+                     Error (E, Quote (T) & " has no variant or implanted item"
+                            & " '" & Idents.Image (M) & "'");
+                  elsif Pub then
+                     Unimplemented (E, "pub use of variants and implanted"
+                                    & " items (§4.13.2)");
+                  else
+                     Add_Use_Alias (N, E, R.Name, R.A);
+                  end if;
+               end;
+               return True;
+            elsif Symbols.Get (S).Kind /= Sym_Namespace then
                return False;
             end if;
             S := Member (S, Get (Item (Path.List, I)).Name, E);
@@ -3418,8 +3591,29 @@ package body Check is
             --  보이는 자식 전부: 모든 선언이 들어온 뒤에
             if not Final then
                return False;
+            elsif Symbols.Get (S).Kind = Sym_Type then
+               --  타입의 자식: variant와 inherent impl의 항목 (§4.13.2)
+               declare
+                  T : constant Type_Id := Type_Id (Symbols.Get (S).Ty);
+               begin
+                  if Pub then
+                     Unimplemented (E, "pub use of the children of a type"
+                                    & " (§4.13.2)");
+                     return True;
+                  end if;
+                  if Is_Variant (T) and then Kind (T) = Ty_Composite then
+                     for V of Info (T).Variants loop
+                        Add_Use_Alias (N, E, V.Name, R.A, V.Name);
+                     end loop;
+                  end if;
+                  for Name of Inherent_Names (T) loop
+                     Add_Use_Alias (N, E, Name, R.A, Name);
+                  end loop;
+               end;
+               return True;
             elsif Symbols.Get (S).Kind /= Sym_Namespace then
-               Unimplemented (E, "use of the children of a type (§4.13.2)");
+               Error (E, "the path before '*' shall reach a namespace or a"
+                      & " type");
                return True;
             end if;
             declare
@@ -3432,13 +3626,19 @@ package body Check is
                   if (X.Pub or else Inside (Names.Current_Namespace, Owner))
                     and then Names.Clash (X.Name) = No_Symbol
                   then
-                     Names.Declare_Global (X.Name, X.Sym, Pub);
+                     if Get (N).Flags (F_Local) then
+                        Declare_Item_Name (N, X.Name, X.Sym);
+                     else
+                        Names.Declare_Global (X.Name, X.Sym, Pub);
+                     end if;
                   end if;
                end loop;
             end;
             return True;
          end if;
-         if Names.Clash (R.Name) /= No_Symbol then
+         if Get (N).Flags (F_Local) then
+            Declare_Item_Name (N, R.Name, S);
+         elsif Names.Clash (R.Name) /= No_Symbol then
             Names.Report_Clash (R.Pos, R.Name);
          else
             Names.Declare_Global (R.Name, S, Pub);
@@ -4243,7 +4443,14 @@ package body Check is
       Variant : Natural := 0;
    end record;
 
+   function Resolve_Value_1 (N : Node_Id) return Value_Target;
    function Resolve_Value (N : Node_Id) return Value_Target is
+   begin
+      Expand_Use (Get (N).A);
+      return Resolve_Value_1 (N);
+   end Resolve_Value;
+
+   function Resolve_Value_1 (N : Node_Id) return Value_Target is
       Path   : constant Node := Get (Get (N).A);
       Count  : constant Natural := Path.List.Count;
       First  : constant Node := Get (Item (Path.List, 1));
@@ -4477,7 +4684,7 @@ package body Check is
       end if;
       Nodes (Positive (N)).Sym := Natural (S);
       return (V_Symbol, S, No_Type, 0);
-   end Resolve_Value;
+   end Resolve_Value_1;
 
    --  바인딩이나 서브루틴을 가리켜야 하는 이름 식의 심볼
    function Resolve_Name (N : Node_Id) return Symbol_Id is
@@ -7942,11 +8149,6 @@ package body Check is
    --  배열 길이: 번역 시점 상수인 정수 리터럴 (§5.7, §6.2.5)
    function Array_Length (E : Node_Id) return Integer is
    begin
-      if Kind (E) /= N_Int_Lit then
-         Unimplemented (E, "array lengths other than an integer literal"
-                        & " (§6.11)");
-         return -1;
-      end if;
       Check_Against (E, Uaddr);
       if Kind (Type_Of (E)) = Ty_Error then
          return -1;
@@ -8281,8 +8483,38 @@ package body Check is
                   then Get (Expected).Target else No_Type);
                Elem   : Type_Id := No_Type;
                Len    : Integer;
+               Len_P  : Type_Id := No_Type;   --  의존 매개변수 길이
             begin
-               if R.Kind = N_Repeat then
+               if R.Kind = N_Repeat
+                 and then (Kind (R.B) /= N_Int_Lit
+                           or else Get (R.B).A /= No_Node)
+               then
+                  --  번역 시점에 접히는 식, 또는 의존 매개변수 (§6.2.5, §6.11)
+                  declare
+                     L : constant Type_Id := Dep_Value (R.B, Uaddr);
+                  begin
+                     if Kind (L) = Ty_Error then
+                        Len := -1;
+                     elsif Kind (L) = Ty_Param then
+                        Len_P := L;
+                        Len := 0;
+                     elsif Get (L).Value < 0
+                       or else Get (L).Value > Long_Long_Integer (Integer'Last)
+                     then
+                        Error (R.B, "array length out of range");
+                        Len := -1;
+                     else
+                        Len := Natural (Get (L).Value);
+                     end if;
+                  end;
+                  Elem := Check_Expr (R.A, Elem_E);
+                  if Kind (Elem) /= Ty_Error and then not Is_Copyable (Elem)
+                  then
+                     Error (N, "a repeat construction shall have a copyable"
+                            & " element type, not " & Quote (Elem));
+                     Elem := Error_Type;
+                  end if;
+               elsif R.Kind = N_Repeat then
                   Len := Array_Length (R.B);
                   Elem := Check_Expr (R.A, Elem_E);
                   if Kind (Elem) /= Ty_Error and then not Is_Copyable (Elem)
@@ -8319,7 +8551,9 @@ package body Check is
                   end if;
                end if;
                T := (if Len < 0 or else Kind (Elem) = Ty_Error
-                     then Error_Type else Array_Of (Elem, Len));
+                     then Error_Type
+                     elsif Len_P /= No_Type then Array_Of_Param (Elem, Len_P)
+                     else Array_Of (Elem, Len));
             end;
          when N_Int_Lit =>
             T := Check_Int_Literal (N, Expected);
@@ -8522,6 +8756,7 @@ package body Check is
             Targets.Append (Loop_Entry'(N, R.Name, Expected, True));
             Names.Push_Scope;
             Declare_Block_Locals (N);
+            Alias_Blocks.Append (N);
             for I in 1 .. R.List.Count loop
                declare
                   Item_N : constant Node_Id := Item (R.List, I);
@@ -8556,6 +8791,7 @@ package body Check is
                   end if;
                end if;
             end loop;
+            Alias_Blocks.Delete_Last;
             Names.Pop_Scope;
             Targets.Delete_Last;
             if Supplies.Contains (N) then

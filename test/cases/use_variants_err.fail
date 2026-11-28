@@ -1,0 +1,3 @@
+error - 'colour' has no variant or implanted item 'green' at test/cases/use_variants_err.kr on 3:18
+error - 's' has no variant or implanted item 'nothing' at test/cases/use_variants_err.kr on 4:15
+error - unknown name 'red' at test/cases/use_variants_err.kr on 5:45

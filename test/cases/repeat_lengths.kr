@@ -1,0 +1,14 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+const n: uaddr = 3;
+struct pt { a: ui8, b: ui4 }
+fn fill[let N: uaddr](v: ui1) -> [ui1; N] { return [v; N]; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = [7~ui1; n * 2 + 1];
+    let b: [ui2; pt'size / 4] = [5; pt'size / 4];
+    let c = fill[5](9);
+    let mut s = 0~uaddr;
+    let mut i = 0~uaddr;
+    while i < a.len { s = s + a.len; i = i + 1; }
+    airside { io::printf("%lu %lu %lu %u\n\0".ptr, a.len, b.len, s, c.len as ui4 * 0 + 5); }
+    return 0;
+}

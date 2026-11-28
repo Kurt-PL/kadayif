@@ -1,0 +1,23 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+enum colour { red, green = 5, blue } with copyable;
+enum shape { circle { si4 }, rect { si4, si4 } }
+struct cnt { n: si4 }
+impl cnt {
+    fn make(n: si4) -> cnt { return cnt.{ .n = n }; }
+    const zero: si4 = 0;
+}
+use colour::red;
+use colour::{ green, blue as azul };
+use shape::*;
+use cnt::make;
+use cnt::*;
+fn v(c: colour) -> si4 { return c as si4; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let a = red;
+    let s = rect.{ 2, 3 };
+    let area = match s { let rect.{ w, h } -> w * h; let circle.{ r } -> r; ? -> 0; };
+    let red = 40~si4;
+    let k = make(7);
+    airside { io::printf("%d %d %d %d %d %d %d\n\0".ptr, v(a), v(green), v(azul), area, red, k.n, zero); }
+    return 0;
+}

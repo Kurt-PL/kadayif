@@ -168,4 +168,7 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
   - `-P prefix=path`: `#path`와 이름공간 하나를 함께 쓰고, 같은 접두를 두 번 선언하면 오류입니다.
   - `-`: 표준 입력을 원천으로 받고, 위치는 작업 디렉터리입니다.
   - 남은 것: `-G`(동적 라이브러리), `-i`(링커 스크립트), `.sl`·`.s` 피연산자.
+- 반복 구성 `[x; n]`의 길이(§6.2.5): 정수 리터럴 밖에 번역 시점에 접히는 식(const, `T'size`, 산술)과 의존 매개변수를 받습니다.
+- `use`(§4.13.2)가 variant와 implanted item을 가리킬 수 있습니다(`use colour::red;`, `use cnt::make;`, `use shape::*;`). 들인 이름은 그 경로의 별칭이고, 그 이름이 보통 이름으로 아무것도 가리키지 않을 때만 쓰는 자리에서 경로로 펼칩니다(그래서 지역 바인딩이 가립니다). 타입의 `*`는 variant와 inherent impl의 항목을 들입니다. 남은 것: 그런 `pub use`.
+- 블록 안의 항목(§4.1): `use`, `#add`, `#path`, `#extern`, trap handler도 받습니다. `use`가 들인 이름은 그 블록 안에서만 보입니다. module·impl·protocol처럼 local item이 아닌 것은 진단합니다.
 

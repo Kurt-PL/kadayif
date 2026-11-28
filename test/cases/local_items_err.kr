@@ -1,2 +1,2 @@
-fn f() -> si4 { let x: si4 = 1~si4; fn g() -> si4 { return x; } return g(); }
-fn h() -> si4 { { fn k() -> si4 { return 1~si4; } } return k(); }
+enum colour { red }
+fn f() { protocol p { fn q(&self); } }

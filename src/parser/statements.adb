@@ -1,3 +1,4 @@
+with Diagnostics;
 with Ada.Strings.Unbounded;
 with Declarations;
 with Expressions;
@@ -114,11 +115,13 @@ package body Statements is
                It : constant Node_Id := Declarations.Parse_Item;
             begin
                if Kind (It) not in N_Fn | N_Struct | N_Enum | N_Contract
-                                 | N_Static | N_Type_Alias
-                 or else (Kind (It) = N_Fn
-                          and then Nodes (Positive (It)).Flags (F_Static))
+                                 | N_Static | N_Type_Alias | N_Use | N_Add
+                                 | N_Path_Decl | N_Extern
                then
-                  Unimplemented ("this kind of item within a block (§4.1)");
+                  --  global_item: module, impl, protocol, global instruct
+                  Diagnostics.Error
+                    (Nodes (Positive (It)).Pos, "this item shall not appear"
+                     & " within a block; only local items may (§4.1)");
                end if;
                Nodes (Positive (It)).Flags (F_Local) := True;
                Local_Items.Append (It);

@@ -1,2 +1,1 @@
-error - unknown name 'k' at test/cases/local_items_err.kr on 2:60
-error - unknown name 'x' at test/cases/local_items_err.kr on 1:60
+error - this item shall not appear within a block; only local items may (§4.1) at test/cases/local_items_err.kr on 2:10
