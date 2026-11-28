@@ -1,0 +1,16 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct nb[T: numeric + copyable] { v: T }
+fn cls(v: verdict[%void, void]) -> uaddr {
+    let d = contract v else { return 99; };
+    // field 3: 인자 벡터 → [tyd, numeric desc, copyable desc]
+    let args = airside { express *(((d as! uaddr) + 24) as! %%ui1); };
+    let ad = airside { express *(((args as! uaddr) + 8) as! %%ui1); };
+    let a = airside { express *(ad as! %ui2); };
+    let e = airside { express *(((ad as! uaddr) + 2) as! %ui1); };
+    let s = airside { express *(((ad as! uaddr) + 3) as! %ui1); };
+    return (a as uaddr) * 10000 + (e as uaddr) * 100 + s as uaddr;
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside { io::printf("%lu %lu\n\0".ptr, cls(nb[si4]'bound(type)), cls(nb[fe11s52]'bound(type))); }
+    return 0;
+}

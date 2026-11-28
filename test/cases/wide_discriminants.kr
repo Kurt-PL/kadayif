@@ -1,0 +1,5 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+enum e { a = 0xffff_ffff_ffff_fff0~ui8, b = 1~ui8, c } with { discrim(ui8), copyable }
+enum f { x = -0x7fff_ffff_ffff_ffff~si8, y } with { discrim(si8), copyable }
+fn k(v: e) -> si4 { return match v { e::a -> 1; e::b -> 2; e::c -> 3; ? -> 0; }; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 { airside { io::printf("%lx %lu %ld %d %d\n\0".ptr, e::a as ui8, e::c as ui8, f::x as si8, k(e::a), k(e::c)); } return 0; }

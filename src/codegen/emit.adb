@@ -2599,24 +2599,21 @@ package body Emit is
                Sections.Define (Obj, Args, Sections.Ptr_Data,
                                 Sections.Size (Obj, Sections.Ptr_Data), False);
                for I in 1 .. Natural (Ps.Length) loop
-                  declare
-                     G : constant Type_Rec := Types.Get (Ps (I));
-                  begin
-                     if G.Bound_Integer or else G.Bound_Numeric
-                       or else G.Bound_Primitive or else G.Bound_Copyable
-                       or else G.Bound_Atomic or else G.Bound_Transact
-                       or else G.Bound_Variadic
-                     then
-                        Unimplemented (No_Node, "type descriptors of"
-                                       & " instantiations whose parameters"
-                                       & " carry built-in bounds (§6.13.2)");
-                     end if;
-                     Put_Pointer (Sections.Ptr_Data, Type_Desc (As (I)));
-                     for Q of G.Protocols loop
+                  --  zone 3과 같은 차례: type 디스크립터, bound 원소마다 그
+                  --  디스크립터 (§6.13.2, §4.10.2)
+                  Put_Pointer (Sections.Ptr_Data, Type_Desc (As (I)));
+                  for C of Check.Bound_Elements (Ps (I)) loop
+                     if C > 0 then
                         Put_Pointer (Sections.Ptr_Data,
-                                     Proto_Desc (As (I), Natural (Q)));
-                     end loop;
-                  end;
+                                     Proto_Desc (As (I), C));
+                     elsif C >= -3 then
+                        Put_Pointer (Sections.Ptr_Data, Arith_Desc (As (I)));
+                     else
+                        Empty_Wanted := True;
+                        Put_Pointer
+                          (Sections.Ptr_Data, Data_Label ("kd_empty"));
+                     end if;
+                  end loop;
                end loop;
             end;
          end if;
@@ -3558,7 +3555,8 @@ package body Emit is
          Rec     : constant Node := Get (N);
          T       : constant Type_Id := Type_Of (N);
          Variant : constant Natural := Rec.Sym;
-         Done    : array (1 .. 64) of Boolean := [others => False];
+         package Index_Sets is new Ada.Containers.Ordered_Sets (Natural);
+         Done    : Index_Sets.Set;
 
          function Offset_Of (Index : Positive) return Natural is
            (if Variant = 0 then KSA.Field_Offset (T, Index)
@@ -3596,14 +3594,14 @@ package body Emit is
                   E     : constant Node_Id :=
                     (if Kind (It) = N_Field_Init then Get (It).A else It);
                begin
-                  Done (Index) := True;
+                  Done.Include (Index);
                   Field_Off_Into (T, Index, R + 1);
                   M.Arith (Add, R + 1, R, R + 1, Word);
                   Store_Value (E, R + 1, 0, R + 2);
                end;
             end loop;
             for I in 1 .. Field_Count loop
-               if not Done (I) and then Default_Of (I) /= 0 then
+               if not Done.Contains (I) and then Default_Of (I) /= 0 then
                   Field_Off_Into (T, I, R + 1);
                   M.Arith (Add, R + 1, R, R + 1, Word);
                   Store_Value (Node_Id (Default_Of (I)), R + 1, 0, R + 2);
@@ -3631,13 +3629,13 @@ package body Emit is
                E     : constant Node_Id :=
                  (if Kind (It) = N_Field_Init then Get (It).A else It);
             begin
-               Done (Index) := True;
+               Done.Include (Index);
                Store_Value (E, R, Offset_Of (Index), R + 1);
             end;
          end loop;
 
          for I in 1 .. Field_Count loop
-            if not Done (I) and then Default_Of (I) /= 0 then
+            if not Done.Contains (I) and then Default_Of (I) /= 0 then
                Store_Value (Node_Id (Default_Of (I)), R, Offset_Of (I),
                             R + 1);
             end if;

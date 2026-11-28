@@ -2626,14 +2626,18 @@ package body Check is
                            end if;
                         end;
                      end if;
-                     if Value < -(To_Big_Integer (2) ** 62)
-                       or else Value > To_Big_Integer (2) ** 62
+                     if Value < -(To_Big_Integer (2) ** 63)
+                       or else Value >= To_Big_Integer (2) ** 64
                      then
                         Unimplemented (VR.A, "discriminant values beyond"
-                                       & " 62 bits (§4.8)");
+                                       & " 64 bits (§4.8)");
                      else
+                        --  64비트 비트 패턴으로 둔다 (부호는 판별자 타입이)
                         V.Value := Long_Long_Integer'Value
-                          (To_String (Value));
+                          (To_String
+                             (if Value >= To_Big_Integer (2) ** 63
+                              then Value - To_Big_Integer (2) ** 64
+                              else Value));
                         V.Canonical := True;
                         Explicit := True;
                      end if;
@@ -2774,9 +2778,15 @@ package body Check is
                C.Disc := Void;
             elsif Discrim_Given /= No_Type then
                if Is_Int (Discrim_Given)
-                 and then (not Fits (From_String (Lo'Image), Discrim_Given)
-                           or else not Fits (From_String (Hi'Image),
-                                             Discrim_Given))
+                 and then (for some V of C.Variants =>
+                             not V.Wild
+                             and then not Fits
+                               ((if not Get (Discrim_Given).Signed
+                                   and then V.Value < 0
+                                 then From_String (V.Value'Image)
+                                      + To_Big_Integer (2) ** 64
+                                 else From_String (V.Value'Image)),
+                                Discrim_Given))
                then
                   Error (N, "a discriminant value does not fit in "
                          & Quote (Discrim_Given));
@@ -6914,7 +6924,7 @@ package body Check is
       T       : Type_Id := V.Ty;
       Fields  : Field_Vectors.Vector;
       Form    : Form_Kind;
-      Filled  : array (1 .. 64) of Boolean := [others => False];
+      Filled  : Nat_Sets.Set;
    begin
       case V.Kind is
          when V_None =>
@@ -7004,10 +7014,6 @@ package body Check is
       end if;
 
       Construction_Shape (T, V.Variant, Fields, Form);
-      if Natural (Fields.Length) > Filled'Length then
-         Unimplemented (N, "composite types with more than 64 fields");
-         return Error_Type;
-      end if;
 
       if R.Flags (F_Braces) and then Form = Unit_Form then
          Error (N, "a type or variant in unit form takes no curly brackets");
@@ -7037,11 +7043,11 @@ package body Check is
                   if Index = 0 then
                      Error (It, "no field '" & Idents.Image (Get (It).Name)
                             & "'");
-                  elsif Filled (Index) then
+                  elsif Filled.Contains (Index) then
                      Error (It, "field '" & Idents.Image (Get (It).Name)
                             & "' is initialized twice");
                   else
-                     Filled (Index) := True;
+                     Filled.Include (Index);
                      Nodes (Positive (It)).Sym := Index;
                      Check_Against (Get (It).A, Fields (Index).Ty);
                      Set_Type (It, Fields (Index).Ty);
@@ -7056,7 +7062,7 @@ package body Check is
                   Error (It, "too many fields");
                   return Error_Type;
                end if;
-               Filled (I) := True;
+               Filled.Include (I);
                Check_Against (It, Fields (I).Ty);
             end if;
          end;
@@ -7064,7 +7070,7 @@ package body Check is
 
       --  빠진 필드는 기본값이 있어야 한다
       for F in 1 .. Natural (Fields.Length) loop
-         if not Filled (F) and then not Fields (F).Pad
+         if not Filled.Contains (F) and then not Fields (F).Pad
            and then Fields (F).Default = 0
          then
             Error (N, "field "
