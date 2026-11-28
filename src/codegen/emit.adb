@@ -503,11 +503,47 @@ package body Emit is
       function Static_Of (N : Node_Id) return Natural is
          S : constant Symbol_Id := Symbol_Id (Get (N).Sym);
       begin
-         if Check.Is_Proto_Const (S) then
+         if Check.Is_Proto_Const (S) and then Check.Qual_Self (N) /= No_Type
+         then
             return Natural (Check.Impl_Method (S, Sub (Check.Qual_Self (N))));
          end if;
          return Natural (S);
       end Static_Of;
+
+      procedure Static_Address (R : Temp; Sym : Natural);
+      procedure Bound_Desc (A : Type_Id; Code : Integer; Dst : Temp;
+                            At_N : Node_Id);
+
+      --  이름 N이 가리키는 permanent object의 주소. lowered 본문의
+      --  (T impl P)::c에서 T가 열려 있으면 받은 protocol 디스크립터의
+      --  zone 3 칸이 그 주소다 (§9.5.3, §9.5.4).
+      procedure Static_Object_Address (N : Node_Id; R : Temp) is
+         S : constant Symbol_Id := Symbol_Id (Get (N).Sym);
+      begin
+         if Poly_Mode and then Check.Is_Proto_Const (S)
+           and then Check.Qual_Self (N) /= No_Type
+           and then Types.Is_Open (Sub (Check.Qual_Self (N)))
+         then
+            declare
+               P  : constant Natural := Check.Owner_Of (S);
+               Cs : constant Types.Type_Vectors.Vector := Check.Consts_Of (P);
+               K  : Natural := 0;
+            begin
+               for J in 1 .. Natural (Cs.Length) loop
+                  if Symbol_Id (Cs.Element (J)) = S then
+                     K := J - 1;
+                  end if;
+               end loop;
+               Bound_Desc (Sub (Check.Qual_Self (N)), P, R, N);
+               M.Load_Field
+                 (R, R, 8 * (Natural (Check.Supers_Of (P).Length)
+                             + Natural (Check.Items_Of (P).Length) + K),
+                  Word);
+            end;
+            return;
+         end if;
+         Static_Address (R, Static_Of (N));
+      end Static_Object_Address;
 
       --  static 바인딩의 주소: 가져온 것이면 GOT에서 (§10.5)
       procedure Static_Address (R : Temp; Sym : Natural) is
@@ -2259,7 +2295,7 @@ package body Emit is
          case Rec.Kind is
             when N_Name =>
                if Is_Static (N) then
-                  Static_Address (R, Static_Of (N));
+                  Static_Object_Address (N, R);
                else
                   Frame_Addr (R, Slot_Of (N));
                end if;
@@ -2623,10 +2659,6 @@ package body Emit is
             Unimplemented (No_Node, "protocol types whose generic arguments"
                            & " name generic parameters (§9.6)");
          end if;
-         if Check.Has_Consts (R.P) then
-            Unimplemented (No_Node, "zone 3 of protocol descriptors: implanted"
-                           & " constants through a protocol type (§9.5.3)");
-         end if;
          Align_Section (Sections.Ptr_Data, 8);
          Sections.Define (Obj, To_String (R.Label), Sections.Ptr_Data,
                           Sections.Size (Obj, Sections.Ptr_Data), False);
@@ -2643,6 +2675,19 @@ package body Emit is
                          To_Unbounded_String
                            ("klp_" & San (Image (R.T)) & "_"
                             & Img (Natural (S)))))));
+         end loop;
+         --  zone 3: 그 타입의 implanted constant의 객체 (§9.5.3)
+         for C of Check.Consts_Of (R.P) loop
+            declare
+               X : constant Symbol_Id :=
+                 Check.Impl_Method (Symbol_Id (C), R.T);
+            begin
+               if X = No_Symbol then
+                  Unimplemented (No_Node, "zone 3 of protocol descriptors:"
+                                 & " this implanted constant (§9.5.3)");
+               end if;
+               Put_Pointer (Sections.Ptr_Data, Static_Label (Natural (X)));
+            end;
          end loop;
       end Emit_Proto_Desc;
 
@@ -6006,7 +6051,7 @@ package body Emit is
                   end if;
                elsif Is_Static (N) then
                   if Class_Of (T) /= Nothing then
-                     Static_Address (R, Static_Of (N));
+                     Static_Object_Address (N, R);
                      if Class_Of (T) = Scalar_Class then
                         M.Load_Field (R, R, 0, Shape (N, T));
                      end if;
@@ -8129,10 +8174,13 @@ package body Emit is
       for I in 1 .. U.List.Count loop
          if Kind (Item (U.List, I)) = N_Static then
             Static_Data (Item (U.List, I));
-         elsif Kind (Item (U.List, I)) = N_Impl then
-            --  implanted constant (§9.1)
+         elsif Kind (Item (U.List, I)) in N_Impl | N_Protocol then
+            --  implanted constant, protocol의 기본값 (§9.1)
             for J in 1 .. Get (Item (U.List, I)).List.Count loop
                if Kind (Item (Get (Item (U.List, I)).List, J)) = N_Static
+                 and then (Kind (Item (U.List, I)) = N_Impl
+                           or else Check.Is_Default_Const
+                                     (Item (Get (Item (U.List, I)).List, J)))
                then
                   Static_Data (Item (Get (Item (U.List, I)).List, J));
                end if;

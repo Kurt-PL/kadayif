@@ -1,0 +1,40 @@
+// (T impl P)::item의 기본 본문·열린 타입·정적 항목, 기본 implanted constant,
+// protocol 디스크립터 zone 3, extern implanted subroutine, 제네릭 implantation의 상수
+#extern io { variadic fn printf(%ui1) -> si4; }
+protocol p {
+    const k: si4;
+    const j: si8 = 40;
+    fn f(&self) -> si4;
+    fn d(&self) -> si4 { return 4; }
+    fn make() -> selftype;
+}
+struct s { n: si4 }
+impl s as p {
+    const k: si4 = 9;
+    extern fn f(&self) -> si4 { return self.n; }
+    fn make() -> s { return s.{ .n = 6 }; }
+}
+impl ui1 as p { const k: si4 = 1; const j: si8 = 2; fn f(&self) -> si4 { return 7; } fn make() -> ui1 { return 0; } }
+struct t;
+impl t { extern fn sf() -> si4 { return 3; } }
+struct b[T] { v: T }
+impl(T) b[T] { const c: si4 = 11; }
+protocol q { const k: si4; }
+impl(T) b[T] as q { const k: si4 = 12; }
+fn g[T: p](x: &T) -> si8 { return ((T impl p)::f(x) as si8) * 1000 + (T impl p)::j; }
+fn gq[X: q](x: X) -> si4 { return (X impl q)::k; }
+fn rd(d: &dyn p) -> si8 {
+    let w = airside { express (&d as! %%ui8); };
+    let prd = airside { express *((w as! uaddr + 16) as! %%ui8); };
+    let pk = airside { express *((prd as! uaddr + 24) as! %%si4); };
+    let pj = airside { express *((prd as! uaddr + 32) as! %%si8); };
+    return airside { express (*pk as si8) * 100 + *pj; };
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = (s impl p)::make();
+    let d: &dyn p = &x;
+    let h: fn[T: p](x: &T) -> si8 = g;
+    airside { io::printf("%d %d %ld %ld %ld\n\0".ptr, (s impl p)::d(&x), (s impl p)::f(&x), (s impl p)::j, g(&x), h(&1~ui1)); }
+    airside { io::printf("%d %ld %d %d %d\n\0".ptr, d.f(), rd(d), t::sf(), b[ui1]::c, (b[ui2] impl q)::k + gq(b.{ .v = 1~ui4 })); }
+    return 0;
+}

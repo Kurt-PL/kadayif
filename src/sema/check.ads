@@ -46,6 +46,9 @@ package Check is
    end record;
    function Bound_Query (N : AST.Node_Id) return Bound_Result;
 
+   --  protocol 본문의 기본 implanted constant로 평가해 둔 것 (§9.1)
+   function Is_Default_Const (N : AST.Node_Id) return Boolean;
+
    --  닫힌 타입 T에 대한 레이아웃 질의 N의 값 (§6.13.1)
    function Intrinsic_Value (N : AST.Node_Id; T : Types.Type_Id)
                              return Natural;
@@ -81,6 +84,8 @@ package Check is
    function Owner_Of (S : Symbols.Symbol_Id) return Natural;
    function Supers_Of (P : Natural) return Types.Type_Vectors.Vector;
    function Items_Of (P : Natural) return Types.Type_Vectors.Vector;
+   --  protocol 본문의 implanted constant, 선언 차례 (zone 3, §9.5.3)
+   function Consts_Of (P : Natural) return Types.Type_Vectors.Vector;
 
    --  protocol의 implanted constant (§9.3)와 (T impl P)::c의 열린 T
    function Has_Consts (P : Natural) return Boolean;

@@ -254,6 +254,21 @@ package body Check is
       return R;
    end Items_Of;
 
+   function Consts_Of (P : Natural) return Types.Type_Vectors.Vector is
+      R    : Type_Vectors.Vector;
+      Decl : constant Node :=
+        Nodes (Symbols.Get (Symbol_Id (P)).Decl);
+   begin
+      for I in 1 .. Decl.List.Count loop
+         if Nodes (Positive (Item (Decl.List, I))).Kind = N_Static then
+            R.Append (Type_Id (Protocols.Element (P).Consts.Element
+                                 (Item_Key (0, Nodes (Positive
+                                    (Item (Decl.List, I))).Name))));
+         end if;
+      end loop;
+      return R;
+   end Consts_Of;
+
    function Bound_Elements (P : Types.Type_Id) return Bound_Codes is
       O : constant Int_Vectors.Vector :=
         (if Bound_Order.Contains (P) then Bound_Order (P)
@@ -2322,6 +2337,8 @@ package body Check is
       return Make (Rec);
    end Fn_Type;
 
+   In_Impl_Block : Boolean := False;
+
    function New_Fn_Symbol (N : Node_Id; Imported : Boolean) return Symbol_Id is
       R : constant Node := Get (N);
       S : Symbol;
@@ -2343,7 +2360,11 @@ package body Check is
       if R.Flags (F_Symbol) then
          --  #symbol: 외부 이름은 그 문자열 (§4.16)
          S.Link_Name := R.Symbol_Text;
-      elsif Imported or else R.Flags (F_Extern) then
+      elsif Imported
+        or else (R.Flags (F_Extern) and then not In_Impl_Block)
+      then
+         --  extern이 붙은 implanted subroutine은 외부 이름을 갖지 않는다:
+         --  extern은 호출 인터페이스만 고른다 (§4.2)
          S.Link_Name := To_Unbounded_String (Idents.Image (R.Name));
       end if;
       return Add (S);
@@ -2864,6 +2885,12 @@ package body Check is
    procedure Declare_Static (N : Node_Id);
    procedure Check_Static (N : Node_Id);
 
+   --  평가해 둔 protocol의 기본 implanted constant (§9.1)
+   package Default_Sets is new Ada.Containers.Ordered_Sets (Node_Id);
+   Default_Consts : Default_Sets.Set;
+   function Is_Default_Const (N : AST.Node_Id) return Boolean is
+     (Default_Consts.Contains (N));
+
    Handler : Node_Id := No_Node;
    function Trap_Handler return Node_Id is (Handler);
 
@@ -3150,7 +3177,9 @@ package body Check is
                   Method_Owner.Include (Natural (S), R.Sym);
                end;
             else
+               In_Impl_Block := True;
                S := New_Fn_Symbol (F, False);
+               In_Impl_Block := False;
                declare
                   Sym : Symbol := Symbols.Get (S);
                   FT  : Type_Rec := Get (Type_Id (Sym.Ty));
@@ -3171,6 +3200,76 @@ package body Check is
       Pop_Generics (Info.Gens);
       In_Protocol_Body := False;
    end Declare_Protocol;
+
+   --  항목 N(의 타입과 식)이 제네릭 매개변수 Gens의 이름을 쓰는가
+   function Names_Generic (N : Node_Id; Gens : Type_Vectors.Vector)
+                           return Boolean is
+      function Walk (X : Node_Id) return Boolean is
+      begin
+         if X = No_Node then
+            return False;
+         end if;
+         declare
+            R : constant Node := Get (X);
+         begin
+            if R.Kind = N_Segment
+              and then (for some G of Gens =>
+                          Get (G).Param_Name = R.Name)
+            then
+               return True;
+            end if;
+            if Walk (R.A) or else Walk (R.B) or else Walk (R.C) then
+               return True;
+            end if;
+            for I in 1 .. R.List.Count loop
+               if Walk (Item (R.List, I)) then
+                  return True;
+               end if;
+            end loop;
+            return False;
+         end;
+      end Walk;
+   begin
+      return not Gens.Is_Empty and then Walk (N);
+   end Names_Generic;
+
+   --  T에 맞는 impl(…) 블록이 P에 준 항목 Key
+   function Blanket_Const (T : Type_Id; P : Natural; Key : Long_Long_Integer)
+                           return Symbol_Id is
+      BA : Type_Vectors.Vector;
+      BI : constant Natural := Find_Proto_Blanket (T, P, BA);
+   begin
+      if BI /= 0 and then Proto_Blankets (BI).Items.Contains (Key) then
+         return Proto_Blankets (BI).Items (Key);
+      end if;
+      return No_Symbol;
+   end Blanket_Const;
+
+   --  타입 노드가 selftype을 쓰는가
+   function Mentions_Selftype (T : Node_Id) return Boolean is
+   begin
+      if T = No_Node then
+         return False;
+      end if;
+      declare
+         R : constant Node := Get (T);
+      begin
+         if R.Kind = N_Segment
+           and then Idents.Image (R.Name) = "selftype"
+         then
+            return True;
+         end if;
+         if Mentions_Selftype (R.A) or else Mentions_Selftype (R.B) then
+            return True;
+         end if;
+         for I in 1 .. R.List.Count loop
+            if Mentions_Selftype (Item (R.List, I)) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end;
+   end Mentions_Selftype;
 
    --  protocol impl 블록 (§9.4)
    procedure Declare_Protocol_Impl_1 (N : Node_Id;
@@ -3260,9 +3359,10 @@ package body Check is
                Key : constant Long_Long_Integer := Item_Key (0, FR.Name);
                S   : Symbol_Id;
             begin
-               if FR.Kind = N_Static and then not Gens.Is_Empty then
+               if FR.Kind = N_Static and then Names_Generic (F, Gens) then
                   Unimplemented (F, "implanted constants of generic protocol"
-                                 & " implantations (§9.1)");
+                                 & " implantations that name the generic"
+                                 & " parameters (§9.1)");
                elsif FR.Kind = N_Static then
                   if not PI.Consts.Contains (Key) then
                      Error (F, "'" & Idents.Image (Symbols.Get (P).Name)
@@ -3311,7 +3411,9 @@ package body Check is
                   Error (F, "'" & Idents.Image (FR.Name)
                          & "' is provided twice");
                else
+                  In_Impl_Block := True;
                   S := New_Fn_Symbol (F, False);
+                  In_Impl_Block := False;
                   if not Gens.Is_Empty then
                      Blanket_Item_Syms.Include (Natural (S));
                      declare
@@ -3436,9 +3538,17 @@ package body Check is
                             & Idents.Image (Symbols.Get (M).Name) & "' of '"
                             & Idents.Image (Symbols.Get (P).Name)
                             & "' is not provided");
-                  else
+                  elsif Mentions_Selftype
+                          (Get (Node_Id (Symbols.Get (M).Decl)).A)
+                    or else Mentions_Selftype
+                              (Get (Node_Id (Symbols.Get (M).Decl)).B)
+                  then
                      Unimplemented (N, "default implanted constants of"
-                                    & " protocols (§9.1)");
+                                    & " protocols that name selftype"
+                                    & " (§9.1)");
+                  else
+                     --  기본값을 그대로: protocol의 상수가 이 impl의 상수다
+                     Provided.Insert (Item_Maps.Key (C), M);
                   end if;
                end if;
             end;
@@ -3901,19 +4011,17 @@ package body Check is
                         begin
                            if Kind (T) = Ty_Error then
                               null;
-                           elsif FR.Flags (F_Extern) then
-                              Unimplemented
-                                (F, "extern implanted subroutines (§9.1)");
                            elsif Impl_Items.Contains (Key) then
                               Error (F, "'" & Idents.Image (FR.Name)
                                      & "' is already implanted on "
                                      & Quote (T));
                            elsif FR.Kind = N_Static then
                               --  implanted constant (§9.1): 번역 시점 상수
-                              if not Impl_Generics.Is_Empty then
+                              if Names_Generic (F, Impl_Generics) then
                                  Unimplemented
                                    (F, "implanted constants of generic"
-                                    & " implantations (§9.1)");
+                                    & " implantations that name the"
+                                    & " generic parameters (§9.1)");
                               end if;
                               declare
                                  C : Symbol;
@@ -3928,7 +4036,9 @@ package body Check is
                                  Impl_Items.Insert (Key, S);
                               end;
                            else
+                              In_Impl_Block := True;
                               S := New_Fn_Symbol (F, False);
+                              In_Impl_Block := False;
                               declare
                                  Sym : Symbol := Symbols.Get (S);
                                  Img : String := Image (T);
@@ -4150,6 +4260,24 @@ package body Check is
                end if;
             end loop;
             Current_Selftype := No_Type;
+         elsif Kind (Item (U.List, I)) = N_Protocol then
+            --  기본 implanted constant (§9.1): selftype을 쓰지 않으면 한
+            --  번 평가해 모든 impl이 함께 쓴다
+            for J in 1 .. Get (Item (U.List, I)).List.Count loop
+               declare
+                  C : constant Node_Id :=
+                    Item (Get (Item (U.List, I)).List, J);
+               begin
+                  if Kind (C) = N_Static and then Get (C).B /= No_Node
+                    and then Get (C).Sym /= 0
+                    and then not Mentions_Selftype (Get (C).A)
+                    and then not Mentions_Selftype (Get (C).B)
+                  then
+                     Check_Static (C);
+                     Default_Consts.Include (C);
+                  end if;
+               end;
+            end loop;
          end if;
       end loop;
       Set_Context (No_Node);
@@ -4531,24 +4659,31 @@ package body Check is
                                .Contains (Key)
                   then
                      X := Proto_Impls (Impl_Key (T, Natural (P))) (Key);
+                  elsif Blanket_Const (T, Natural (P), Key) /= No_Symbol then
+                     --  impl(…) 블록이 준 상수 (§9.1)
+                     X := Blanket_Const (T, Natural (P), Key);
                   else
-                     Unimplemented (N, "default implanted constants of"
-                                    & " protocols (§9.1)");
-                     return Result;
+                     --  impl이 주지 않았다: protocol의 기본값 (§9.1)
+                     X := PI.Consts (Key);
+                     if Get (Node_Id (Symbols.Get (X).Decl)).B = No_Node then
+                        Error (N, Quote (T) & " implants no '"
+                               & Idents.Image (Seg (2).Name) & "', and the"
+                               & " protocol gives it no default");
+                        return Result;
+                     elsif Mentions_Selftype
+                             (Get (Node_Id (Symbols.Get (X).Decl)).A)
+                     then
+                        Unimplemented (N, "default implanted constants of"
+                                       & " protocols whose types name"
+                                       & " selftype (§9.1)");
+                        return Result;
+                     end if;
                   end if;
                elsif PI.Methods.Contains (Key) then
-                  if Is_Open (T) then
-                     Unimplemented (N, "invoking protocol subroutines"
-                                    & " through (T impl P)::item with an"
-                                    & " open type (§9.2.1)");
-                     return Result;
-                  end if;
-                  X := Impl_Method (PI.Methods (Key), T);
-                  if X = No_Symbol then
-                     Unimplemented (N, "default protocol subroutines through"
-                                    & " (T impl P)::item (§9.2.1)");
-                     return Result;
-                  end if;
+                  --  protocol의 서브루틴 자체로: selftype은 T (§9.2.1).
+                  --  impl이 준 본문인지 기본 본문인지는 인스턴스가 정한다.
+                  X := PI.Methods (Key);
+                  Path_Selves.Include (N, T);
                else
                   return Not_Found (Seg (2).Name);
                end if;
@@ -4907,6 +5042,12 @@ package body Check is
            and then Impl_Targets.Contains (Natural (S))
          then
             Unify (Impl_Targets (Natural (S)), Path_Selves (R.A), Ps, Args);
+         end if;
+         if Path /= No_Node and then Path_Selves.Contains (R.A)
+           and then Is_Protocol_Method (S) and then not Ps.Is_Empty
+         then
+            --  (T impl P)::item: selftype은 T (§9.2.1)
+            Args.Replace_Element (1, Path_Selves (R.A));
          end if;
          --  Type[args]::item: 타입의 인자에서 impl의 매개변수를 정한다
          if Path /= No_Node and then Get (Path).List.Count >= 2

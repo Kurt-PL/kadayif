@@ -188,4 +188,11 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
   - Kurt로 쓴 런타임 단위 `runtime/kwide.kr`(생성기 `tools/genwide.py`)에 있고, `ui16`·`si16`·`ui32`·`si32`를 쓰는 번역 단위에 더해집니다. 확장 곱은 절반 폭의 확장 곱 넷으로 짭니다(128비트는 `ui8 *@`, 256비트는 그 128비트판).
   - 넓은 정수의 나머지 복합 대입(`<<=`, `>>=`, `+|=` 따위)은 `a op b`로 계산해 옮깁니다(부작용 없는 자리만).
   - 런타임 함수를 직접 부른 1900개쯤과 연산자를 쓴 무작위 시험을 Python과 맞춰 보았습니다.
+- protocol 항목(§9.1, §9.2.1, §9.5.3):
+  - `(T impl P)::item`이 protocol의 서브루틴을 가리키면 그 서브루틴 자체에 selftype = T를 묶습니다. 그래서 기본 본문, 열린 T(lowered 포함), 정적 항목(`(s impl p)::make()`)이 모두 됩니다.
+  - 기본 implanted constant: selftype을 쓰지 않으면 한 번 평가해 그것을 주지 않은 모든 impl이 함께 씁니다.
+  - protocol 디스크립터의 zone 3(그 타입의 implanted constant의 객체)를 냅니다. lowered 본문에서 열린 `(T impl P)::c`는 받은 디스크립터의 그 칸으로 읽습니다.
+  - `extern`이 붙은 implanted subroutine은 호출 인터페이스만 고르고 외부 이름을 갖지 않습니다(§4.2).
+  - 제네릭 implantation(`impl(T) …`)의 상수도 그 제네릭 매개변수를 쓰지 않으면 받습니다.
+  - 남은 것: selftype이나 제네릭 매개변수에 기대는 상수, protocol 항목의 subject bound.
 
