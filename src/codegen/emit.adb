@@ -739,6 +739,17 @@ package body Emit is
            when P_Slash_Pipe_Eq => P_Slash_Pipe,
            when others          => Op);
 
+      --  모든 정수·부동소수점 타입에서 정확한 정수 리터럴 (0 .. 127)
+      function Small_Open_Literal (N : Node_Id) return Boolean is
+        (Kind (N) = N_Int_Lit and then Get (N).A = No_Node
+         and then Ada.Numerics.Big_Numbers.Big_Integers.">="
+                    (Check.Int_Value (N),
+                     Ada.Numerics.Big_Numbers.Big_Integers.To_Big_Integer (0))
+         and then Ada.Numerics.Big_Numbers.Big_Integers."<="
+                    (Check.Int_Value (N),
+                     Ada.Numerics.Big_Numbers.Big_Integers.To_Big_Integer
+                       (127)));
+
       --  소멸자가 있는 임시값을 맞추면 그 값을 숨은 바인딩에 둔다: 갈래가
       --  가져가거나, 구성을 떠날 때(return·break 포함) 소멸한다 (§8.7)
       procedure Hidden_Scrutinee (E : Node_Id) is
@@ -869,6 +880,12 @@ package body Emit is
                when N_Int_Lit | N_Char_Lit | N_Float_Lit | N_Intrinsic =>
                   if Is_Aggregate (Type_Of (N)) then
                      Node_Temps.Include (N, Object_Slot (Type_Of (N)));
+                  end if;
+                  if Poly_Mode and then R.Kind = N_Int_Lit
+                    and then Types.Is_Open (Type_Of (N))
+                  then
+                     --  열린 수 타입의 작은 리터럴: si1 값을 kpoly_cast로
+                     Lowered_Args.Include (N, Allocate_Slot (8, 8));
                   end if;
                when N_Instruct_Item =>
                   if R.A /= No_Node then
@@ -6049,7 +6066,32 @@ package body Emit is
          end if;
          case Rec.Kind is
             when N_Int_Lit | N_Char_Lit | N_Float_Lit =>
-               if Is_Wide (T) or else Is_Wide_Float (T) then
+               if Poly_Mode and then Types.Is_Open (T) then
+                  --  si1 값을 그 타입으로 (§4.10.2)
+                  Poly_Cast_Needed := True;
+                  Check_Temp (N, R + 2);
+                  M.Load_Immediate
+                    (R, Interfaces.Unsigned_64'Value
+                          (Ada.Numerics.Big_Numbers.Big_Integers.To_String
+                             (Check.Int_Value (N))));
+                  Frame_Addr (R + 1, Lowered_Args (N));
+                  M.Store_Field (R, R + 1, 0, (1, True));
+                  for K in 0 .. Integer (R) - 1 loop
+                     M.Save_Temp (Temp (K));
+                  end loop;
+                  M.Move_To_Argument (1, R + 1);
+                  Frame_Addr (R + 1, Node_Temps (N));
+                  M.Move_To_Argument (0, R + 1);
+                  Arith_Into (Types.Builtin ("si1"), R + 1, N);
+                  M.Move_To_Argument (2, R + 1);
+                  Arith_Into (T, R + 1, N);
+                  M.Move_To_Argument (3, R + 1);
+                  M.Call (Asm_Symbol ("kpoly_cast"));
+                  for K in reverse 0 .. Integer (R) - 1 loop
+                     M.Restore_Temp (Temp (K));
+                  end loop;
+                  Frame_Addr (R, Node_Temps (N));
+               elsif Is_Wide (T) or else Is_Wide_Float (T) then
                   Wide_Literal (N, R);
                else
                   Literal (N, R);
@@ -7724,8 +7766,9 @@ package body Emit is
             end if;
             case R.Kind is
                when N_Int_Lit | N_Float_Lit | N_Char_Lit =>
-                  if Open then
-                     Stop_At (N, "literals of " & Types.Image (T));
+                  if Open and then not Small_Open_Literal (N) then
+                     Stop_At (N, "literals of " & Types.Image (T)
+                              & " other than 0 .. 127");
                   end if;
                when N_Cast =>
                   if R.Flags (F_Reinterpret)

@@ -209,4 +209,5 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
   - protocol 항목도 subject bound를 가질 수 있습니다. 주체나 protocol 인자에 selftype을 쓰면 오류입니다.
   - lowered 진입점은 zone 3의 3층(subject bound마다 주체의 type 디스크립터와 protocol 디스크립터)을 받습니다. 부르는 쪽은 서브루틴의 타입이 지닌 subject bound를 이 호출의 인자로 바꿔 넘기고, 4층(둘러싼 protocol의 매개변수)은 그 뒤에 둡니다.
   - subject bound는 서브루틴 타입의 일부입니다. 포인터 타입에 `with impl … as …`를 쓸 수 있고, 맞지 않는 포인터에 담으면 오류입니다. 예전에는 받아들인 뒤 잘못된 코드를 냈습니다.
+- lowered 본문에서 열린 정수 타입의 리터럴: 모든 정수·부동소수점 타입에서 정확한 0 .. 127은 si1 값을 `kpoly_cast`로 그 타입으로 바꿉니다. 그 밖의 값은 인스턴스마다 값 집합에 드는지 알 수 없어 미구현으로 알립니다.
 

@@ -1,0 +1,7 @@
+#extern io { variadic fn printf(%ui1) -> si4; }
+fn f[T: integer](x: T) -> si8 { let y: T = 5; return (x * y + 1) as si8; }
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let g: fn[T: integer](x: T) -> si8 = f;
+    airside { io::printf("%ld %ld %ld\n\0".ptr, g(3~ui2), g(-2~si8), g(100~ui1)); }
+    return 0;
+}
