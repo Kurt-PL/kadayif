@@ -171,4 +171,6 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - 반복 구성 `[x; n]`의 길이(§6.2.5): 정수 리터럴 밖에 번역 시점에 접히는 식(const, `T'size`, 산술)과 의존 매개변수를 받습니다.
 - `use`(§4.13.2)가 variant와 implanted item을 가리킬 수 있습니다(`use colour::red;`, `use cnt::make;`, `use shape::*;`). 들인 이름은 그 경로의 별칭이고, 그 이름이 보통 이름으로 아무것도 가리키지 않을 때만 쓰는 자리에서 경로로 펼칩니다(그래서 지역 바인딩이 가립니다). 타입의 `*`는 variant와 inherent impl의 항목을 들입니다. 남은 것: 그런 `pub use`.
 - 블록 안의 항목(§4.1): `use`, `#add`, `#path`, `#extern`, trap handler도 받습니다. `use`가 들인 이름은 그 블록 안에서만 보입니다. module·impl·protocol처럼 local item이 아닌 것은 진단합니다.
+- 정적 자료 안에 가져온 심볼의 주소를 둘 수 있습니다(`static fp: airside fn(%ui1) -> si4 = c::puts;`, `static mut p = airside { express &c::x; };`). 실행 파일 작성기가 그 자리를 chained fixup의 bind로 채웁니다(__DATA_CONST와 __DATA 둘 다). 번역 시점 평가기는 `airside { express e; }`를 `e`로 봅니다.
+- 초기식 없는 `static`은 미구현이 아니라 문법 위반이라 오류로 알립니다(§4.5: 외부 객체는 `#extern` 블록에서 선언한다).
 

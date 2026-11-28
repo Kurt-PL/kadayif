@@ -182,13 +182,8 @@ package body MachO.Executable is
       for R of Obj.Relocs loop
          if not Obj.Symbols (R.Target).Defined then
             --  가져온 서브루틴의 주소(adrp/add)는 그 stub을 가리킨다
-            if R.Kind = Abs64 then
-               --  Abs64도: 디스크립터는 이 번역 단위의 것만 가리킨다
-               Diagnostics.Report
-                 (Diagnostics.Error,
-                  "unimplemented: data imported through #extern (§10.5)");
-               return False;
-            elsif not Imports.Contains (R.Target) then
+            if not Imports.Contains (R.Target) then
+               --  자료 안의 주소(Abs64)는 dyld가 bind한다
                Imports.Append (R.Target);
             end if;
          end if;
@@ -426,13 +421,21 @@ package body MachO.Executable is
                   Fixups.Append (Fixup'(8 * (K - 1), True, K - 1));
                end loop;
                for R of Obj.Relocs loop
-                  if R.Kind = Abs64 and then R.Section = Ptr_Data then
-                     Fixups.Append
-                       (Fixup'(PD_Off - Data_Off + R.Offset, False,
-                               Addr_Of (R.Target)));
-                  elsif R.Kind = Abs64 and then R.Section = Sections.Data then
-                     RW_Fixups.Append
-                       (Fixup'(R.Offset, False, Addr_Of (R.Target)));
+                  if R.Kind = Abs64 then
+                     declare
+                        Imp : constant Boolean :=
+                          not Obj.Symbols (R.Target).Defined;
+                        V   : constant Natural :=
+                          (if Imp then Imports.Find_Index (R.Target) - 1
+                           else Addr_Of (R.Target));
+                     begin
+                        if R.Section = Ptr_Data then
+                           Fixups.Append
+                             (Fixup'(PD_Off - Data_Off + R.Offset, Imp, V));
+                        elsif R.Section = Sections.Data then
+                           RW_Fixups.Append (Fixup'(R.Offset, Imp, V));
+                        end if;
+                     end;
                   end if;
                end loop;
                Fixup_Sort.Sort (Fixups);
@@ -736,8 +739,12 @@ package body MachO.Executable is
                               Next := (RW_Fixups (I + 1).Offset - F.Offset)
                                 / 4;
                            end if;
-                           V := Shift_Left (Unsigned_64 (Next), 51)
-                             or (Base + Unsigned_64 (F.Value));
+                           V := (if F.Bind
+                                 then Shift_Left (Unsigned_64'(1), 63)
+                                      or Shift_Left (Unsigned_64 (Next), 51)
+                                      or Unsigned_64 (F.Value)
+                                 else Shift_Left (Unsigned_64 (Next), 51)
+                                      or (Base + Unsigned_64 (F.Value)));
                            for B in 0 .. 7 loop
                               Seg (F.Offset + B) :=
                                 Unsigned_8 (Shift_Right (V, 8 * B) and 16#FF#);

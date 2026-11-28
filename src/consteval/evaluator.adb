@@ -30,13 +30,29 @@ package body Evaluator is
 
    function Bits_Of (T : Type_Id) return Natural is (8 * Get (T).Cells);
 
+   --  airside { express e; } 와 { express e; }는 e (§6.10, §7.8)
+   function Unwrap (E : Node_Id) return Node_Id is
+      R : constant Node := Get (E);
+   begin
+      if R.Kind = N_Airside then
+         return Unwrap (R.A);
+      elsif R.Kind = N_Block and then R.List.Count = 1
+        and then Get (Item (R.List, 1)).Kind = N_Express
+        and then Get (Item (R.List, 1)).A /= No_Node
+      then
+         return Unwrap (Get (Item (R.List, 1)).A);
+      end if;
+      return E;
+   end Unwrap;
+
    function Fits (V : Big_Integer; T : Type_Id) return Boolean is
      (if Get (T).Signed
       then V >= -(To_Big_Integer (2) ** (Bits_Of (T) - 1))
            and then V < To_Big_Integer (2) ** (Bits_Of (T) - 1)
       else V >= 0 and then V < To_Big_Integer (2) ** Bits_Of (T));
 
-   function Int_Expr (E : Node_Id) return Big_Integer is
+   function Int_Expr (E0 : Node_Id) return Big_Integer is
+      E : constant Node_Id := Unwrap (E0);
       R : constant Node := Get (E);
       T : constant Type_Id := Type_Of (E);
       V : Big_Integer;
@@ -115,7 +131,7 @@ package body Evaluator is
      (if Kind (T) = Ty_Verdict then To_Big_Integer (if V = 1 then 1 else 0)
       else From_String (Long_Long_Integer'Image (Types.Variant (T, V).Value)));
 
-   procedure Eval (E : Node_Id; T : Type_Id; Offset : Natural;
+   procedure Eval (E0 : Node_Id; T : Type_Id; Offset : Natural;
                    Cells : in out Byte_Vectors.Vector);
 
    procedure Eval_Construct (E : Node_Id; T : Type_Id; Offset : Natural;
@@ -165,7 +181,8 @@ package body Evaluator is
    end Eval_Construct;
 
    --  참조 값: 문자열 리터럴이나 static 바인딩을 가리키는 참조 식
-   procedure Eval_Address (E : Node_Id; Offset : Natural) is
+   procedure Eval_Address (E0 : Node_Id; Offset : Natural) is
+      E : constant Node_Id := Unwrap (E0);
       R : constant Node := Get (E);
    begin
       if Check.Decayed (E) /= 0 then
@@ -213,8 +230,9 @@ package body Evaluator is
       end case;
    end Eval_Address;
 
-   procedure Eval (E : Node_Id; T : Type_Id; Offset : Natural;
+   procedure Eval (E0 : Node_Id; T : Type_Id; Offset : Natural;
                    Cells : in out Byte_Vectors.Vector) is
+      E : constant Node_Id := Unwrap (E0);
       R : constant Node := Get (E);
    begin
       if Kind (T) = Ty_Slice and then Check.Decayed (E) /= 0

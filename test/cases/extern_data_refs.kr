@@ -1,0 +1,14 @@
+// 정적 자료 안의 가져온 주소 (§10.5): dyld bind로 채운다
+#extern c { fn puts(s: %ui1) -> si4; static __stdoutp: %mut ui1; fn fputs(s: %ui1, f: %mut ui1) -> si4; }
+static fp: airside fn(%ui1) -> si4 = c::puts;
+static mut sp: %%mut ui1 = airside { express &c::__stdoutp; };
+struct tbl { f: airside fn(%ui1) -> si4, n: si4 }
+static t: tbl = tbl.{ .f = c::puts, .n = 3 };
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    airside {
+        fp("via static fn pointer\0".ptr);
+        c::fputs("via static data pointer\n\0".ptr, *sp);
+        (t.f)("via struct\0".ptr);
+    }
+    return 0;
+}

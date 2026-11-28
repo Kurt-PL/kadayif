@@ -9178,9 +9178,10 @@ package body Check is
       R     : constant Node := Get (N);
       Sym   : Symbol;
    begin
-      if R.Flags (F_Extern) and then R.B = No_Node then
-         Unimplemented (N, "extern static declarations without an"
-                        & " initializer (§4.5)");
+      if R.B = No_Node then
+         Error (N, "a static declaration shall have an initializer; a"
+                & " foreign object is declared in an #extern block (§4.5,"
+                & " §10.5)");
          return;
       elsif R.Name = Idents.No_Ident then
          return;   --  static ?, const ?: 이름을 들이지 않는다 (§4.4, §4.5)
