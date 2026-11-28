@@ -322,6 +322,23 @@ package body Check is
      (Protocols.Contains (P)
       and then (for some A of Protocols (P).Args => Is_Open (A)));
 
+   function Substitute_Protocol
+     (P : Natural; Params, Args : Types.Type_Vectors.Vector) return Natural
+   is
+   begin
+      if not Is_Open_Protocol (P) then
+         return P;
+      end if;
+      declare
+         A : Type_Vectors.Vector := Protocols (P).Args;
+      begin
+         for E of A loop
+            E := Substitute (E, Params, Args);
+         end loop;
+         return Instantiate_Protocol (Protocols.Element (P).Origin, A);
+      end;
+   end Substitute_Protocol;
+
    function Has_Consts (P : Natural) return Boolean is
      (Protocols.Contains (P) and then not Protocols (P).Consts.Is_Empty);
 

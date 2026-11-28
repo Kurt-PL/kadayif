@@ -142,5 +142,5 @@ KPLSS 0.1이 구현 정의(implementation defined)로 남겨 문서화를 요구
 - 고친 결함: `Save_Temp`로 밀어 둔 셀이 있는 채 식 가운데의 `break`·`continue`·`express`가 바깥으로 뛰면 sp를 되돌리지 않아 반복마다 스택이 샜습니다. 이제 기계가 밀어 둔 바이트 수를 내보낸 순서대로 세고(`Stack_Depth`), 뛰기 전에 루프에 들어올 때의 깊이로 되돌립니다(`Drop_Stack`).
 - lowered signature(§4.10.2)의 zone 2: 닫힌 매개변수는 그 타입 그대로 플랫폼 ABI로 넘깁니다(부동소수점 레지스터, HFA, 16셀 이하 집합체는 레지스터, 그보다 크면 복사본의 주소). 부르는 쪽(`Lowered_Invoke`, 공용 `Put_Fixed_Arg`)과 받는 쪽(lowered 진입점, 공용 `Take_Fixed`)이 같은 `Abi_Of`로 배치합니다. 제네릭 서브루틴 포인터·extern 제네릭·lowered 본문에서 부동소수점·합성 인자를 쓸 수 있습니다.
 - dyn 디스패치(§9.5.4): 제네릭이 아닌 protocol의 메서드는 protocol 디스크립터의 zone 2에 selftype을 고정한 lowered 진입점(`klp_…`)을 두고 lowered 호출로 부릅니다. 인자 수, 부동소수점·합성 인자와 결과의 제한이 없어졌습니다.
-  - 남은 것: 제네릭 protocol(`conv[U]`)의 비제네릭 메서드는 아직 예전 thunk(정수 인자 다섯 개까지)입니다. 그 꼴도 §9.5.4와 다릅니다(protocol 매개변수 타입의 인자를 값으로 넘기고 zone 3에 U의 디스크립터가 없습니다). 그 밖의 것은 거부합니다.
+  - 제네릭 protocol(`conv[U]`)도 같습니다. 칸의 꼴은 protocol이 선언한 시그니처를 따릅니다. 그래서 `U` 타입 매개변수는 `%void`이고, zone 3의 4층에 `U`의 디스크립터가 옵니다. 진입점은 고정한 `U`의 칸을 받기만 합니다(`Lowered_Body`의 `Trail`). 예전의 손으로 짠 thunk와 `Dyn_Invoke`는 없앴습니다.
 

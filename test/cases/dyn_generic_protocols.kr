@@ -1,0 +1,28 @@
+// 제네릭 protocol의 dyn 디스패치 (§9.5.4): U는 %void로, zone 3 4층에 U의 디스크립터
+#extern io { variadic fn printf(%ui1) -> si4; }
+struct v2 { x: fe11s52, y: fe11s52 }
+protocol conv[U: integer] {
+    fn to(&self, k: fe11s52) -> U;
+    fn add(&self, d: U, e: U, p: v2) -> U;
+    fn plus(&self, d: U) -> U { return self.to(1.0) + d; }
+    fn many(&self, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: U) -> U;
+}
+impl ui1 as conv[ui2] {
+    fn to(&self, k: fe11s52) -> ui2 { return *self as ui2 + k as ui2; }
+    fn add(&self, d: ui2, e: ui2, p: v2) -> ui2 { return d + e * 10 + (p.x * p.y) as ui2; }
+    fn many(&self, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: ui2) -> ui2 { return (a + b + c + d + e + f) as ui2 + g; }
+}
+struct bx[T] { v: T }
+impl(T) bx[T] as conv[T] {
+    fn to(&self, k: fe11s52) -> T { return self.v; }
+    fn add(&self, d: T, e: T, p: v2) -> T { return d + e + self.v; }
+    fn many(&self, a: si8, b: si8, c: si8, d: si8, e: si8, f: si8, g: T) -> T { return g; }
+}
+extern fn main(argc: uaddr, argv: %%ui1) -> ui1 {
+    let x = 5~ui1;
+    let d: &dyn conv[ui2] = &x;
+    let b = bx.{ .v = 100~si4 };
+    let e: &dyn conv[si4] = &b;
+    airside { io::printf("%u %u %u %u %d %d %d\n\0".ptr, d.to(2.5) as ui4, d.add(3, 4, v2.{ .x = 1.5, .y = 4.0 }) as ui4, d.plus(10) as ui4, d.many(1, 2, 3, 4, 5, 6, 7) as ui4, e.to(0.0), e.add(1, 2, v2.{ .x = 0.0, .y = 0.0 }), e.plus(5)); }
+    return 0;
+}

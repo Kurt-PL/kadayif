@@ -68,6 +68,10 @@ package Check is
                            return Symbols.Symbol_Id;
    function Is_Open_Protocol (P : Natural) return Boolean;
 
+   --  protocol (인스턴스) P의 인자에서 Params를 Args로 바꾼 인스턴스
+   function Substitute_Protocol
+     (P : Natural; Params, Args : Types.Type_Vectors.Vector) return Natural;
+
    --  Impl_Method가 제네릭 impl 블록의 것이면 그 impl(…) 매개변수의 인자
    function Impl_Args (S : Symbols.Symbol_Id; T : Types.Type_Id)
                        return Types.Type_Vectors.Vector;

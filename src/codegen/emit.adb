@@ -238,7 +238,6 @@ package body Emit is
    Scrut_Slots  : Slot_Maps.Map;  --  패턴에 맞출 값(또는 그 주소)의 자리
    Dyn_Temps    : Slot_Maps.Map;  --  dyn으로 decay한 넓은 참조의 자리
    Dyn_Slots    : Slot_Maps.Map;  --  dyn 호출: 넓은 참조, self, 결과 (8씩)
-   Dyn_Args     : Slot_Maps.Map;  --  dyn 호출의 인자
    Result_Slot  : Natural := 0;   --  x8로 받은 반환 자리의 주소를 둘 곳
    --  lowered 본문: 결과는 zone 1의 자리로 (그 주소를 둔 곳)
    Lowered_Body_Mode : Boolean := False;
@@ -523,27 +522,6 @@ package body Emit is
          Symbols.Table.Replace_Element (Positive (Sym), S);
       end Bind_Slot;
 
-      function Is_Dyn_Call (N : Node_Id) return Boolean is
-         Rec : constant Node := Get (N);
-      begin
-         if Kind (Rec.A) /= N_Name or else Get (Rec.A).Sym = 0
-           or else not Check.Is_Protocol_Method
-                         (Symbol_Id (Get (Rec.A).Sym))
-         then
-            return False;
-         end if;
-         declare
-            A : constant Types.Type_Vectors.Vector :=
-              Check.Instance_Args (N);
-         begin
-            return not A.Is_Empty
-              and then Kind (Sub (A.First_Element)) = Ty_Dyn
-              and then Natural (A.Length) = 1   --  제네릭은 lowered로
-              and then not Check.Proto_Gens
-                             (Symbol_Id (Get (Rec.A).Sym)).Is_Empty;
-         end;
-      end Is_Dyn_Call;
-
       --  dyn을 거친 제네릭 메서드 호출 (§9.5.4)
       function Is_Dyn_Generic_Call (N : Node_Id) return Boolean is
          Rec : constant Node := Get (N);
@@ -558,12 +536,9 @@ package body Emit is
             A : constant Types.Type_Vectors.Vector :=
               Check.Instance_Args (N);
          begin
-            --  제네릭 protocol의 비제네릭 메서드만 thunk로 (Is_Dyn_Call)
             return not A.Is_Empty
               and then Kind (Sub (A.First_Element)) = Ty_Dyn
-              and then (Natural (A.Length) > 1
-                        or else Check.Proto_Gens
-                                  (Symbol_Id (Get (Rec.A).Sym)).Is_Empty);
+              ;
          end;
       end Is_Dyn_Generic_Call;
 
@@ -619,10 +594,39 @@ package body Emit is
       --  서브루틴의 매개변수를 쓴다 (zone 2)
       --  선언한 시그니처의 매개변수 (직접 부르면 그 서브루틴의 것, 포인터면
       --  포인터 타입의 것): zone 2의 꼴은 이것이 정한다
+      --  protocol 항목 S(인스턴스의 것일 수 있다)를 선언한 protocol 본문의
+      --  서브루틴: 디스크립터 칸의 꼴은 protocol이 선언한 대로다 (§9.5.4)
+      function Template_Item (S : Symbol_Id) return Symbol_Id is
+         D : constant Natural := Symbols.Get (S).Decl;
+      begin
+         if D /= 0 and then Get (Node_Id (D)).Kind = N_Fn
+           and then Get (Node_Id (D)).Sym /= 0
+         then
+            return Symbol_Id (Get (Node_Id (D)).Sym);
+         end if;
+         return S;
+      end Template_Item;
+
+      function Is_Proto_Call (N : Node_Id) return Boolean is
+        (Direct_Call (N) and then Check.Is_Protocol_Method (Callee_Sym (N)));
+
+      --  zone 3의 4층: 둘러싼 protocol의 제네릭 매개변수와 그 인자
+      function Proto_Level (N : Node_Id) return Types.Type_Vectors.Vector is
+        (if Is_Proto_Call (N) then Check.Proto_Gens (Callee_Sym (N))
+         else Types.Type_Vectors.Empty_Vector);
+      function Proto_Level_Args (N : Node_Id)
+                                 return Types.Type_Vectors.Vector is
+        (if Is_Proto_Call (N) then Check.Proto_Args (Callee_Sym (N))
+         else Types.Type_Vectors.Empty_Vector);
+
       function Declared_Params (N : Node_Id) return Types.Type_Vectors.Vector
       is
       begin
-         if Direct_Call (N) then
+         if Is_Proto_Call (N) then
+            return Types.Get
+              (Type_Id (Symbols.Get (Template_Item (Callee_Sym (N))).Ty))
+              .Params;
+         elsif Direct_Call (N) then
             return Types.Get (Type_Id (Symbols.Get (Callee_Sym (N)).Ty))
                      .Params;
          end if;
@@ -706,7 +710,8 @@ package body Emit is
                        (N, Allocate_Slot
                           (8 * (R.List.Count + 1
                                 + Zone3_Count (Types.Get (Raw_Type (R.A))
-                                                 .Generics)), 8));
+                                                 .Generics)
+                                + Zone3_Count (Proto_Level (N))), 8));
                      for I in 1 .. R.List.Count loop
                         if Lowered_By_Reference (N, I)
                           or else Is_Aggregate (Type_Of (Item (R.List, I)))
@@ -838,12 +843,6 @@ package body Emit is
             end if;
             if R.Kind = N_Call and then Is_Dyn_Generic_Call (N) then
                Dyn_Slots.Include (N, Allocate_Slot (8, 8));
-            end if;
-            if R.Kind = N_Call and then Is_Dyn_Call (N) then
-               Dyn_Slots.Include (N, Allocate_Slot (24, 8));
-               for I in 2 .. R.List.Count loop
-                  Dyn_Args.Include (Item (R.List, I), Allocate_Slot (8, 8));
-               end loop;
             end if;
             if R.Kind = N_Call then
                for I in 1 .. R.List.Count loop
@@ -2340,7 +2339,7 @@ package body Emit is
       end record;
       package Desc_Vectors is new Ada.Containers.Vectors
         (Positive, Desc_Request);
-      Type_Descs, Proto_Descs, Thunks, Arith_Descs : Desc_Vectors.Vector;
+      Type_Descs, Proto_Descs, Arith_Descs : Desc_Vectors.Vector;
       --  lowered 진입점을 낼 제네릭 서브루틴 (§4.10.2)
       Lowered_Fns : Desc_Vectors.Vector;
 
@@ -2378,12 +2377,6 @@ package body Emit is
         (Want (Lowered_Fns,
                (No_Type, 0, S,
                 To_Unbounded_String ("kl_" & Img (Natural (S))))));
-
-      function Thunk (T : Type_Id; P : Natural; S : Symbol_Id) return String
-      is (Want (Thunks,
-                (T, P, S, To_Unbounded_String
-                            ("kth_" & San (Image (T)) & "_"
-                             & Img (Natural (S))))));
 
       --  데이터 안의 64비트 주소
       --  Target은 데이터 레이블이면 그대로, 함수면 Asm_Symbol을 거친 이름
@@ -2526,210 +2519,17 @@ package body Emit is
             Put_Pointer (Sections.Ptr_Data, Proto_Desc (R.T, Natural (Q)));
          end loop;
          for S of Check.Items_Of (R.P) loop
-            if Natural (Types.Get (Type_Id (Symbols.Get (Symbol_Id (S)).Ty))
-                          .Generics.Length) > 1
-              or else Check.Proto_Gens (Symbol_Id (S)).Is_Empty
-            then
-               --  selftype을 R.T로 고정한 lowered 진입점 (§9.5.4). 제네릭
-               --  protocol의 비제네릭 메서드는 아래의 thunk
-               Put_Pointer
-                 (Sections.Ptr_Data,
-                  Asm_Symbol
-                    (Want (Lowered_Fns,
-                           (R.T, R.P, Symbol_Id (S),
-                            To_Unbounded_String
-                              ("klp_" & San (Image (R.T)) & "_"
-                               & Img (Natural (S)))))));
-            else
-               Put_Pointer (Sections.Ptr_Data,
-                            Asm_Symbol (Thunk (R.T, R.P, Symbol_Id (S))));
-            end if;
+            --  selftype을 R.T로 고정한 lowered 진입점 (§9.5.4)
+            Put_Pointer
+              (Sections.Ptr_Data,
+               Asm_Symbol
+                 (Want (Lowered_Fns,
+                        (R.T, R.P, Symbol_Id (S),
+                         To_Unbounded_String
+                           ("klp_" & San (Image (R.T)) & "_"
+                            & Img (Natural (S)))))));
          end loop;
       end Emit_Proto_Desc;
-
-      --  lowered signature로 부르는 진입점 (§4.10.2, §9.5.4): out, self를
-      --  담은 자리, 닫힌 인자들, tyd, prd를 받아 실제 서브루틴을 부른다
-      procedure Emit_Thunk (R : Desc_Request) is
-         FT   : constant Type_Rec :=
-           Types.Get (Type_Id (Symbols.Get (R.S).Ty));
-         N    : constant Natural := Natural (FT.Params.Length);
-         Impl : constant Symbol_Id := Check.Impl_Method (R.S, R.T);
-         Slot : Natural;
-      begin
-         for I in 2 .. N loop
-            if Class_Of (FT.Params (I)) = Aggregate_Class then
-               Unimplemented (No_Node, "dispatch through a generic"
-                                       & " protocol type with"
-                              & " composite arguments (§9.5.4)");
-            elsif Is_Float (FT.Params (I)) then
-               Unimplemented (No_Node, "dispatch through a generic"
-                                       & " protocol type with"
-                              & " floating-point arguments (§9.5.4)");
-            end if;
-         end loop;
-         if Is_Float (FT.Ret) then
-            Unimplemented (No_Node, "dispatch through a generic"
-                                    & " protocol type with a"
-                           & " floating-point result (§9.5.4)");
-         end if;
-         if Class_Of (FT.Ret) = Aggregate_Class then
-            Unimplemented (No_Node, "dispatch through a generic"
-                                    & " protocol type with a"
-                           & " composite result (§9.5.4)");
-         elsif N > 6 then
-            Unimplemented (No_Node, "dispatch through a generic"
-                                    & " protocol type with"
-                           & " more than five arguments (§9.5.4)");
-         end if;
-         Frame_Top := 0;
-         Slot := Allocate_Slot (8, 8);
-         M.Begin_Function (Asm_Symbol (To_String (R.Label)), Global => False,
-                           Frame_Size => KSA.Round_Up (Frame_Top, 16));
-         M.Move_From_Argument (0, 0);
-         M.Store_Frame (0, Slot, Word);
-         M.Move_From_Argument (1, 1);
-         M.Load_Field (1, 1, 0, Word);
-         for I in 2 .. N loop
-            M.Move_From_Argument (Temp (I), I);
-         end loop;
-         M.Move_To_Argument (0, 1);
-         for I in 2 .. N loop
-            M.Move_To_Argument (I - 1, Temp (I));
-         end loop;
-         if Impl /= No_Symbol then
-            M.Call (Impl_Symbol (R.S, Types.Type_Vectors.To_Vector (R.T, 1)));
-         else
-            M.Call (Asm_Symbol
-                      (Request (R.S, Types.Type_Vectors.To_Vector (R.T, 1))));
-         end if;
-         if Class_Of (Sub (FT.Ret)) = Scalar_Class then
-            M.Move_From_Result (0);
-            M.Load_Frame (1, Slot, Word);
-            M.Store_Field (0, 1, 0, Shape (No_Node, FT.Ret));
-         end if;
-         M.End_Function;
-      end Emit_Thunk;
-
-      --  dyn을 통한 메서드 호출 (§9.6): .prd에서 field lookup으로 진입점을
-      --  얻어 lowered signature로 부른다
-      procedure Dyn_Invoke (N : Node_Id; R : Temp; Want_Result : Boolean) is
-         Rec   : constant Node := Get (N);
-         S     : constant Symbol_Id := Symbol_Id (Get (Rec.A).Sym);
-         Dyn_T : constant Type_Id :=
-           Sub (Check.Instance_Args (N).First_Element);
-         P     : constant Natural := Types.Get (Dyn_T).Index;
-         D     : constant Natural := Check.Owner_Of (S);
-         FT    : constant Type_Rec := Types.Get (Type_Id (Symbols.Get (S).Ty));
-         Base  : constant Natural := Dyn_Slots (N);
-         W_S   : constant Natural := Base;
-         P_S   : constant Natural := Base - 8;
-         O_S   : constant Natural := Base - 16;
-         Path  : Nat_Vectors.Vector;   --  P에서 D까지 zone 1의 색인
-         K     : Natural := 0;
-         Count : constant Natural := Rec.List.Count;
-
-         function Find (From : Natural; Into : in out Nat_Vectors.Vector)
-                        return Boolean is
-         begin
-            if From = D then
-               return True;
-            end if;
-            declare
-               Sup : constant Types.Type_Vectors.Vector :=
-                 Check.Supers_Of (From);
-            begin
-               for J in 1 .. Natural (Sup.Length) loop
-                  Into.Append (J - 1);
-                  if Find (Natural (Sup.Element (J)), Into) then
-                     return True;
-                  end if;
-                  Into.Delete_Last;
-               end loop;
-            end;
-            return False;
-         end Find;
-
-         procedure Lookup_Prd (Dst : Temp) is
-         begin
-            M.Load_Frame (Dst, W_S, Word);
-            M.Load_Field (Dst, Dst, 16, Word);
-            for J of Path loop
-               M.Load_Field (Dst, Dst, 8 * J, Word);
-            end loop;
-         end Lookup_Prd;
-      begin
-         if not Find (P, Path) then
-            raise Program_Error;
-         end if;
-         declare
-            Items : constant Types.Type_Vectors.Vector := Check.Items_Of (D);
-         begin
-            for J in 1 .. Natural (Items.Length) loop
-               if Symbol_Id (Items.Element (J)) = S then
-                  K := J - 1;
-               end if;
-            end loop;
-         end;
-         if Count + 2 > 8 then
-            Unimplemented (N, "dispatch through a generic"
-                              & " protocol type with more"
-                           & " than five arguments (§9.5.4)");
-         end if;
-         for T in 0 .. Integer (R) - 1 loop
-            M.Save_Temp (Temp (T));
-         end loop;
-         Value (Item (Rec.List, 1), 0);
-         M.Store_Frame (0, W_S, Word);
-         M.Load_Field (1, 0, 0, Word);
-         M.Store_Frame (1, P_S, Word);
-         for I in 2 .. Count loop
-            declare
-               A : constant Node_Id := Item (Rec.List, I);
-            begin
-               if Class_Of (Type_Of (A)) = Aggregate_Class
-                 or else Is_Float (Type_Of (A))
-               then
-                  Unimplemented (A, "dispatch through a generic"
-                                    & " protocol type with"
-                                 & " composite or floating-point arguments"
-                                 & " (§9.5.4)");
-               elsif Class_Of (Type_Of (A)) = Scalar_Class then
-                  Value (A, 0);
-                  M.Store_Frame (0, Dyn_Args (A), Word);
-               else
-                  Effect (A);
-               end if;
-            end;
-         end loop;
-         --  진입점: 선언한 protocol의 디스크립터에서 S + k번째 필드
-         Lookup_Prd (1);
-         M.Load_Field
-           (1, 1, 8 * (Natural (Check.Supers_Of (D).Length) + K), Word);
-         Frame_Addr (2, O_S);
-         M.Move_To_Argument (0, 2);
-         Frame_Addr (2, P_S);
-         M.Move_To_Argument (1, 2);
-         for I in 2 .. Count loop
-            if Class_Of (Type_Of (Item (Rec.List, I))) = Scalar_Class then
-               M.Load_Frame (2, Dyn_Args (Item (Rec.List, I)), Word);
-            else
-               M.Load_Immediate (2, 0);
-            end if;
-            M.Move_To_Argument (I, 2);
-         end loop;
-         M.Load_Frame (2, W_S, Word);
-         M.Load_Field (2, 2, 8, Word);
-         M.Move_To_Argument (Count + 1, 2);
-         Lookup_Prd (2);
-         M.Move_To_Argument (Count + 2, 2);
-         M.Call_Register (1);
-         for T in reverse 0 .. Integer (R) - 1 loop
-            M.Restore_Temp (Temp (T));
-         end loop;
-         if Want_Result and then Class_Of (FT.Ret) = Scalar_Class then
-            M.Load_Frame (R, O_S, Shape (N, FT.Ret));
-         end if;
-      end Dyn_Invoke;
 
       --  dyn receiver의 넓은 참조 주소를 둔 자리 (lowered 호출 동안)
       Dyn_W_Slot : Natural := 0;
@@ -2774,7 +2574,11 @@ package body Emit is
                return;
             end;
          elsif Code > 0 and then not Types.Is_Open (A) then
-            M.Data_Address (Dst, Proto_Desc (A, Code));
+            --  protocol의 인자도 이 인스턴스의 것으로 (§9.5.4)
+            M.Data_Address
+              (Dst, Proto_Desc
+                      (A, Check.Substitute_Protocol (Code, Cur_Params,
+                                                     Cur_Args)));
             return;
          elsif Code in -3 .. -1 and then not Types.Is_Open (A) then
             M.Data_Address (Dst, Arith_Desc (A));
@@ -3276,14 +3080,13 @@ package body Emit is
                end if;
             end if;
             return;
-         elsif Is_Dyn_Call (N) then
-            Dyn_Invoke (N, R, Want_Result);
-            return;
          elsif Lowered_Slots.Contains (N) then
             declare
-               Gens : constant Types.Type_Vectors.Vector := Raw.Generics;
+               Gens : constant Types.Type_Vectors.Vector :=
+                 Types.Type_Vectors."&" (Raw.Generics, Proto_Level (N));
                As   : constant Types.Type_Vectors.Vector :=
-                 Sub_All (Check.Instance_Args (N));
+                 Types.Type_Vectors."&" (Sub_All (Check.Instance_Args (N)),
+                                         Sub_All (Proto_Level_Args (N)));
                Ret  : constant Type_Id :=
                  Types.Substitute (Raw.Ret, Gens, As);
             begin
@@ -7228,7 +7031,6 @@ package body Emit is
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
-         Dyn_Args.Clear;
          Flag_Slots.Clear;
          Live.Clear;
          Params_Live.Clear;
@@ -7643,7 +7445,8 @@ package body Emit is
                                   Types.Type_Vectors.Empty_Vector;
                               Self_Level : Boolean := False;
                               Shape_Of   : Symbol_Id := No_Symbol;
-                              Global     : Boolean := False) is
+                              Global     : Boolean := False;
+                              Trail      : Natural := 0) is
          Rec   : constant Node := Get (N);
          Sym   : constant Symbol := Symbols.Get (Symbol_Id (Rec.Sym));
          FT    : constant Type_Rec := Types.Get (Type_Id (Sym.Ty));
@@ -7651,7 +7454,7 @@ package body Emit is
            Without (FT.Generics, Fixed_Params);
          Count : constant Natural := Rec.List.Count;
          Lead  : constant Natural := (if Self_Level then 2 else 0);
-         Z3    : constant Natural := Lead + Zone3_Count (Gens);
+         Z3    : constant Natural := Lead + Zone3_Count (Gens) + Trail;
          Total : constant Natural := 1 + Count + Z3;
          Infos : Calling.Arg_Array (1 .. Total);
          Locs  : Calling.Location_Array (1 .. Total);
@@ -7684,7 +7487,6 @@ package body Emit is
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
-         Dyn_Args.Clear;
          Flag_Slots.Clear;
          Live.Clear;
          Params_Live.Clear;
@@ -7711,6 +7513,10 @@ package body Emit is
                   Z3_Slots.Append (Env_Bound (Bound_Key (G, K)));
                end loop;
             end if;
+         end loop;
+         for K in 1 .. Trail loop
+            --  고정한 protocol 매개변수의 디스크립터 (4층, 쓰지 않는다)
+            Z3_Slots.Append (Allocate_Slot (8, 8));
          end loop;
          Out_Slot := Allocate_Slot (8, 8);
          Poly_Guard (Rec.B);
@@ -7985,7 +7791,6 @@ package body Emit is
          Scrut_Slots.Clear;
          Dyn_Temps.Clear;
          Dyn_Slots.Clear;
-         Dyn_Args.Clear;
          Flag_Slots.Clear;
          Live.Clear;
          Params_Live.Clear;
@@ -8128,7 +7933,7 @@ package body Emit is
          end if;
       end loop;
       declare
-         Next, Next_T, Next_P, Next_K, Next_D, Next_F : Positive := 1;
+         Next, Next_T, Next_P, Next_D, Next_F : Positive := 1;
          Next_L, Next_A, Next_O : Positive := 1;
          Poly_Cast_Done : Boolean := False;
          Wide_Done : array (Wide_Op) of Boolean := [others => False];
@@ -8168,14 +7973,6 @@ package body Emit is
                   Emit_Type_Desc (D);
                end;
                Next_T := Next_T + 1;
-            end loop;
-            while Next_K <= Thunks.Last_Index loop
-               declare
-                  D : constant Desc_Request := Thunks (Next_K);
-               begin
-                  Emit_Thunk (D);
-               end;
-               Next_K := Next_K + 1;
             end loop;
             while Next_D <= Destroy_Types.Last_Index loop
                declare
@@ -8227,7 +8024,9 @@ package body Emit is
                               Lowered_Body (Node_Id (Symbols.Get (Impl).Decl),
                                             To_String (D.Label), FP, IA,
                                             Self_Level => True,
-                                            Shape_Of => D.S);
+                                            Shape_Of => Template_Item (D.S),
+                                            Trail => Zone3_Count
+                                              (Check.Proto_Gens (D.S)));
                            end;
                         else
                            declare
@@ -8246,7 +8045,9 @@ package body Emit is
                               FA.Append_Vector (Check.Proto_Args (D.S));
                               Lowered_Body (Decl, To_String (D.Label), FP, FA,
                                             Self_Level => True,
-                                            Shape_Of => D.S);
+                                            Shape_Of => Template_Item (D.S),
+                                            Trail => Zone3_Count
+                                              (Check.Proto_Gens (D.S)));
                            end;
                         end if;
                      end;
@@ -8290,7 +8091,7 @@ package body Emit is
                           not Wide_Wanted (Op) or else Wide_Done (Op))
               and then Next_P > Proto_Descs.Last_Index
               and then Next_T > Type_Descs.Last_Index
-              and then Next_K > Thunks.Last_Index
+
               and then Next_D > Destroy_Types.Last_Index;
          end loop;
       end;
